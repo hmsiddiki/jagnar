@@ -804,10 +804,7 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
         // Per microphone + speaker pair: the voice check's settings and numbers (docs/PLAN-VOICE-CHECK.md V5).
         "profiles": {},
     });
-    // PLAN-VOICE-HANDS 13: who decides every action ("" = Automatic: Gemini free, then the paid agent), and the model
-    // on this computer when "local". Set here: one more key in the literal above passes json!'s recursion limit.
-    v["judge"] = json!("");
-    v["judge_model"] = json!("");
+    // Set here, not in the literal above: more keys there pass json!'s recursion limit.
     // PLAN-VOICE-HANDS 16: the judge's notes for the talker, newest first.
     v["notes"] = json!([]);
     // PLAN-VOICE-HANDS 17: learning the misheard words is on unless the user turned it off in Settings, Voice (the
@@ -1524,8 +1521,6 @@ mod tests {
     fn who_talks_and_who_works_default_and_read_back() {
         let v = settings_of(&serde_json::Map::new());
         assert_eq!(v["thinker"], "", "Automatic");
-        assert_eq!(v["judge"], "", "Automatic");
-        assert_eq!(v["judge_model"], "");
         assert_eq!(v["notes"], json!([]));
         assert_eq!(v["learn_misheard"], true, "on for new installs");
         assert_eq!(v["worker"], "auto");
@@ -1536,12 +1531,10 @@ mod tests {
         let mut all = serde_json::Map::new();
         all.insert(
             SETTINGS_KEY.into(),
-            json!({"thinker": "nemotron", "judge": "local", "judge_model": "qwen3:8b", "talk_model": "nvidia/x", "worker": "same", "ask_paid": false}),
+            json!({"thinker": "nemotron", "talk_model": "nvidia/x", "worker": "same", "ask_paid": false}),
         );
         let v = settings_of(&all);
         assert_eq!(v["thinker"], "nemotron");
-        assert_eq!(v["judge"], "local");
-        assert_eq!(v["judge_model"], "qwen3:8b");
         assert_eq!(v["talk_model"], "nvidia/x");
         assert_eq!(v["worker"], "same");
         assert_eq!(v["ask_paid"], false);

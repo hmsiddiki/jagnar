@@ -39,8 +39,6 @@ describe("who talks for the voice", () => {
     expect(talkerOf(undefined, { claude: false })).toBe("free");
     // Not read yet: the warm session is tried (the free models answer when it cannot).
     expect(talkerOf(undefined, {})).toBe("claude");
-    // A judge picked by hand also talks when no free talker is there.
-    expect(talkerOf({ thinker: "", judge: "nemotron" }, { claude: true })).toBe("nemotron");
   });
 
   it("a talker picked by hand wins over everything", () => {
@@ -52,18 +50,16 @@ describe("who talks for the voice", () => {
   });
 
   it("Automatic judge is the cleverest: Gemini, the paid agent, then the small ones", () => {
-    expect(judgeOf({ judge: "" }, { geminiKey: true, claude: true, cloudflareUrl: CF_URL })).toBe("gemini");
-    expect(judgeOf({ judge: "" }, { nvidiaKey: true, claude: true, cloudflareUrl: CF_URL })).toBe("claude");
-    expect(judgeOf({ judge: "" }, { nvidiaKey: true, claude: false, cloudflareUrl: CF_URL })).toBe("cloudflare");
-    expect(judgeOf({ judge: "" }, { nvidiaKey: true, claude: false })).toBe("nemotron");
+    expect(judgeOf({ thinker: "" }, { geminiKey: true, claude: true, cloudflareUrl: CF_URL })).toBe("gemini");
+    expect(judgeOf({ thinker: "" }, { nvidiaKey: true, claude: true, cloudflareUrl: CF_URL })).toBe("claude");
+    expect(judgeOf({ thinker: "" }, { nvidiaKey: true, claude: false, cloudflareUrl: CF_URL })).toBe("cloudflare");
+    expect(judgeOf({ thinker: "" }, { nvidiaKey: true, claude: false })).toBe("nemotron");
     expect(judgeOf(undefined, { claude: false })).toBe("free");
     expect(judgeOf(undefined, {})).toBe("claude");
-    // A judge picked by hand wins; local without a model is Automatic without the key.
-    expect(judgeOf({ judge: "nemotron" }, { geminiKey: true, claude: true })).toBe("nemotron");
-    expect(judgeOf({ judge: "local", judge_model: NEMOTRON_LOCAL }, {})).toBe("local");
-    expect(judgeOf({ judge: "local", judge_model: "" }, { claude: false })).toBe("free");
-    // The talker's pick is not the judge's.
-    expect(judgeOf({ thinker: "nemotron", judge: "" } as never, { geminiKey: true })).toBe("gemini");
+    // A model picked by hand does it all: it decides too, there is no judge.
+    expect(judgeOf({ thinker: "nemotron" }, { geminiKey: true, claude: true })).toBe("nemotron");
+    expect(judgeOf({ thinker: "local", thinker_model: NEMOTRON_LOCAL }, { geminiKey: true })).toBe("local");
+    expect(judgeOf({ thinker: "" }, { geminiKey: true, nvidiaKey: true })).toBe("gemini");
   });
 
   it("the talkers are free and quick, the judges are Gemini then the paid agent", () => {
@@ -239,7 +235,7 @@ describe("fallbacks and quiet asking (fake providers)", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(Date.now() + 80 * 60_000);
     // Learning is the judge's (it remembers).
-    voice.status = status({ thinker: "nemotron", judge: "nemotron" });
+    voice.status = status({ thinker: "nemotron" });
     voice.have = { nvidiaKey: true, claude: true, models: [] };
     const spoken: string[] = [];
     callThisPc.mockReset();
@@ -340,7 +336,7 @@ describe("fallbacks and quiet asking (fake providers)", () => {
     voice.have = { nvidiaKey: true, claude: true, models: [] };
   });
 
-  it("Nemotron at its limit: Cloudflare, the next talker, answers before the judges (PLAN-VOICE-HANDS 13)", async () => {
+  it("Nemotron picked by hand at its limit: it decides too, so the paid agent answers next, before Cloudflare", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(Date.now() + 160 * 60_000);
     voice.status = status({ thinker: "nemotron" });
@@ -356,9 +352,9 @@ describe("fallbacks and quiet asking (fake providers)", () => {
       if (cmd === "voice_answer") return { raw: '{"do":"answer","say":"Paid one."}', spoken: false };
       return null;
     });
-    expect(await voice.respond("hello", "")).toMatchObject({ say: "From Cloudflare." });
+    expect(await voice.respond("hello", "")).toMatchObject({ say: "Paid one." });
     vi.useRealTimers();
-    expect(asked).toEqual(["nvidia", "cloudflare"]);
+    expect(asked).toEqual(["nvidia"]);
     voice.have = { nvidiaKey: true, claude: true, models: [] };
   });
 
@@ -397,7 +393,7 @@ describe("fallbacks and quiet asking (fake providers)", () => {
   });
 
   it("a stronger model is offered when one model talks and decides, and its answer is said with an asked line in the log", async () => {
-    voice.status = status({ thinker: "free", judge: "free", ask_paid: true });
+    voice.status = status({ thinker: "free", ask_paid: true });
     voice.have = { claude: true, models: [] };
     voice.paidLimitAt = 0;
     const prompts: string[] = [];
@@ -426,9 +422,9 @@ describe("fallbacks and quiet asking (fake providers)", () => {
       return { by: "x", text: '{"do":"answer","say":"Hi."}' };
     });
     callThisPc.mockResolvedValue(null);
-    voice.status = status({ thinker: "free", judge: "free", ask_paid: false });
+    voice.status = status({ thinker: "free", ask_paid: false });
     await voice.respond("hi", "");
-    voice.status = status({ thinker: "free", judge: "free", ask_paid: true });
+    voice.status = status({ thinker: "free", ask_paid: true });
     voice.paidLimitAt = Date.now();
     await voice.respond("hi", "");
     voice.paidLimitAt = 0;
@@ -644,6 +640,17 @@ describe("the talker passes every action to the judge (PLAN-VOICE-HANDS 14)", ()
     expect(many[0].at).toBe(39);
     expect(notesForVoice([])).toBe("");
     expect(notesForVoice(many).split("\n").length).toBe(NOTES_KEPT + 2);
+  });
+
+  it("a model picked by hand does it all: its action is run, no judge is asked", async () => {
+    voice.status = status({ thinker: "cloudflare" });
+    const { calls } = fakes(
+      () => '{"do":"pc","act":"open_url","target":"https://www.dhakapost.com","say":"Opening."}',
+      () => "{}",
+    );
+    expect(await voice.respond("open Dhaka Post", "")).toMatchObject({ do: "pc" });
+    expect(calls.map((c) => c.who)).toEqual(["cloudflare"]);
+    expect(calls[0].system).not.toContain('{"do":"pass"');
   });
 
   it("one model in both roles answers the turn as before (no pass, no second call)", async () => {

@@ -61,10 +61,6 @@ export type VoiceSettings = {
    * (a model in this computer's Ollama, `thinker_model`) or "free" (the free models in Settings, Models). */
   thinker?: "" | "claude" | "local" | "free" | "nemotron" | "cloudflare" | "gemini";
   thinker_model?: string;
-  /** PLAN-VOICE-HANDS 13: who decides (the judge): "" = Automatic (Gemini free, then the paid agent), or a model picked
-   * by hand, which wins ("local" uses `judge_model` in this computer's Ollama). */
-  judge?: "" | "claude" | "local" | "free" | "nemotron" | "cloudflare" | "gemini";
-  judge_model?: string;
   /** PLAN-VOICE-HANDS 7: the NVIDIA model "nemotron" talks with ("" = NEMOTRON_FREE). */
   talk_model?: string;
   /** PLAN-VOICE-HANDS 11: the Cloudflare Workers AI model "cloudflare" talks with ("" = CLOUDFLARE_TALK). */
@@ -464,12 +460,12 @@ export const NEMOTRON_LOCAL = "nemotron-mini:4b";
 export const NEMOTRON_LOCAL_GB = 5;
 
 /**
- * Who talks for the voice (owner 2026-12-18, option A; PLAN-VOICE-HANDS 13, owner 2026-12-22): a talker picked by
- * hand wins over everything; Automatic is free and quick first: Cloudflare Workers AI, else Nemotron free, else who
- * decides (judgeOf), so the voice always has someone to talk.
+ * Who talks for the voice (owner 2026-12-18, option A; PLAN-VOICE-HANDS 13, owner 2026-12-22): a model picked by hand
+ * does it all, talking and deciding; Automatic is free and quick first: Cloudflare Workers AI, else Nemotron free,
+ * else the judge (judgeOf), so the voice always has someone to talk.
  */
 export function talkerOf(
-  s: Pick<VoiceSettings, "thinker" | "thinker_model" | "judge" | "judge_model"> | undefined,
+  s: Pick<VoiceSettings, "thinker" | "thinker_model"> | undefined,
   have: { nvidiaKey?: boolean; geminiKey?: boolean; claude?: boolean; cloudflareUrl?: string },
 ): Talker {
   const t = s?.thinker ?? "";
@@ -483,18 +479,17 @@ export function talkerOf(
 }
 
 /**
- * Who decides (the judge, PLAN-VOICE-HANDS 13, owner 2026-12-22): every action the voice takes is the judge's. A judge
- * picked by hand wins; Automatic is the cleverest there is: Gemini free, else the paid agent (the last choice, it
+ * Who decides (the judge, PLAN-VOICE-HANDS 13, owner 2026-12-22): the judge is part of Automatic only, there to cover
+ * the free talker's weakness; it is never picked. A model picked by hand in "Voice talks with" decides too (one model
+ * does it all, no judge). Automatic is the cleverest there is: Gemini free, else the paid agent (the last choice, it
  * spends the user's limits), else the small ones (Cloudflare, Nemotron), else the free models.
  */
 export function judgeOf(
-  s: Pick<VoiceSettings, "judge" | "judge_model"> | undefined,
+  s: Pick<VoiceSettings, "thinker" | "thinker_model"> | undefined,
   have: { nvidiaKey?: boolean; geminiKey?: boolean; claude?: boolean; cloudflareUrl?: string },
 ): Talker {
-  const j = s?.judge ?? "";
+  if (s?.thinker) return talkerOf(s, have);
   const claude = have.claude ?? true;
-  if (j === "local") return s?.judge_model ? "local" : claude ? "claude" : "free";
-  if (j) return j;
   if (have.geminiKey) return "gemini";
   if (have.claude === true) return "claude";
   if (have.cloudflareUrl) return "cloudflare";
@@ -1190,16 +1185,10 @@ class Voice {
    */
   /** S2: the thinking session starts while the user is still talking (woken by name or the microphone button). */
   warm(): void {
-    // The talker answers first, so its session is the one kept warm; else the judge's when it is one.
+    // The warm session is started when the talker or the judge is the paid agent or the model on this computer.
     const s = this.status?.settings;
-    const talker = talkerOf(s, this.have);
-    const role: Role | null =
-      talker === "claude" || talker === "local"
-        ? "talk"
-        : ["claude", "local"].includes(judgeOf(s, this.have))
-          ? "judge"
-          : null;
-    if (role) void callThisPc<void>("voice_warm", { system: VOICE_SYSTEM, ...this.#thinker(role) }).catch(() => {});
+    if ([talkerOf(s, this.have), judgeOf(s, this.have)].some((t) => t === "claude" || t === "local"))
+      void callThisPc<void>("voice_warm", { system: VOICE_SYSTEM, ...this.#thinker() }).catch(() => {});
     // S5: the meaning model loads and reads the choices while the user is still talking.
     if (this.status?.settings.decide_here !== false)
       void callThisPc<void>("voice_meaning_warm", { choices: meaningChoices(actionsForVoice(), !!this.unsaid) }).catch(
@@ -1249,10 +1238,9 @@ class Voice {
    * Who thinks for the voice (Settings, Voice; owner 2026-12-02): "local" with its Ollama model, else nothing (the
    * warm Claude Code session, or the free models; "free" skips Claude Code).
    */
-  #thinker(role: Role): { via?: "local"; model?: string } {
+  #thinker(): { via?: "local"; model?: string } {
     const s = this.status?.settings;
-    const [pick, model] = role === "talk" ? [s?.thinker, s?.thinker_model] : [s?.judge, s?.judge_model];
-    return pick === "local" && model ? { via: "local", model } : {};
+    return s?.thinker === "local" && s.thinker_model ? { via: "local", model: s.thinker_model } : {};
   }
 
   /** Who can think for the voice on This PC, and the one Jagnar suggests (from its graphics card). */
@@ -1283,11 +1271,10 @@ class Voice {
   /** PLAN-VOICE-HANDS 9: talkers that failed lately, and the switches said already. */
   #fallbacks = new Fallbacks();
 
-  /** The model on this computer for a role: the one chosen, else Nemotron 4B when it is in Ollama. */
-  #localModel(role: Role = "talk"): string {
+  /** The model on this computer that talks: the one chosen, else Nemotron 4B when it is in Ollama. */
+  #localModel(): string {
     const s = this.status?.settings;
-    const [pick, model] = role === "talk" ? [s?.thinker, s?.thinker_model] : [s?.judge, s?.judge_model];
-    if (pick === "local" && model) return model;
+    if (s?.thinker === "local" && s.thinker_model) return s.thinker_model;
     return this.have.models?.includes(NEMOTRON_LOCAL) ? NEMOTRON_LOCAL : "";
   }
 
@@ -1296,7 +1283,7 @@ class Voice {
     if (t === "nemotron") return this.status?.settings.talk_model?.trim() || NEMOTRON_FREE;
     if (t === "cloudflare") return this.status?.settings.cf_model?.trim() || CLOUDFLARE_TALK;
     if (t === "gemini") return GEMINI_TALK;
-    if (t === "local") return this.#localModel(role);
+    if (t === "local") return this.#localModel();
     if (t === "free") return this.lastFreeModel;
     return "";
   }
@@ -1318,7 +1305,7 @@ class Voice {
       cloudflare: !!this.have.cloudflareUrl,
       gemini: !!this.have.geminiKey,
       free: appSettings.value.brain.models.length > 0,
-      local: !!this.#localModel(role),
+      local: !!this.#localModel(),
       claude: this.have.claude !== false,
     };
   }
@@ -1373,7 +1360,7 @@ class Voice {
       prompt,
       id,
       thenListen,
-      ...(t === "local" ? { via: "local", model: this.#localModel(role) } : {}),
+      ...(t === "local" ? { via: "local", model: this.#localModel() } : {}),
     });
   }
 
