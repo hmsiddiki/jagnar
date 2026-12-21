@@ -483,7 +483,8 @@
         </span>
         <select value={thinkerOf(s)} onchange={(e) => setThinker(e.currentTarget.value)}>
           <option value=""
-            >Automatic (by the keys you gave, quickest first: Cloudflare free, Gemini free, Nemotron free, else Claude Code, else free models)</option
+            >Automatic (cleverest first: Gemini free, else the paid agent, else Cloudflare free, else Nemotron free,
+            else free models)</option
           >
           <option value="nemotron"
             >Nemotron free (NVIDIA, your own key){thinkers && !thinkers.nvidiaKey ? " (key needed)" : ""}</option
@@ -494,7 +495,9 @@
               : ""}</option
           >
           <option value="gemini"
-            >Gemini free (Google AI Studio, your own key){thinkers && !thinkers.geminiKey ? " (key needed)" : ""}</option
+            >Gemini free (Google AI Studio, your own key){thinkers && !thinkers.geminiKey
+              ? " (key needed)"
+              : ""}</option
           >
           {#if localNemotron || localNemotronOffered(thinkers?.freeRamGb ?? 0, thinkers?.models ?? [])}
             <option value={`local:${NEMOTRON_LOCAL}`}
@@ -769,8 +772,7 @@
         <textarea
           rows="3"
           value={(s.hear_names ?? []).join("\n")}
-          onchange={(e) => set({ hear_names: namesOf(e.currentTarget.value) })}
-        ></textarea>
+          onchange={(e) => set({ hear_names: namesOf(e.currentTarget.value) })}></textarea>
       </label>
       <div class="row">
         <span>

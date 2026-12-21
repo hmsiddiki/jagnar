@@ -1,12 +1,13 @@
 // PLAN-VOICE-HANDS 9, when the model that talks fails (a 429, no network, a revoked key, too slow): the next one in a
-// fixed order answers, quickest first (owner 2026-12-21): Cloudflare Workers AI free -> Gemini free -> Nemotron free -> the free models (OpenRouter free and the others in Settings, Models) -> the
-// small model on this computer -> the paid agent. The switch is said once, not on every turn. A slow or limited one is
+// fixed order answers, cleverest first (owner 2026-12-22): Gemini free -> the paid agent -> Cloudflare Workers AI free
+// -> Nemotron free -> the free models (OpenRouter free and the others in Settings, Models) -> the small model on this
+// computer. The switch is said once, not on every turn. A slow or limited one is
 // asked again on the next turn; only one that cannot answer (a refused key) is skipped for a while.
 
 import type { Talker } from "$lib/stores/voice.svelte";
 
 /** The fallback order. */
-export const TALK_ORDER: Talker[] = ["cloudflare", "gemini", "nemotron", "free", "local", "claude"];
+export const TALK_ORDER: Talker[] = ["gemini", "claude", "cloudflare", "nemotron", "free", "local"];
 
 /** How long a talker that failed is skipped before it is tried again. */
 export const SKIP_MS = 5 * 60_000;

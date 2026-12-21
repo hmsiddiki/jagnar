@@ -16,24 +16,24 @@ import {
 const all = { nemotron: true, cloudflare: true, gemini: true, free: true, local: true, claude: true };
 
 describe("the fallback order", () => {
-  it("quickest first: Cloudflare free, Gemini free, Nemotron free, the free models, this computer's model, the paid agent", () => {
-    expect(talkChain("cloudflare", all)).toEqual(["cloudflare", "gemini", "nemotron", "free", "local", "claude"]);
-    expect(talkChain("nemotron", all)).toEqual(["nemotron", "cloudflare", "gemini", "free", "local", "claude"]);
-    expect(talkChain("claude", all)).toEqual(["claude", "cloudflare", "gemini", "nemotron", "free", "local"]);
+  it("cleverest first: Gemini free, the paid agent, Cloudflare free, Nemotron free, the free models, this computer's model", () => {
+    expect(talkChain("cloudflare", all)).toEqual(["cloudflare", "gemini", "claude", "nemotron", "free", "local"]);
+    expect(talkChain("nemotron", all)).toEqual(["nemotron", "gemini", "claude", "cloudflare", "free", "local"]);
+    expect(talkChain("claude", all)).toEqual(["claude", "gemini", "cloudflare", "nemotron", "free", "local"]);
   });
 
   it("leaves out what is not set up, but always tries the chosen one", () => {
     expect(talkChain("nemotron", { ...all, nemotron: false, cloudflare: false, gemini: false, local: false })).toEqual([
       "nemotron",
-      "free",
       "claude",
+      "free",
     ]);
     // Only the keys given are in the chain: a Gemini key without a Cloudflare one.
     expect(talkChain("gemini", { ...all, cloudflare: false, local: false })).toEqual([
       "gemini",
+      "claude",
       "nemotron",
       "free",
-      "claude",
     ]);
   });
 

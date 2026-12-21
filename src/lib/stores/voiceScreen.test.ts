@@ -177,3 +177,34 @@ describe("isOwnWords", () => {
     expect(isOwnWords("search in your browser", "Shall I search in your browser?")).toBe(false);
   });
 });
+
+describe("the talk the model sees", () => {
+  it("keeps what it did, not only what it said (it opened Dhaka Post and then said it had opened nothing)", async () => {
+    const { turnSaid, talkSoFar } = await import("./voice.svelte");
+    const did = turnSaid({ do: "pc", act: "open_url", target: "https://www.dhakapost.com", say: "Opening it." });
+    expect(did).toContain("https://www.dhakapost.com");
+    expect(did).toContain("Opening it.");
+    expect(turnSaid({ do: "ignore" })).toBe("");
+    const talk = talkSoFar([{ user: "Open Dhaka Post in the browser.", said: did }]);
+    expect(talk).toContain("User: Open Dhaka Post in the browser.");
+    expect(talk).toContain("dhakapost.com");
+  });
+
+  it("never grows big: the last turns whole, earlier ones short, the oldest dropped", async () => {
+    const { talkSoFar, TALK_KEPT } = await import("./voice.svelte");
+    const long = "word ".repeat(100);
+    const history = Array.from({ length: 50 }, (_, i) => ({ user: `turn ${i} ${long}`, said: long }));
+    const talk = talkSoFar(history);
+    expect(talk).not.toContain("turn 0 ");
+    expect(talk).toContain(`turn ${50 - TALK_KEPT} `);
+    expect(talk).toContain("turn 49 ");
+    expect(talk.length).toBeLessThan(6 * 2 * 520 + 24 * 160);
+  });
+
+  it("knows a reply with only thinking in it from one with an answer", async () => {
+    const { hasReply } = await import("./voice.svelte");
+    expect(hasReply(`The user said "It is not". I'm not sure what they're referring to.`)).toBe(false);
+    expect(hasReply('{"do":"answer","say":"OK."}')).toBe(true);
+    expect(hasReply('{"do":"answer","say":"Half a sent')).toBe(true);
+  });
+});

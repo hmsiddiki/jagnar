@@ -383,10 +383,10 @@ export const NEMOTRON_LOCAL = "nemotron-mini:4b";
 export const NEMOTRON_LOCAL_GB = 5;
 
 /**
- * Who talks for the voice (owner 2026-12-18, option A): the choice when made; Automatic goes by the keys This PC keeps,
- * quickest first (owner 2026-12-21: Nemotron took 3-25 s a turn, Cloudflare about 1-2 s): Cloudflare Workers AI, else
- * Gemini free, else Nemotron free, else Claude Code kept warm when installed (or not known yet), else the free models
- * in Settings, Models.
+ * Who talks for the voice (owner 2026-12-18, option A): the choice when made, and a choice made by hand wins over
+ * everything; Automatic goes by what This PC has, cleverest first (owner 2026-12-22): Gemini free, else the paid agent
+ * when it is known to be installed, else Cloudflare Workers AI, else Nemotron free, else the paid agent when not known
+ * yet, else the free models in Settings, Models.
  */
 export function talkerOf(
   s: Pick<VoiceSettings, "thinker" | "thinker_model"> | undefined,
@@ -397,8 +397,12 @@ export function talkerOf(
   const claude = have.claude ?? true;
   if (t === "local") return s?.thinker_model ? "local" : claude ? "claude" : "free";
   if (t) return t;
-  if (have.cloudflareUrl) return "cloudflare";
+  // Owner 2026-12-22: the voice's decisions (what to do, which setting, which page) need the cleverest model that is
+  // there: Gemini, then the paid agent, and only then the small ones (Nemotron and Cloudflare got keep listening and
+  // "read it from the page" wrong where Gemini did not).
   if (have.geminiKey) return "gemini";
+  if (have.claude === true) return "claude";
+  if (have.cloudflareUrl) return "cloudflare";
   if (have.nvidiaKey) return "nemotron";
   return claude ? "claude" : "free";
 }
@@ -1272,6 +1276,7 @@ class Voice {
     id: string,
     thenListen: boolean,
     background = false,
+    needReply = false,
   ): Promise<{ raw: string; spoken: boolean; firstWordsMs?: number; totalMs?: number }> {
     const chosen = talkerOf(this.status?.settings, this.have);
     const chain = talkChain(chosen, this.#can());
@@ -1279,6 +1284,8 @@ class Voice {
     const order = live.length ? live : chain;
     let why = "";
     let firstErr: unknown = null;
+    // A plain-text reply kept in case no model writes a proper one (then it is better than nothing).
+    let plain: { raw: string; spoken: boolean; firstWordsMs?: number; totalMs?: number } | null = null;
     // The chosen one skipped after failing a moment before: the log still says why.
     if (!order.includes(chosen))
       why = `skipped, failed a moment before: ${this.#fallbacks.why(chosen) || "no reason kept"}`;
@@ -1288,6 +1295,12 @@ class Voice {
       const started = Date.now();
       try {
         const a = await this.#thinkWith(t, system, prompt, id, thenListen);
+        // A voice turn's reply with no answer in it, only the model's thinking (Nemotron 2026-12-22 spoke "The user
+        // said 'It is not'. I'm not sure what they're referring to..."): never spoken, the next model answers.
+        if (needReply && !a.spoken && !hasReply(a.raw)) {
+          plain ??= a;
+          throw new Error("only thinking, no answer in its reply");
+        }
         this.#fallbacks.answered(t);
         this.answeredBy = t;
         this.lastBy = tryLine(
@@ -1312,6 +1325,7 @@ class Voice {
       }
     }
     this.lastFell = tries.join("; ");
+    if (plain) return plain;
     throw firstErr ?? new Error("nobody can answer");
   }
 
@@ -1459,10 +1473,7 @@ class Voice {
   ): Promise<VoiceReply & { spoken?: boolean }> {
     // The talk this answers: the helper does not speak it if the user went on talking meanwhile.
     const turn = this.turn;
-    const past = this.history
-      .slice(-6)
-      .map((h) => `User: ${h.user}\nJagnar: ${h.said}`)
-      .join("\n");
+    const past = talkSoFar(this.history);
     // Answers come in the language the user picked for speaking (Settings, Voice), not in whatever script the
     // listener wrote: with the language found by itself it wrote English as Chinese or Arabic and the answers
     // followed (owner, 2026-12-01).
@@ -1495,7 +1506,8 @@ The user says now: ${text}${
     const here = facts || recalled || this.lesson ? null : await this.decideHere(text);
     if (here) {
       this.lastBy = "this computer (no model)";
-      if (here.do === "answer") this.history.push({ user: text, said: here.say });
+      const hereSaid = turnSaid(here);
+      if (hereSaid) this.history = [...this.history, { user: text, said: hereSaid }].slice(-TALK_KEPT);
       if (here.do === "end") this.unsaid = "";
       return here;
     }
@@ -1506,7 +1518,7 @@ The user says now: ${text}${
       // while they write. A reply that only repeats the user's words is asked for once more (Nemotron once said
       // "Oh my goodness. What day is today?" back instead of the day).
       for (let tries = 0; tries < 2; tries++) {
-        const a = await this.#think(VOICE_SYSTEM, prompt, `t${turn}-${Date.now()}`, true);
+        const a = await this.#think(VOICE_SYSTEM, prompt, `t${turn}-${Date.now()}`, true, false, true);
         raw = a.raw;
         spoken = a.spoken;
         if (a.totalMs !== undefined)
@@ -1529,7 +1541,10 @@ The user says now: ${text}${
       this.said = r.say;
       this.lines = withLine(this.lines, "jagnar", r.say);
     }
-    if (r.do === "answer") this.history.push({ user: text, said: r.say });
+    // Every turn goes into the talk, what it did as well as what it said (owner 2026-12-22: it opened Dhaka Post and
+    // a moment later said it had opened no page).
+    const said = turnSaid(r);
+    if (said) this.history = [...this.history, { user: text, said }].slice(-TALK_KEPT);
     if (r.do === "end") this.unsaid = "";
     return r;
   }
@@ -1568,7 +1583,7 @@ The user says now: ${text}${
         this.said = r.say;
         this.lines = withLine(this.lines, "jagnar", r.say);
       }
-      this.history.push({ user: text, said: r.say });
+      this.history = [...this.history, { user: text, said: r.say }].slice(-TALK_KEPT);
       this.lastBy = name;
       return { ...r, spoken: a.spoken };
     } catch (e) {
@@ -1867,6 +1882,40 @@ function replyObject(raw: string): Record<string, unknown> | null {
   // A reply begun after it and cut off: the one found was only quoted in the thinking.
   if (found && /\{\s*"do"\s*:/.test(text.slice(end + 1))) return null;
   return found;
+}
+
+/** The turns of one talk kept for the model: the last TALK_FULL whole, the ones before as short lines. */
+export const TALK_KEPT = 30;
+const TALK_FULL = 6;
+
+/** What a turn did, for the talk the model sees: its spoken answer, or what it did in brackets; "" for a turn that
+ *  did nothing (words let go, a failure). */
+export function turnSaid(r: VoiceReply): string {
+  if (r.do === "answer") return r.say;
+  if (r.do === "ignore" || r.do === "fail" || r.do === "go_on" || r.do === "end") return "";
+  const did = loggedSaid(r);
+  const say = "say" in r && typeof r.say === "string" && r.say ? ` ${r.say}` : "";
+  return `(did: ${did})${say}`;
+}
+
+/** The talk so far for the model, never growing big: the last turns whole, up to TALK_KEPT before them cut short. */
+export function talkSoFar(history: { user: string; said: string }[]): string {
+  const cut = (t: string, n: number) => (t.length > n ? `${t.slice(0, n)}…` : t);
+  const kept = history.slice(-TALK_KEPT);
+  const early = kept.slice(0, -TALK_FULL);
+  const late = kept.slice(-TALK_FULL);
+  const lines = late.map((h) => `User: ${h.user}\nJagnar: ${h.said}`);
+  if (early.length)
+    lines.unshift(
+      `Earlier in this talk, shortly:\n${early.map((h) => `- ${cut(h.user, 60)} -> ${cut(h.said, 80)}`).join("\n")}`,
+    );
+  return lines.join("\n");
+}
+
+/** True when a reply carries an answer: its JSON, or the words of one cut off before its end. Plain text (thinking
+ * written instead of the reply) is none. */
+export function hasReply(raw: string): boolean {
+  return replyObject(raw) !== null || cutSay(raw) !== "";
 }
 
 /** The last "say" of a reply cut off before its end, or "" when there is none. */

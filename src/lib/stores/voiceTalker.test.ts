@@ -27,26 +27,30 @@ const { TALK_ORDER } = await import("$lib/voiceFallback");
 const CF_URL = "https://api.cloudflare.com/client/v4/accounts/acc1/ai/v1";
 
 describe("who talks for the voice", () => {
-  it("Automatic is Nemotron free with an NVIDIA key, else Claude Code, else the free models", () => {
-    expect(talkerOf({ thinker: "" }, { nvidiaKey: true, claude: true })).toBe("nemotron");
+  it("Automatic is Nemotron free with an NVIDIA key and no paid agent, else Claude Code, else the free models", () => {
+    expect(talkerOf({ thinker: "" }, { nvidiaKey: true, claude: false })).toBe("nemotron");
+    expect(talkerOf({ thinker: "" }, { nvidiaKey: true, claude: true })).toBe("claude");
     expect(talkerOf({ thinker: "" }, { nvidiaKey: false, claude: true })).toBe("claude");
     expect(talkerOf(undefined, { claude: false })).toBe("free");
     // Not read yet: the warm session is tried (the free models answer when it cannot).
     expect(talkerOf(undefined, {})).toBe("claude");
   });
 
-  it("Automatic goes by the keys given, quickest first: Cloudflare, Gemini, Nemotron (owner 2026-12-21)", () => {
-    expect(talkerOf({ thinker: "" }, { nvidiaKey: false, claude: true, cloudflareUrl: CF_URL })).toBe("cloudflare");
-    expect(talkerOf({ thinker: "" }, { nvidiaKey: true, claude: true, cloudflareUrl: CF_URL })).toBe("cloudflare");
+  it("Automatic is cleverest first: Gemini, the paid agent, Cloudflare, Nemotron (owner 2026-12-22)", () => {
+    expect(talkerOf({ thinker: "" }, { nvidiaKey: false, claude: false, cloudflareUrl: CF_URL })).toBe("cloudflare");
+    expect(talkerOf({ thinker: "" }, { nvidiaKey: true, claude: false, cloudflareUrl: CF_URL })).toBe("cloudflare");
+    expect(talkerOf({ thinker: "" }, { nvidiaKey: true, claude: true, cloudflareUrl: CF_URL })).toBe("claude");
     expect(talkerOf({ thinker: "" }, { nvidiaKey: true, geminiKey: true, claude: true })).toBe("gemini");
-    expect(talkerOf({ thinker: "" }, { geminiKey: true, cloudflareUrl: CF_URL })).toBe("cloudflare");
+    expect(talkerOf({ thinker: "" }, { geminiKey: true, cloudflareUrl: CF_URL })).toBe("gemini");
+    // A choice made by hand wins over everything.
+    expect(talkerOf({ thinker: "nemotron" }, { geminiKey: true, claude: true })).toBe("nemotron");
     expect(talkerOf({ thinker: "gemini" }, {})).toBe("gemini");
     expect(talkerOf({ thinker: "" }, { nvidiaKey: false, claude: true, cloudflareUrl: "" })).toBe("claude");
     expect(talkerOf({ thinker: "cloudflare" }, {})).toBe("cloudflare");
   });
 
-  it("the fallback order is quickest first: Cloudflare, Gemini, Nemotron, the free models, local, paid", () => {
-    expect(TALK_ORDER).toEqual(["cloudflare", "gemini", "nemotron", "free", "local", "claude"]);
+  it("the fallback order is cleverest first: Gemini, the paid agent, Cloudflare, Nemotron, the free models, local", () => {
+    expect(TALK_ORDER).toEqual(["gemini", "claude", "cloudflare", "nemotron", "free", "local"]);
   });
 
   it("Cloudflare free is one Workers AI model on This PC's account address, streamed with the voice's wait", () => {
@@ -273,11 +277,11 @@ describe("fallbacks and quiet asking (fake providers)", () => {
     expect(last.by).toMatch(/^Claude Code in \d+\.\d s$/);
   });
 
-  it("Nemotron free and Cloudflare free both at their limit: Cloudflare is asked second, then the paid agent", async () => {
+  it("Nemotron free and Cloudflare free both at their limit, no paid agent: Cloudflare is asked second, then the free models", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(Date.now() + 80 * 60_000);
     voice.status = status({ thinker: "nemotron" });
-    voice.have = { nvidiaKey: true, claude: true, models: [], cloudflareUrl: CF_URL };
+    voice.have = { nvidiaKey: true, claude: false, models: [], cloudflareUrl: CF_URL };
     const asked: string[] = [];
     callThisPc.mockImplementation(async (cmd: string, a: { setup?: string; via?: string }) => {
       if (cmd === "voice_answer" && a?.via === "setup") {
@@ -289,7 +293,7 @@ describe("fallbacks and quiet asking (fake providers)", () => {
       if (cmd === "voice_answer") return { raw: '{"do":"answer","say":"Paid one."}', spoken: false };
       return null;
     });
-    expect(await voice.respond("hello", "")).toMatchObject({ say: "Paid one." });
+    await voice.respond("hello", "");
     vi.useRealTimers();
     expect(asked).toEqual(["nvidia", "cloudflare"]);
     const decide = callThisPc.mock.calls.find(
@@ -299,11 +303,11 @@ describe("fallbacks and quiet asking (fake providers)", () => {
     voice.have = { nvidiaKey: true, claude: true, models: [] };
   });
 
-  it("Cloudflare free answers when Nemotron is at its limit", async () => {
+  it("Cloudflare free answers when Nemotron is at its limit and there is no paid agent", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(Date.now() + 120 * 60_000);
     voice.status = status({ thinker: "nemotron" });
-    voice.have = { nvidiaKey: true, claude: true, models: [], cloudflareUrl: CF_URL };
+    voice.have = { nvidiaKey: true, claude: false, models: [], cloudflareUrl: CF_URL };
     callThisPc.mockImplementation(async (cmd: string, a: { setup?: string; via?: string }) => {
       if (cmd === "voice_answer" && a?.via === "setup") {
         if (JSON.parse(a.setup!).endpoints[0].id === "nvidia") throw new Error("NVIDIA NIM: 429 Too Many Requests");
@@ -315,6 +319,43 @@ describe("fallbacks and quiet asking (fake providers)", () => {
     vi.useRealTimers();
     expect(callThisPc.mock.calls.some((c) => c[0] === "voice_answer" && c[1].via !== "setup")).toBe(false);
     voice.have = { nvidiaKey: true, claude: true, models: [] };
+  });
+
+  it("Nemotron at its limit: the paid agent answers next, before Cloudflare (owner 2026-12-22)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 160 * 60_000);
+    voice.status = status({ thinker: "nemotron" });
+    voice.have = { nvidiaKey: true, claude: true, models: [], cloudflareUrl: CF_URL };
+    const asked: string[] = [];
+    callThisPc.mockImplementation(async (cmd: string, a: { setup?: string; via?: string }) => {
+      if (cmd === "voice_answer" && a?.via === "setup") {
+        const id = JSON.parse(a.setup!).endpoints[0].id as string;
+        asked.push(id);
+        if (id === "nvidia") throw new Error("NVIDIA NIM: 429 Too Many Requests");
+        return { raw: '{"do":"answer","say":"From Cloudflare."}', spoken: false };
+      }
+      if (cmd === "voice_answer") return { raw: '{"do":"answer","say":"Paid one."}', spoken: false };
+      return null;
+    });
+    expect(await voice.respond("hello", "")).toMatchObject({ say: "Paid one." });
+    vi.useRealTimers();
+    expect(asked).toEqual(["nvidia"]);
+    voice.have = { nvidiaKey: true, claude: true, models: [] };
+  });
+
+  it("a reply with only thinking in it is never spoken: the next model answers", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 200 * 60_000);
+    voice.status = status({ thinker: "nemotron" });
+    voice.have = { nvidiaKey: true, claude: true, models: [] };
+    callThisPc.mockImplementation(async (cmd: string, a: { setup?: string; via?: string }) => {
+      if (cmd === "voice_answer" && a?.via === "setup")
+        return { raw: 'The user said "It is not". I am not sure what they mean.', spoken: false };
+      if (cmd === "voice_answer") return { raw: '{"do":"answer","say":"Paid one."}', spoken: false };
+      return null;
+    });
+    expect(await voice.respond("It is not", "")).toMatchObject({ say: "Paid one." });
+    vi.useRealTimers();
   });
 
   it("a refused key is not asked again on every turn: the next layer answers until the key changes", async () => {
@@ -459,7 +500,15 @@ describe("answers fit what was asked", () => {
   const nemotron = () =>
     (voice.status = {
       running: true,
-      settings: { on: true, thinker: "nemotron", talk_model: "", speak_lang: "en", listen_lang: "en", decide_here: false, log: false },
+      settings: {
+        on: true,
+        thinker: "nemotron",
+        talk_model: "",
+        speak_lang: "en",
+        listen_lang: "en",
+        decide_here: false,
+        log: false,
+      },
     } as never);
 
   it("a tone written as a bare first line is used, never spoken", async () => {
@@ -489,7 +538,9 @@ describe("answers fit what was asked", () => {
   it("a model that echoes twice says it lost the words, not the user's own words", async () => {
     nemotron();
     callThisPc.mockImplementation(async (cmd: string, a?: { via?: string }) =>
-      cmd === "voice_answer" && a?.via === "setup" ? { raw: '{"do":"answer","say":"What day is today?"}', spoken: false } : null,
+      cmd === "voice_answer" && a?.via === "setup"
+        ? { raw: '{"do":"answer","say":"What day is today?"}', spoken: false }
+        : null,
     );
     const r = await voice.respond("what day is today", "");
     expect(r).toMatchObject({ do: "answer", say: "Sorry, I lost that. Say it once more?" });
