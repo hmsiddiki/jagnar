@@ -2615,6 +2615,14 @@ impl Master {
                     // needs the user's NVIDIA key.
                     "freeRamGb": crate::machine::room().map(|r| r.free_ram_gb).unwrap_or(0.0),
                     "nvidiaKey": crate::model_keys::has("nvidia"),
+                    // PLAN-VOICE-HANDS 11: the Workers AI address (it carries the account ID) when a token is kept.
+                    "cloudflareUrl": if crate::model_keys::has("cloudflare") {
+                        crate::llm::cloudflare_saved_url(
+                            &crate::settings::get_all(&self.db).unwrap_or_default(),
+                        )
+                    } else {
+                        String::new()
+                    },
                     "suggest": {"kind": kind, "model": model, "why": why},
                 }))
             }
@@ -2623,7 +2631,10 @@ impl Master {
             // window asks its free models instead.
             "voice_answer" => {
                 let local = s(args, "via") == "local";
-                if !local && !crate::voice_think::possible() {
+                // PLAN-VOICE-HANDS 11 (owner 2026-12-21): Nemotron and Cloudflare speak while they write too; their
+                // setup comes with the call and their keys are added here.
+                let setup = (s(args, "via") == "setup").then(|| s(args, "setup"));
+                if !local && setup.is_none() && !crate::voice_think::possible() {
                     return Err("no warm thinker here".into());
                 }
                 let (id, then_listen) = (s(args, "id"), b(args, "thenListen"));
@@ -2632,8 +2643,14 @@ impl Master {
                 let started_at = std::time::Instant::now();
                 let mut first_words_ms = 0u128;
                 let (system, prompt) = (s(args, "system"), s(args, "prompt"));
+                let reply_first = setup.is_some();
                 let mut speak_so_far = |text: &str| {
-                    let Some((say, done)) = crate::voice_think::say_so_far(text) else { return };
+                    let found = if reply_first {
+                        crate::voice_think::say_so_far_reply_first(text)
+                    } else {
+                        crate::voice_think::say_so_far(text)
+                    };
+                    let Some((say, done)) = found else { return };
                     let end = if done { say.len() } else { crate::voice_think::sentences_end(&say) };
                     if end <= said {
                         return;
@@ -2651,7 +2668,12 @@ impl Master {
                     };
                     started = self.voice.send(&cmd).is_ok() || started;
                 };
-                let raw = if local {
+                let raw = if let Some(setup) = &setup {
+                    let setup = crate::brain::with_keys(setup, crate::model_keys::get)?;
+                    let setup: crate::brain::Setup =
+                        serde_json::from_str(&setup).map_err(|e| e.to_string())?;
+                    crate::brain::decide_streamed(&setup, &system, &prompt, &mut speak_so_far).map(|(_, text)| text)
+                } else if local {
                     crate::voice_think::answer_local(&s(args, "url"), &s(args, "model"), &system, &prompt, &mut speak_so_far)
                 } else {
                     crate::voice_think::answer(&self.dir, &system, &prompt, &mut speak_so_far)

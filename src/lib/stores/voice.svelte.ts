@@ -57,10 +57,12 @@ export type VoiceSettings = {
   stay?: boolean;
   /** Who thinks for the voice: "" (Claude Code kept warm when installed, else the free models), "claude", "local"
    * (a model in this computer's Ollama, `thinker_model`) or "free" (the free models in Settings, Models). */
-  thinker?: "" | "claude" | "local" | "free" | "nemotron";
+  thinker?: "" | "claude" | "local" | "free" | "nemotron" | "cloudflare";
   thinker_model?: string;
   /** PLAN-VOICE-HANDS 7: the NVIDIA model "nemotron" talks with ("" = NEMOTRON_FREE). */
   talk_model?: string;
+  /** PLAN-VOICE-HANDS 11: the Cloudflare Workers AI model "cloudflare" talks with ("" = CLOUDFLARE_TALK). */
+  cf_model?: string;
   /** Where real jobs go: "auto" (the paid agent when there is one and its limit allows, else a free agent the user
    * set up), "paid", "free", or "same" (all on the voice's own model). */
   worker?: Worker;
@@ -335,18 +337,25 @@ export type VoiceThinkers = {
   freeRamGb?: number;
   /** This PC keeps an NVIDIA key (Nemotron free needs one). */
   nvidiaKey?: boolean;
+  /** PLAN-VOICE-HANDS 11: This PC's Workers AI address (with the account ID) when it keeps a Cloudflare token. */
+  cloudflareUrl?: string;
   suggest: { kind: "local" | "claude" | "free"; model: string; why: string };
 };
 
 /** Where the voice's real jobs go (Settings, Voice, "Work goes to"). */
 export type Worker = "auto" | "paid" | "free" | "same";
 /** Who talks, once Automatic is decided. */
-export type Talker = "nemotron" | "local" | "free" | "claude";
+export type Talker = "nemotron" | "cloudflare" | "local" | "free" | "claude";
 
 /** Nemotron free (NVIDIA's API, the user's own key) when no other NVIDIA model was picked. */
 export const NEMOTRON_FREE = "nvidia/nemotron-3.5-lightning-30b-a3b";
 /** How many tokens Nemotron free may think before a voice answer (right answers within the voice's wait). */
 export const NEMOTRON_THINK_BUDGET = 256;
+
+/** The Cloudflare Workers AI model the voice talks with when no other was picked. Measured 2026-12-21 with the voice
+ * rules (about 2,400 tokens in), 5 tries each: gpt-oss-20b right 5/5 in 1.1-1.9 s, about 48 neurons a turn (about 200
+ * turns a day free); Llama 3.3 70B 5/5 1.5-2.0 s 71; Llama 4 Scout 5/5 2.0-3.4 s 61; Mistral Small 3/5. */
+export const CLOUDFLARE_TALK = "@cf/openai/gpt-oss-20b";
 
 /** Nemotron 4B on this computer (Ollama). */
 export const NEMOTRON_LOCAL = "nemotron-mini:4b";
@@ -355,24 +364,35 @@ export const NEMOTRON_LOCAL_GB = 5;
 
 /**
  * Who talks for the voice (owner 2026-12-18, option A): the choice when made; Automatic is Nemotron free when This PC
- * has an NVIDIA key, else Claude Code kept warm when installed (or not known yet), else the free models in Settings,
+ * has an NVIDIA key, else Cloudflare Workers AI when it keeps a Cloudflare token (owner 2026-12-21), else Claude Code kept warm when installed (or not known yet), else the free models in Settings,
  * Models.
  */
 export function talkerOf(
   s: Pick<VoiceSettings, "thinker" | "thinker_model"> | undefined,
-  have: { nvidiaKey?: boolean; claude?: boolean },
+  have: { nvidiaKey?: boolean; claude?: boolean; cloudflareUrl?: string },
 ): Talker {
   const t = s?.thinker ?? "";
   // Not read yet (undefined): the warm session is tried, and the free models answer when it cannot.
   const claude = have.claude ?? true;
   if (t === "local") return s?.thinker_model ? "local" : claude ? "claude" : "free";
   if (t) return t;
-  return have.nvidiaKey ? "nemotron" : claude ? "claude" : "free";
+  if (have.nvidiaKey) return "nemotron";
+  if (have.cloudflareUrl) return "cloudflare";
+  return claude ? "claude" : "free";
 }
 
 /** Nemotron 4B on this computer is offered when it is there already or 5 GB+ memory is free. */
 export function localNemotronOffered(freeRamGb: number, models: { name: string }[]): boolean {
   return models.some((m) => m.name.startsWith("nemotron-mini")) || freeRamGb >= NEMOTRON_LOCAL_GB;
+}
+
+/** The setup for one call to Cloudflare Workers AI: This PC's address (it carries the account ID) and the model. */
+export function cloudflareSetup(url: string, model: string) {
+  const name = model.trim() || CLOUDFLARE_TALK;
+  return {
+    endpoints: [{ id: "cloudflare", kind: "openai", url }],
+    models: [{ id: `cloudflare/${name}`, local: false, free: true, idleSecs: TALK_TIMEOUT_MS / 1000 }],
+  };
 }
 
 /** The longest a whole Nemotron answer may take: it is given up sooner after TALK_TIMEOUT_MS without a word. */
@@ -1066,13 +1086,18 @@ class Voice {
   /** Who can think for the voice on This PC, and the one Jagnar suggests (from its graphics card). */
   thinkers(): Promise<VoiceThinkers> {
     return callThisPc<VoiceThinkers>("voice_thinkers", {}).then((t) => {
-      this.have = { nvidiaKey: !!t.nvidiaKey, claude: t.claude, models: t.models.map((m) => m.name) };
+      this.have = {
+        nvidiaKey: !!t.nvidiaKey,
+        claude: t.claude,
+        models: t.models.map((m) => m.name),
+        cloudflareUrl: t.cloudflareUrl ?? "",
+      };
       return t;
     });
   }
 
   /** What This PC has for talking (an NVIDIA key, Claude Code, Ollama's models), read with thinkers(). */
-  have = $state<{ nvidiaKey?: boolean; claude?: boolean; models?: string[] }>({});
+  have = $state<{ nvidiaKey?: boolean; claude?: boolean; models?: string[]; cloudflareUrl?: string }>({});
 
   /** PLAN-VOICE-HANDS 9: talkers that failed lately, and the switches said already. */
   #fallbacks = new Fallbacks();
@@ -1087,9 +1112,16 @@ class Voice {
   /** The model a talker uses, for the voice log ("" when it has no single model, as the free models in turn). */
   #modelOf(t: Talker): string {
     if (t === "nemotron") return this.status?.settings.talk_model?.trim() || NEMOTRON_FREE;
+    if (t === "cloudflare") return this.status?.settings.cf_model?.trim() || CLOUDFLARE_TALK;
     if (t === "local") return this.#localModel();
     if (t === "free") return this.lastFreeModel;
     return "";
+  }
+
+  /** The call setup for Cloudflare Workers AI, or null when This PC has no Cloudflare token or account ID. */
+  #cloudflareSetup() {
+    const url = this.have.cloudflareUrl;
+    return url ? cloudflareSetup(url, this.status?.settings.cf_model ?? "") : null;
   }
 
   /** Which free model answered last (core_decide says), for the voice log. */
@@ -1099,6 +1131,8 @@ class Voice {
   #can(): Record<Talker, boolean> {
     return {
       nemotron: this.have.nvidiaKey !== false,
+      // Only with a known address: the account ID is in it.
+      cloudflare: !!this.have.cloudflareUrl,
       free: appSettings.value.brain.models.length > 0,
       local: !!this.#localModel(),
       claude: this.have.claude !== false,
@@ -1114,25 +1148,32 @@ class Voice {
     thenListen: boolean,
   ): Promise<{ raw: string; spoken: boolean; firstWordsMs?: number; totalMs?: number }> {
     const started = Date.now();
-    if (t === "nemotron" || t === "free") {
-      const text =
-        t === "free"
-          ? withTimeout(
-              freeDecide(system, prompt).then((a) => {
-                this.lastFreeModel = a.by;
-                return a.text;
-              }),
-              TALK_TIMEOUT_MS,
-            )
-          : withTimeout(
-              callThisPc<[string, string]>("core_decide", {
-                setup: JSON.stringify(nemotronSetup(this.status?.settings.talk_model ?? "")),
-                system,
-                prompt,
-              }).then(([, text]) => text),
-              NEMOTRON_WHOLE_MS,
-            );
-      const raw = await text;
+    if (t === "nemotron" || t === "cloudflare") {
+      const setup =
+        t === "cloudflare" ? this.#cloudflareSetup() : nemotronSetup(this.status?.settings.talk_model ?? "");
+      if (!setup) throw new Error("not set up here");
+      // Spoken sentence by sentence while it is written (owner 2026-12-21), by This PC's core like the warm session;
+      // only a reply that starts the answer is read early, so leaked thinking is never spoken.
+      return withTimeout(
+        callThisPc<{ raw: string; spoken: boolean; firstWordsMs: number; totalMs: number }>("voice_answer", {
+          system,
+          prompt,
+          id,
+          thenListen,
+          via: "setup",
+          setup: JSON.stringify(setup),
+        }),
+        NEMOTRON_WHOLE_MS,
+      );
+    }
+    if (t === "free") {
+      const raw = await withTimeout(
+        freeDecide(system, prompt).then((a) => {
+          this.lastFreeModel = a.by;
+          return a.text;
+        }),
+        TALK_TIMEOUT_MS,
+      );
       const ms = Date.now() - started;
       return { raw, spoken: false, firstWordsMs: ms, totalMs: ms };
     }
@@ -1196,11 +1237,27 @@ class Voice {
    * minutes), so a slow model shows its real time instead of only "too slow".
    */
   async tryNemotron(): Promise<{ ok: boolean; text: string }> {
+    return this.#tryTalker("nemotron");
+  }
+
+  /** The same for Cloudflare Workers AI (Settings, Voice, "Try Cloudflare"). */
+  async tryCloudflare(): Promise<{ ok: boolean; text: string }> {
+    await this.thinkers().catch(() => {});
+    return this.#tryTalker("cloudflare");
+  }
+
+  async #tryTalker(t: "nemotron" | "cloudflare"): Promise<{ ok: boolean; text: string }> {
     const started = Date.now();
     const secs = () => ((Date.now() - started) / 1000).toFixed(1);
-    const model = this.status?.settings.talk_model?.trim() || NEMOTRON_FREE;
+    const model = this.#modelOf(t);
+    const setup = t === "cloudflare" ? this.#cloudflareSetup() : nemotronSetup(model);
+    if (!setup)
+      return {
+        ok: false,
+        text: "Cloudflare is not set up on This PC: add the account ID and the token in Settings, Models, Cloudflare Workers AI.",
+      };
     const call = callThisPc<[string, string]>("core_decide", {
-      setup: JSON.stringify(nemotronSetup(model)),
+      setup: JSON.stringify(setup),
       system: "You are a voice assistant. Answer in one short sentence.",
       prompt: "Say hello.",
     }).then(([, text]) => text);

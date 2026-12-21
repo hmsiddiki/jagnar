@@ -10,16 +10,20 @@ import {
   withTimeout,
 } from "./voiceFallback";
 
-const all = { nemotron: true, free: true, local: true, claude: true };
+const all = { nemotron: true, cloudflare: true, free: true, local: true, claude: true };
 
 describe("the fallback order", () => {
-  it("Nemotron free, the free models, this computer's model, then the paid agent", () => {
-    expect(talkChain("nemotron", all)).toEqual(["nemotron", "free", "local", "claude"]);
-    expect(talkChain("claude", all)).toEqual(["claude", "nemotron", "free", "local"]);
+  it("Nemotron free, Cloudflare free, the free models, this computer's model, then the paid agent", () => {
+    expect(talkChain("nemotron", all)).toEqual(["nemotron", "cloudflare", "free", "local", "claude"]);
+    expect(talkChain("claude", all)).toEqual(["claude", "nemotron", "cloudflare", "free", "local"]);
   });
 
   it("leaves out what is not set up, but always tries the chosen one", () => {
-    expect(talkChain("nemotron", { ...all, nemotron: false, local: false })).toEqual(["nemotron", "free", "claude"]);
+    expect(talkChain("nemotron", { ...all, nemotron: false, cloudflare: false, local: false })).toEqual([
+      "nemotron",
+      "free",
+      "claude",
+    ]);
   });
 
   it("says why in plain words", () => {

@@ -418,6 +418,22 @@ pub fn say_so_far(text: &str) -> Option<(String, bool)> {
     Some((out, false))
 }
 
+/// `say_so_far` for models whose thinking may come before the reply (Nemotron, Cloudflare): only when the answer
+/// itself begins with the reply's `{` (a ```json fence before it is fine), so an example quoted in leaked thinking is
+/// never read aloud; otherwise None, and the finished reply is spoken once it is complete.
+pub fn say_so_far_reply_first(text: &str) -> Option<(String, bool)> {
+    let t = text.trim_start();
+    let t = t
+        .strip_prefix("```json")
+        .or_else(|| t.strip_prefix("```"))
+        .unwrap_or(t)
+        .trim_start();
+    if !t.starts_with('{') {
+        return None;
+    }
+    say_so_far(t)
+}
+
 /// Where the last finished sentence in `say` ends (after its . ! ? and the space that follows), 0 when none is.
 pub fn sentences_end(say: &str) -> usize {
     let mut end = 0;
@@ -763,5 +779,29 @@ mod made_up_tests {
         assert!(!super::made_up_tool_call(
             r#"{"say":"Typing <b>","act":{"act":"type","text":"x"}}"#
         ));
+    }
+
+    /// Nemotron and Cloudflare speak while writing only when the answer begins with the reply: an example quoted in
+    /// leaked thinking before it is never read aloud (Windows 2026-12-21: thinking with {"do":"end"} in it).
+    #[test]
+    fn reply_first_speaks_only_a_reply_that_starts_the_answer() {
+        assert_eq!(
+            super::say_so_far_reply_first(r#"{"do":"answer","say":"It is one. And"#),
+            Some(("It is one. And".into(), false))
+        );
+        assert_eq!(
+            super::say_so_far_reply_first("```json\n{\"do\":\"answer\",\"say\":\"Hi.\"}"),
+            Some(("Hi.".into(), true))
+        );
+        assert_eq!(
+            super::say_so_far_reply_first(
+                r#"The rules say reply {"do":"answer","say":"tone warm"} so"#
+            ),
+            None
+        );
+        assert_eq!(
+            super::say_so_far_reply_first(r#"{"do":"work","why":"x"}"#),
+            None
+        );
     }
 }

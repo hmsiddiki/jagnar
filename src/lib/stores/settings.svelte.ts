@@ -237,6 +237,13 @@ export const DEFAULT_MODEL_PROVIDERS: ModelProvider[] = [
   // Popular free tiers, connected directly without OmniRoute (owner 2026-12-02): OpenAI-compatible, a key each.
   { id: "groq", name: "Groq", kind: "openai", url: "https://api.groq.com/openai/v1" },
   { id: "nvidia", name: "NVIDIA NIM", kind: "openai", url: "https://integrate.api.nvidia.com/v1" },
+  // Workers AI (PLAN-VOICE-HANDS 11): the address carries the account ID, filled in from the card's Account ID field.
+  {
+    id: "cloudflare",
+    name: "Cloudflare Workers AI",
+    kind: "openai",
+    url: "https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1",
+  },
   {
     id: "gemini",
     name: "Google Gemini (AI Studio)",
@@ -738,13 +745,36 @@ export const settings = new SettingsStore();
  * every model; Google's Gemini API its Flash, Flash-Lite and Gemma text models. */
 export function hasFreeTier(url: string): boolean {
   const host = (url.split("://")[1] ?? url).split(/[/:]/)[0].toLowerCase();
-  return ["api.groq.com", "integrate.api.nvidia.com", "generativelanguage.googleapis.com"].includes(host);
+  return (
+    ["api.groq.com", "integrate.api.nvidia.com", "generativelanguage.googleapis.com"].includes(host) ||
+    isCloudflare(url)
+  );
+}
+
+/** Cloudflare Workers AI's OpenAI-style address (`https://api.cloudflare.com/client/v4/accounts/<id>/ai/v1`). */
+export function isCloudflare(url: string): boolean {
+  const host = (url.split("://")[1] ?? url).split(/[/:]/)[0].toLowerCase();
+  return host === "api.cloudflare.com" && /\/ai\/v1\/?$/.test(url.trim());
+}
+
+/** The account ID in a Cloudflare Workers AI address ("" when it is not filled in yet). */
+export function cloudflareAccount(url: string): string {
+  const id = /\/accounts\/([^/]+)\/ai\/v1/.exec(url)?.[1] ?? "";
+  return id === "ACCOUNT_ID" ? "" : id;
+}
+
+/** The Workers AI address for an account ID. */
+export function cloudflareUrl(account: string): string {
+  return `https://api.cloudflare.com/client/v4/accounts/${account.trim() || "ACCOUNT_ID"}/ai/v1`;
 }
 
 export function freeTier(url: string, name: string): boolean {
   const host = (url.split("://")[1] ?? url).split(/[/:]/)[0].toLowerCase();
   const n = name.toLowerCase();
   if (host === "api.groq.com" || host === "integrate.api.nvidia.com") return true;
+  // Workers AI: 10,000 neurons a day free; its large models need a paid plan (the Rust side's `llm::free_tier`).
+  if (host === "api.cloudflare.com")
+    return isCloudflare(url) && !["kimi", "glm-5", "deepseek-v4", "inkling"].some((w) => n.includes(w));
   if (host === "generativelanguage.googleapis.com")
     return (
       (n.includes("flash") || n.includes("gemma")) &&

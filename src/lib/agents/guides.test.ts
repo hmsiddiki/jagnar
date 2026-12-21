@@ -24,10 +24,10 @@ const free = (name: string, context = 128_000, extra: Partial<FoundModel> = {}):
 });
 
 describe("setup guides", () => {
-  it("ship valid guides for Ollama, OpenRouter and OmniRoute", () => {
+  it("ship valid guides for Ollama, OpenRouter, OmniRoute and Cloudflare", () => {
     const parsed = parseGuides({ guides: BUILT_IN_GUIDES });
     expect(Array.isArray(parsed)).toBe(true);
-    expect((parsed as unknown[]).length).toBe(3);
+    expect((parsed as unknown[]).length).toBe(4);
   });
 
   it("refuse an update that is unsafe or broken", () => {

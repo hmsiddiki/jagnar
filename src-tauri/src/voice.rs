@@ -774,6 +774,8 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
         // ("auto": the paid agent when there is one and its limit allows, else a free agent; "paid", "free", or
         // "same" = the voice's own model), and whether hard questions are quietly asked of the paid model.
         "talk_model": "",
+        // PLAN-VOICE-HANDS 11: the Cloudflare Workers AI model the voice talks with ("" = Jagnar's pick).
+        "cf_model": "",
         "worker": "auto",
         "ask_paid": true,
         "screen_reader": "",
@@ -1494,6 +1496,7 @@ mod tests {
         assert_eq!(v["worker"], "auto");
         assert_eq!(v["ask_paid"], true);
         assert_eq!(v["talk_model"], "");
+        assert_eq!(v["cf_model"], "");
         // What was saved comes back as saved (a restart reads the same settings row).
         let mut all = serde_json::Map::new();
         all.insert(

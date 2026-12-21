@@ -261,6 +261,17 @@ pub fn order(setup: &Setup, chosen: &str, job: Job, records: &Records, now: i64)
 /// One answer from Jagnar core's own models for a decision or a review (no tools): the models in `setup` are asked in
 /// their order, one after another, until one answers. Answers the model that answered and its text.
 pub fn decide(setup: &Setup, system: &str, prompt: &str) -> Result<(String, String), String> {
+    decide_streamed(setup, system, prompt, &mut |_| {})
+}
+
+/// `decide`, handing the answer written so far to `so_far` while it streams (the voice speaks it sentence by sentence;
+/// a model that fails is followed by the next, whose text starts again from the beginning).
+pub fn decide_streamed(
+    setup: &Setup,
+    system: &str,
+    prompt: &str,
+    so_far: &mut dyn FnMut(&str),
+) -> Result<(String, String), String> {
     let messages = [
         serde_json::json!({"role": "system", "content": system}),
         serde_json::json!({"role": "user", "content": prompt}),
@@ -270,13 +281,17 @@ pub fn decide(setup: &Setup, system: &str, prompt: &str) -> Result<(String, Stri
         let Some((ep, name)) = setup.endpoint_of(&c.id) else {
             continue;
         };
+        let mut text = String::new();
         match crate::llm::chat_think(
             ep,
             &name,
             &messages,
             &serde_json::json!([]),
             &[],
-            &mut |_| {},
+            &mut |t| {
+                text.push_str(t);
+                so_far(&text);
+            },
             c.thinking(),
             c.idle_secs
                 .filter(|n| *n > 0)

@@ -176,6 +176,52 @@ export const BUILT_IN_GUIDES: Guide[] = [
       "Small models are fast for questions and simple edits; for bigger changes add a free model from OpenRouter or OmniRoute after it.",
     ],
   },
+  {
+    provider: "cloudflare",
+    title: "Free models through Cloudflare Workers AI",
+    checkedOn: "2026-12-21",
+    summary:
+      "Cloudflare runs open models (Llama, Qwen, Gemma, GLM Flash) and the FLUX picture maker. Every account gets 10,000 neurons a day free (reset at 00:00 UTC), about 350-700 voice turns; the large models (Kimi, GLM-5, DeepSeek V4) need a paid plan and are not offered as free.",
+    steps: [
+      {
+        title: "Create a Cloudflare account",
+        text: "Sign up on dash.cloudflare.com with your e-mail. No payment and no website are needed for Workers AI.",
+        action: "open",
+        url: "https://dash.cloudflare.com/sign-up",
+      },
+      {
+        title: "Copy your account ID",
+        text: "In the dashboard open Workers AI (under AI in the left menu) and choose Use REST API: the Account ID is shown there (also in the address bar after dash.cloudflare.com/). Paste it into the Account ID field here; Jagnar writes the address for you.",
+        action: "open",
+        url: "https://dash.cloudflare.com/?to=/:account/ai/workers-ai",
+      },
+      {
+        title: "Create a token",
+        text: 'On the same page press Create a Workers AI API Token (or in My Profile, API Tokens, use the "Workers AI" template). Keep the Workers AI permission only, create it and copy the token now; Cloudflare shows it once.',
+        action: "open",
+        url: "https://dash.cloudflare.com/profile/api-tokens",
+      },
+      {
+        title: "Give the token to Jagnar",
+        text: "Paste it into the key field and press Save key. It goes to your system's credential store, never into Jagnar's settings.",
+        action: "key",
+      },
+      {
+        title: "Check the key",
+        text: "Jagnar asks a small Cloudflare model one short question to see that the token works.",
+        action: "check",
+      },
+      {
+        title: "Find the models",
+        text: "Jagnar lists Cloudflare's text models; the ones the free allowance covers are marked free.",
+        action: "find",
+      },
+    ],
+    tips: [
+      "Talking and pictures share the same 10,000 neurons a day; when they are used up, the voice moves to the next free model until 00:00 UTC.",
+      "If the token is ever exposed, delete it under My Profile, API Tokens and make a new one.",
+    ],
+  },
 ];
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -512,6 +558,13 @@ export const FREE_PROVIDERS: FreeProvider[] = [
     how: "key",
     url: "https://cloud.cerebras.ai",
     note: "Fast open models (Qwen coder, Llama) on a free tier.",
+  },
+  {
+    id: "cloudflare",
+    name: "Cloudflare Workers AI",
+    how: "key",
+    url: "https://dash.cloudflare.com/profile/api-tokens",
+    note: "Free open models and FLUX pictures, 10,000 neurons a day; an account ID and a Workers AI token.",
   },
   {
     id: "nvidia",

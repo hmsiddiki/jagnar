@@ -23,6 +23,7 @@
     workSettings,
     NEMOTRON_FREE,
     NEMOTRON_LOCAL,
+    CLOUDFLARE_TALK,
     type VoiceSettings,
     type VoiceThinkers,
     type VoiceKey,
@@ -102,17 +103,30 @@
     const r = await voice.tryNemotron();
     nemotronTry = { state: r.ok ? "ok" : "failed", text: r.text };
   }
+  /** Settings, Voice, "Try Cloudflare": the last try's result. */
+  let cloudflareTry = $state<{ state: "trying" | "ok" | "failed"; text: string } | null>(null);
+  async function tryCloudflare() {
+    cloudflareTry = { state: "trying", text: "Asking Cloudflare…" };
+    const r = await voice.tryCloudflare();
+    cloudflareTry = { state: r.ok ? "ok" : "failed", text: r.text };
+  }
   /** Who talks now, in words (Automatic decided). */
   let talkingNow = $derived.by(() => {
     if (!s || !thinkers) return "";
-    const t = talkerOf(s, { nvidiaKey: thinkers.nvidiaKey, claude: thinkers.claude });
+    const t = talkerOf(s, {
+      nvidiaKey: thinkers.nvidiaKey,
+      claude: thinkers.claude,
+      cloudflareUrl: thinkers.cloudflareUrl,
+    });
     return t === "nemotron"
       ? "Nemotron free"
-      : t === "local"
-        ? `${s.thinker_model} on this computer`
-        : t === "free"
-          ? "the free models"
-          : "Claude Code";
+      : t === "cloudflare"
+        ? "Cloudflare free"
+        : t === "local"
+          ? `${s.thinker_model} on this computer`
+          : t === "free"
+            ? "the free models"
+            : "Claude Code";
   });
   let localNemotron = $derived(thinkers?.models.some((m) => m.name.startsWith("nemotron-mini")) ?? false);
   let fetching = $derived(guides.pulling[NEMOTRON_LOCAL]);
@@ -466,9 +480,16 @@
           </span>
         </span>
         <select value={thinkerOf(s)} onchange={(e) => setThinker(e.currentTarget.value)}>
-          <option value="">Automatic (Nemotron free with an NVIDIA key, else Claude Code, else free models)</option>
+          <option value=""
+            >Automatic (Nemotron free with an NVIDIA key, else Cloudflare free, else Claude Code, else free models)</option
+          >
           <option value="nemotron"
             >Nemotron free (NVIDIA, your own key){thinkers && !thinkers.nvidiaKey ? " (key needed)" : ""}</option
+          >
+          <option value="cloudflare"
+            >Cloudflare free (Workers AI, your own account){thinkers && !thinkers.cloudflareUrl
+              ? " (account ID and token needed)"
+              : ""}</option
           >
           {#if localNemotron || localNemotronOffered(thinkers?.freeRamGb ?? 0, thinkers?.models ?? [])}
             <option value={`local:${NEMOTRON_LOCAL}`}
@@ -507,6 +528,44 @@
             >
           </div>
         {/if}
+      {/if}
+      {#if s.thinker === "cloudflare" || (!s.thinker && !thinkers?.nvidiaKey && thinkers?.cloudflareUrl)}
+        <p class="muted">
+          Cloudflare free runs on Cloudflare's servers: 10,000 neurons a day (about 350-700 voice turns, shared with
+          pictures), reset at 00:00 UTC. When they are used up, Jagnar falls back to the next model and says so once.
+        </p>
+        {#if thinkers?.cloudflareUrl}
+          <div class="row nemotron-try" aria-live="polite">
+            <span class="muted">
+              {cloudflareTry ? cloudflareTry.text : "Asks Cloudflare one short question the way a voice turn does."}
+            </span>
+            <button
+              type="button"
+              class="btn"
+              class:bad={cloudflareTry?.state === "failed"}
+              disabled={cloudflareTry?.state === "trying"}
+              onclick={() => void tryCloudflare()}>Try Cloudflare</button
+            >
+          </div>
+        {:else}
+          <p class="muted">
+            Add your Cloudflare account ID and a Workers AI token in Settings, Models, Cloudflare Workers AI (Step by
+            step shows where to find both).
+          </p>
+        {/if}
+      {/if}
+      {#if s.thinker === "cloudflare"}
+        <div class="row">
+          <span>
+            <strong>Cloudflare model</strong>
+            <span class="muted">Empty: {CLOUDFLARE_TALK}. Any text model id from Workers AI works.</span>
+          </span>
+          <input
+            value={s.cf_model ?? ""}
+            placeholder={CLOUDFLARE_TALK}
+            onchange={(e) => set({ cf_model: e.currentTarget.value.trim() })}
+          />
+        </div>
       {/if}
       {#if s.thinker === "nemotron" && thinkers && !thinkers.nvidiaKey}
         <div class="row">

@@ -60,7 +60,12 @@ export async function freeDecide(system: string, prompt: string): Promise<{ by: 
     setup.models.map((m) => ({ id: m.id, local: !!m.local })),
   );
   if (seat.kind !== "free") throw new Error("no free models are set up");
-  const ordered = { ...setup, models: seat.models.map((id) => setup.models.find((m) => m.id === id)!) };
+  // Google AI Studio's free models are asked before the other free ones (voice order, owner 2026-12-21).
+  const ids = [
+    ...seat.models.filter((id) => id.startsWith("gemini/")),
+    ...seat.models.filter((id) => !id.startsWith("gemini/")),
+  ];
+  const ordered = { ...setup, models: ids.map((id) => setup.models.find((m) => m.id === id)!) };
   const [by, text] = await api.core.decide(JSON.stringify(ordered), system, prompt);
   return { by, text };
 }

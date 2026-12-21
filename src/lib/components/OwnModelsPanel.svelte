@@ -10,7 +10,13 @@
   import { brain, keyEnvName, MULTI_KEY_PROVIDERS } from "$lib/stores/brain.svelte";
   import { voice } from "$lib/stores/voice.svelte";
   import { shownPlace } from "$lib/remote";
-  import { hasFreeTier, settings, type ModelProvider } from "$lib/stores/settings.svelte";
+  import {
+    cloudflareAccount,
+    cloudflareUrl,
+    hasFreeTier,
+    settings,
+    type ModelProvider,
+  } from "$lib/stores/settings.svelte";
   import { ask } from "$lib/stores/confirm.svelte";
   import { agent } from "$lib/stores/agent.svelte";
   import { guides } from "$lib/stores/guides.svelte";
@@ -74,8 +80,7 @@
 
   // Each provider with a key is checked once its keys are known (a check younger than 10 minutes is kept).
   $effect(() => {
-    for (const p of b.providers)
-      if (p.kind !== "ollama" && brain.keys[p.id]) untrack(() => void brain.checkKey(p));
+    for (const p of b.providers) if (p.kind !== "ollama" && brain.keys[p.id]) untrack(() => void brain.checkKey(p));
   });
 
   /** O1-K: the knowledge release's note on a model, as a label (shown only, the order stays the user's). */
@@ -302,6 +307,17 @@
           </button>
         {/if}
       </div>
+      {#if p.id === "cloudflare"}
+        <div class="row">
+          <input
+            value={cloudflareAccount(p.url)}
+            spellcheck="false"
+            placeholder="Account ID (Workers AI, Use REST API)"
+            aria-label="{p.name} account ID"
+            onchange={(e) => setUrl(p, cloudflareUrl(e.currentTarget.value))}
+          />
+        </div>
+      {/if}
       {#if p.kind !== "ollama"}
         <div class="row">
           {#if brain.keyStore === "environment"}

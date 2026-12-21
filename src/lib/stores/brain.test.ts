@@ -13,7 +13,7 @@ const { PROVIDERS, JAGNAR_AGENT } = await import("$lib/agents/providers");
 const { reduce } = await import("$lib/agent/events");
 
 describe("Jagnar agent settings", () => {
-  it("starts with Ollama, OpenRouter, OmniRoute, Groq, NVIDIA NIM and Gemini and no models", () => {
+  it("starts with Ollama, OpenRouter, OmniRoute, Groq, NVIDIA NIM, Cloudflare and Gemini and no models", () => {
     const s = parseSettings(null);
     expect(s.brain.providers.map((p) => p.id)).toEqual([
       "ollama",
@@ -21,6 +21,7 @@ describe("Jagnar agent settings", () => {
       "omniroute",
       "groq",
       "nvidia",
+      "cloudflare",
       "gemini",
     ]);
     expect(s.brain.models).toEqual([]);
@@ -54,10 +55,11 @@ describe("Jagnar agent settings", () => {
       "omniroute",
       "groq",
       "nvidia",
+      "cloudflare",
       "gemini",
       "llamacpp",
     ]);
-    expect(b.providers[6].kind).toBe("openai");
+    expect(b.providers[7].kind).toBe("openai");
     expect(b.models.map((m) => m.id)).toEqual(["ollama/qwen2.5-coder:3b"]);
   });
 
@@ -167,7 +169,15 @@ describe("providers added in a later version", () => {
     const b = parseBrain({
       providers: [{ id: "ollama", name: "Ollama", kind: "ollama", url: "http://127.0.0.1:11434" }],
     });
-    expect(b.providers.map((p) => p.id)).toEqual(["ollama", "openrouter", "omniroute", "groq", "nvidia", "gemini"]);
+    expect(b.providers.map((p) => p.id)).toEqual([
+      "ollama",
+      "openrouter",
+      "omniroute",
+      "groq",
+      "nvidia",
+      "cloudflare",
+      "gemini",
+    ]);
     expect(b.providers.find((p) => p.id === "gemini")?.url).toBe(
       "https://generativelanguage.googleapis.com/v1beta/openai",
     );
@@ -184,6 +194,20 @@ describe("a provider's plan", () => {
     expect(freeTier(gemini, "models/gemini-3.1-pro-preview")).toBe(false);
     expect(freeTier(gemini, "models/gemini-3.1-flash-image")).toBe(false);
     expect(hasFreeTier("https://openrouter.ai/api/v1")).toBe(false);
+  });
+  it("Cloudflare Workers AI: small models free, large ones paid; the account ID is written into the address", async () => {
+    const { freeTier, hasFreeTier, cloudflareAccount, cloudflareUrl } = await import("./settings.svelte");
+    const cf = "https://api.cloudflare.com/client/v4/accounts/acc1/ai/v1";
+    expect(hasFreeTier(cf)).toBe(true);
+    expect(freeTier(cf, "@cf/meta/llama-3.1-8b-instruct-fp8-fast")).toBe(true);
+    expect(freeTier(cf, "@cf/zai-org/glm-4.7-flash")).toBe(true);
+    expect(freeTier(cf, "@cf/moonshotai/kimi-k2.6")).toBe(false);
+    expect(freeTier(cf, "@cf/zai-org/glm-5.1")).toBe(false);
+    expect(freeTier(cf, "@cf/deepseek-ai/deepseek-v4-flash")).toBe(false);
+    expect(cloudflareUrl(" acc1 ")).toBe(cf);
+    expect(cloudflareAccount(cf)).toBe("acc1");
+    expect(cloudflareAccount(cloudflareUrl(""))).toBe("");
+    expect(DEFAULT_MODEL_PROVIDERS.some((p) => p.id === "cloudflare")).toBe(true);
   });
   it("is kept, and a paid plan makes none of its models free; back on the free tier its free ones count again", async () => {
     const { brain } = await import("./brain.svelte");

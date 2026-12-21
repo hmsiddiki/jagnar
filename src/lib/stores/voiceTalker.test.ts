@@ -10,8 +10,20 @@ vi.mock("$lib/stores/masters.svelte", () => ({ masters: { tree: [] }, displayNam
 vi.mock("$lib/stores/switcher.svelte", () => ({ switcher: { shown: null } }));
 vi.mock("$lib/stores/runner.svelte", () => ({ runner: { running: false } }));
 
-const { talkerOf, localNemotronOffered, nemotronSetup, workSettings, voice, NEMOTRON_FREE, NEMOTRON_LOCAL } =
-  await import("./voice.svelte");
+const {
+  talkerOf,
+  localNemotronOffered,
+  nemotronSetup,
+  cloudflareSetup,
+  workSettings,
+  voice,
+  NEMOTRON_FREE,
+  NEMOTRON_LOCAL,
+  CLOUDFLARE_TALK,
+} = await import("./voice.svelte");
+const { TALK_ORDER } = await import("$lib/voiceFallback");
+
+const CF_URL = "https://api.cloudflare.com/client/v4/accounts/acc1/ai/v1";
 
 describe("who talks for the voice", () => {
   it("Automatic is Nemotron free with an NVIDIA key, else Claude Code, else the free models", () => {
@@ -20,6 +32,26 @@ describe("who talks for the voice", () => {
     expect(talkerOf(undefined, { claude: false })).toBe("free");
     // Not read yet: the warm session is tried (the free models answer when it cannot).
     expect(talkerOf(undefined, {})).toBe("claude");
+  });
+
+  it("Automatic is Cloudflare free without an NVIDIA key but with a Cloudflare account (owner 2026-12-21)", () => {
+    expect(talkerOf({ thinker: "" }, { nvidiaKey: false, claude: true, cloudflareUrl: CF_URL })).toBe("cloudflare");
+    expect(talkerOf({ thinker: "" }, { nvidiaKey: true, claude: true, cloudflareUrl: CF_URL })).toBe("nemotron");
+    expect(talkerOf({ thinker: "" }, { nvidiaKey: false, claude: true, cloudflareUrl: "" })).toBe("claude");
+    expect(talkerOf({ thinker: "cloudflare" }, {})).toBe("cloudflare");
+  });
+
+  it("the fallback order is Nemotron, Cloudflare, the free models, local, paid", () => {
+    expect(TALK_ORDER).toEqual(["nemotron", "cloudflare", "free", "local", "claude"]);
+  });
+
+  it("Cloudflare free is one Workers AI model on This PC's account address, streamed with the voice's wait", () => {
+    const s = cloudflareSetup(CF_URL, "");
+    expect(s.endpoints[0]).toEqual({ id: "cloudflare", kind: "openai", url: CF_URL });
+    expect(s.models[0]).toMatchObject({ id: `cloudflare/${CLOUDFLARE_TALK}`, free: true, idleSecs: 20 });
+    expect(cloudflareSetup(CF_URL, " @cf/qwen/qwen3-30b-a3b-fp8 ").models[0].id).toBe(
+      "cloudflare/@cf/qwen/qwen3-30b-a3b-fp8",
+    );
   });
 
   it("a choice is kept as chosen; a local choice without a model is Automatic without the key", () => {
@@ -71,26 +103,41 @@ describe("the chosen talker answers", () => {
   it("Nemotron free answers through the NVIDIA key; the warm session is not asked", async () => {
     voice.status = settingsWith({ thinker: "nemotron", talk_model: "" }) as never;
     invoke.mockResolvedValue(null);
-    callThisPc.mockImplementation(async (cmd: string) =>
-      cmd === "core_decide" ? ["nvidia", '{"do":"answer","say":"Hello."}'] : null,
+    callThisPc.mockImplementation(async (cmd: string, a?: { via?: string }) =>
+      cmd === "voice_answer" && a?.via === "setup" ? { raw: '{"do":"answer","say":"Hello."}', spoken: false } : null,
     );
     const r = await voice.respond("hello", "");
     expect(r).toMatchObject({ say: "Hello." });
     // core_decide is This PC core's command: the window itself has none ("Command core_decide not found").
     expect(invoke.mock.calls.some((c) => c[0] === "core_decide")).toBe(false);
-    const decide = callThisPc.mock.calls.find((c) => c[0] === "core_decide");
+    const decide = callThisPc.mock.calls.find((c) => c[0] === "voice_answer" && c[1].via === "setup");
     expect(JSON.parse(decide![1].setup).models[0]).toMatchObject({
       id: `nvidia/${NEMOTRON_FREE}`,
       thinkBudget: 256,
       idleSecs: 20,
     });
-    expect(callThisPc.mock.calls.some((c) => c[0] === "voice_answer")).toBe(false);
+    expect(callThisPc.mock.calls.some((c) => c[0] === "voice_answer" && c[1].via !== "setup")).toBe(false);
+  });
+
+  it("Nemotron free speaks while it writes: This PC's core says it, and the window does not say it again", async () => {
+    voice.status = settingsWith({ thinker: "nemotron", talk_model: "" }) as never;
+    const spoken: string[] = [];
+    callThisPc.mockImplementation(async (cmd: string, a?: { via?: string; text?: string; thenListen?: boolean }) => {
+      if (cmd === "voice_answer" && a?.via === "setup")
+        return { raw: '{"do":"answer","say":"It will be 1:15."}', spoken: true, firstWordsMs: 900, totalMs: 1500 };
+      if (cmd === "voice_speak" && a?.text) spoken.push(a.text);
+      return null;
+    });
+    expect(await voice.respond("time in 2 h 35?", "")).toMatchObject({ say: "It will be 1:15." });
+    const call = callThisPc.mock.calls.find((c) => c[0] === "voice_answer")!;
+    expect(call[1]).toMatchObject({ via: "setup", thenListen: true });
+    expect(spoken.filter((t) => t.includes("1:15"))).toEqual([]);
   });
 
   it("when Nemotron free fails, the warm session answers", async () => {
     voice.status = settingsWith({ thinker: "nemotron" }) as never;
-    callThisPc.mockImplementation(async (cmd: string) => {
-      if (cmd === "core_decide") throw new Error("429");
+    callThisPc.mockImplementation(async (cmd: string, a?: { via?: string }) => {
+      if (cmd === "voice_answer" && a?.via === "setup") throw new Error("429");
       return cmd === "voice_answer" ? { raw: '{"do":"answer","say":"From the warm one."}', spoken: false } : null;
     });
     const r = await voice.respond("hello", "");
@@ -103,7 +150,7 @@ describe("the chosen talker answers", () => {
     callThisPc.mockResolvedValue(null);
     const r = await voice.respond("hello", "");
     expect(r).toMatchObject({ say: "Free." });
-    expect(callThisPc.mock.calls.some((c) => c[0] === "voice_answer")).toBe(false);
+    expect(callThisPc.mock.calls.some((c) => c[0] === "voice_answer" && c[1].via !== "setup")).toBe(false);
   });
 });
 
@@ -170,8 +217,8 @@ describe("fallbacks and quiet asking (fake providers)", () => {
     voice.have = { nvidiaKey: true, claude: true, models: [] };
     let nemotronCalls = 0;
     const spoken: string[] = [];
-    callThisPc.mockImplementation(async (cmd: string, a: { text?: string }) => {
-      if (cmd === "core_decide") {
+    callThisPc.mockImplementation(async (cmd: string, a: { text?: string; via?: string }) => {
+      if (cmd === "voice_answer" && a?.via === "setup") {
         nemotronCalls++;
         throw new Error("NVIDIA NIM: 429 Too Many Requests");
       }
@@ -197,13 +244,57 @@ describe("fallbacks and quiet asking (fake providers)", () => {
     expect(last.by).toMatch(/^Claude Code in \d+\.\d s$/);
   });
 
+  it("Nemotron free and Cloudflare free both at their limit: Cloudflare is asked second, then the paid agent", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 80 * 60_000);
+    voice.status = status({ thinker: "nemotron" });
+    voice.have = { nvidiaKey: true, claude: true, models: [], cloudflareUrl: CF_URL };
+    const asked: string[] = [];
+    callThisPc.mockImplementation(async (cmd: string, a: { setup?: string; via?: string }) => {
+      if (cmd === "voice_answer" && a?.via === "setup") {
+        const id = JSON.parse(a.setup!).endpoints[0].id as string;
+        asked.push(id);
+        if (id === "cloudflare") throw new Error("cloudflare: 429 you have used up your daily free allocation");
+        throw new Error("NVIDIA NIM: 429 Too Many Requests");
+      }
+      if (cmd === "voice_answer") return { raw: '{"do":"answer","say":"Paid one."}', spoken: false };
+      return null;
+    });
+    expect(await voice.respond("hello", "")).toMatchObject({ say: "Paid one." });
+    vi.useRealTimers();
+    expect(asked).toEqual(["nvidia", "cloudflare"]);
+    const decide = callThisPc.mock.calls.find(
+      (c) => c[0] === "voice_answer" && c[1].via === "setup" && c[1].setup.includes("cloudflare"),
+    );
+    expect(JSON.parse(decide![1].setup).endpoints[0].url).toBe(CF_URL);
+    voice.have = { nvidiaKey: true, claude: true, models: [] };
+  });
+
+  it("Cloudflare free answers when Nemotron is at its limit", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 120 * 60_000);
+    voice.status = status({ thinker: "nemotron" });
+    voice.have = { nvidiaKey: true, claude: true, models: [], cloudflareUrl: CF_URL };
+    callThisPc.mockImplementation(async (cmd: string, a: { setup?: string; via?: string }) => {
+      if (cmd === "voice_answer" && a?.via === "setup") {
+        if (JSON.parse(a.setup!).endpoints[0].id === "nvidia") throw new Error("NVIDIA NIM: 429 Too Many Requests");
+        return { raw: '{"do":"answer","say":"From Cloudflare."}', spoken: false };
+      }
+      return null;
+    });
+    expect(await voice.respond("hello", "")).toMatchObject({ say: "From Cloudflare." });
+    vi.useRealTimers();
+    expect(callThisPc.mock.calls.some((c) => c[0] === "voice_answer" && c[1].via !== "setup")).toBe(false);
+    voice.have = { nvidiaKey: true, claude: true, models: [] };
+  });
+
   it("a refused key is not asked again on every turn: the next layer answers until the key changes", async () => {
     voice.status = status({ thinker: "nemotron" });
     voice.have = { nvidiaKey: true, claude: true, models: [] };
     voice.keySaved();
     let nemotronCalls = 0;
-    callThisPc.mockImplementation(async (cmd: string) => {
-      if (cmd === "core_decide") {
+    callThisPc.mockImplementation(async (cmd: string, a?: { via?: string }) => {
+      if (cmd === "voice_answer" && a?.via === "setup") {
         nemotronCalls++;
         throw new Error("No model could decide. nvidia: 401: Unauthorized");
       }
@@ -290,5 +381,32 @@ describe("Try Nemotron (Settings, Voice)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("Try Cloudflare (Settings, Voice)", () => {
+  beforeEach(() => callThisPc.mockReset());
+
+  it("asks This PC's Workers AI account with the voice's model and says how long it took", async () => {
+    callThisPc.mockImplementation(async (cmd: string) =>
+      cmd === "voice_thinkers"
+        ? { claude: true, models: [], cardGb: 0, ramGb: 8, cloudflareUrl: CF_URL }
+        : ["cloudflare/x", "Hello."],
+    );
+    const r = await voice.tryCloudflare();
+    expect(r.ok).toBe(true);
+    expect(r.text).toMatch(/answered in \d+\.\d s: "Hello\."$/);
+    const decide = callThisPc.mock.calls.find((c) => c[0] === "core_decide")!;
+    expect(JSON.parse(decide[1].setup).endpoints[0].url).toBe(CF_URL);
+  });
+
+  it("without an account ID or token it says where to add them", async () => {
+    callThisPc.mockImplementation(async (cmd: string) =>
+      cmd === "voice_thinkers" ? { claude: true, models: [], cardGb: 0, ramGb: 8, cloudflareUrl: "" } : null,
+    );
+    const r = await voice.tryCloudflare();
+    expect(r.ok).toBe(false);
+    expect(r.text).toMatch(/Settings, Models, Cloudflare Workers AI/);
+    expect(callThisPc.mock.calls.some((c) => c[0] === "core_decide")).toBe(false);
   });
 });

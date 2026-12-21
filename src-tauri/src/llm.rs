@@ -687,6 +687,7 @@ pub fn thinking_fields(body: &mut Value, think: Think) {
 }
 
 /// `chat`, with `think` saying how long the model may think before answering (OpenAI-style providers).
+#[allow(clippy::too_many_arguments)]
 pub fn chat_think(
     ep: &Endpoint,
     model: &str,
@@ -905,8 +906,11 @@ pub fn ollama_need_gb(ep: &Endpoint, model: &str) -> Option<f64> {
 }
 
 fn get(ep: &Endpoint, path: &str) -> Result<Value, String> {
-    let url = format!("{}{path}", ep.base());
-    let mut req = http(Duration::from_secs(20)).get(&url);
+    get_url(ep, &format!("{}{path}", ep.base()))
+}
+
+fn get_url(ep: &Endpoint, url: &str) -> Result<Value, String> {
+    let mut req = http(Duration::from_secs(20)).get(url);
     if let Some(k) = ep.key.as_deref().filter(|k| !k.is_empty()) {
         req = req.header("Authorization", &format!("Bearer {k}"));
     }
@@ -945,6 +949,13 @@ pub fn free_tier(url: &str, name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     match host.as_str() {
         "api.groq.com" | "integrate.api.nvidia.com" => true,
+        // Workers AI: 10,000 neurons a day free (reset 00:00 UTC); its large models need a paid plan.
+        "api.cloudflare.com" => {
+            is_cloudflare(url)
+                && !["kimi", "glm-5", "deepseek-v4", "inkling"]
+                    .iter()
+                    .any(|w| n.contains(w))
+        }
         "generativelanguage.googleapis.com" => {
             (n.contains("flash") || n.contains("gemma"))
                 && ![
@@ -963,6 +974,78 @@ pub fn free_tier(url: &str, name: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether an address is Cloudflare Workers AI's OpenAI-style one (`https://api.cloudflare.com/client/v4/accounts/<id>/ai/v1`).
+pub fn is_cloudflare(url: &str) -> bool {
+    host_of(url) == "api.cloudflare.com" && url.trim_end_matches('/').ends_with("/ai/v1")
+}
+
+/// The Workers AI address saved in Settings, Models ("" when none, or its account ID is not filled in).
+pub fn cloudflare_saved_url(settings: &serde_json::Map<String, Value>) -> String {
+    settings
+        .get("brain")
+        .and_then(|b| b["providers"].as_array())
+        .and_then(|l| l.iter().find(|p| p["id"] == "cloudflare"))
+        .and_then(|p| p["url"].as_str())
+        .filter(|u| is_cloudflare(u) && !u.contains("/ACCOUNT_ID/"))
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Where Cloudflare Workers AI lists its text models (it has no /models on the ai/v1 address).
+fn cloudflare_models_url(base: &str) -> Option<String> {
+    if !is_cloudflare(base) {
+        return None;
+    }
+    let root = base.trim_end_matches('/').trim_end_matches("/v1");
+    Some(format!(
+        "{root}/models/search?task=Text%20Generation&per_page=200"
+    ))
+}
+
+/// Cloudflare's model search (`{"result": [{"name": "@cf/...", "properties": [...]}]}`) in the OpenAI list's shape.
+fn cloudflare_models(v: &Value) -> Value {
+    let data: Vec<Value> = v["result"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|m| {
+            let name = m["name"].as_str()?;
+            let prop = |k: &str| {
+                m["properties"].as_array().and_then(|p| {
+                    p.iter()
+                        .find(|x| x["property_id"] == k)
+                        .map(|x| x["value"].clone())
+                })
+            };
+            let context = prop("context_window")
+                .and_then(|c| c.as_u64().or_else(|| c.as_str()?.parse().ok()))
+                .unwrap_or(0);
+            let tools = prop("function_calling")
+                .map(|t| t == true || t == "true")
+                .unwrap_or(false);
+            let mut out = json!({ "id": name, "context_length": context });
+            if tools {
+                out["supported_parameters"] = json!(["tools"]);
+            } else {
+                out["supported_parameters"] = json!([]);
+            }
+            Some(out)
+        })
+        .collect();
+    json!({ "data": data })
+}
+
+fn host_of(url: &str) -> String {
+    url.split("://")
+        .nth(1)
+        .unwrap_or(url)
+        .split(['/', ':'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
 }
 
 /// The models a provider offers. OpenRouter's list is limited to free models that can use tools, unless `all`.
@@ -1015,7 +1098,11 @@ pub fn list_models(ep: &Endpoint, all: bool) -> Result<Vec<ModelInfo>, String> {
             }
         }
         Kind::Openai | Kind::Openrouter => {
-            let v = get(ep, "/models")?;
+            // Cloudflare Workers AI has no /models on its OpenAI address: its own search lists the text models.
+            let v = match cloudflare_models_url(ep.base()) {
+                Some(url) => cloudflare_models(&get_url(ep, &url)?),
+                None => get(ep, "/models")?,
+            };
             // OmniRoute here: only the models it marks available, plus its routes and combos.
             let available = if crate::local_servers::program_for(ep) == Some("omniroute") && !all {
                 crate::local_servers::omniroute_available(ep)
@@ -1420,6 +1507,52 @@ mod tests {
         assert!(!free_tier(g, "models/gemini-3.1-flash-image"));
         assert!(!free_tier(g, "models/gemini-3.8-flash-tts"));
         assert!(!free_tier("https://api.openai.com/v1", "gpt-5"));
+    }
+
+    /// Cloudflare Workers AI (PLAN-VOICE-HANDS 11): its small models are free within 10,000 neurons a day, the large
+    /// ones need a paid plan; its text models are listed through its own search, not /models.
+    #[test]
+    fn cloudflare_free_models_and_list() {
+        let cf = "https://api.cloudflare.com/client/v4/accounts/abc123/ai/v1";
+        assert!(is_cloudflare(cf));
+        assert!(!is_cloudflare(
+            "https://api.cloudflare.com/client/v4/accounts/abc123"
+        ));
+        assert!(free_tier(cf, "@cf/meta/llama-3.1-8b-instruct-fp8-fast"));
+        assert!(free_tier(cf, "@cf/zai-org/glm-4.7-flash"));
+        assert!(!free_tier(cf, "@cf/moonshotai/kimi-k2.6"));
+        assert!(!free_tier(cf, "@cf/zai-org/glm-5.1"));
+        assert!(!free_tier(cf, "@cf/deepseek-ai/deepseek-v4-flash"));
+        assert_eq!(
+            cloudflare_models_url(cf).as_deref(),
+            Some(
+                "https://api.cloudflare.com/client/v4/accounts/abc123/ai/models/search?task=Text%20Generation&per_page=200"
+            )
+        );
+        assert_eq!(
+            cloudflare_models_url("https://api.groq.com/openai/v1"),
+            None
+        );
+        let saved = |url: &str| {
+            let v = json!({ "brain": { "providers": [ { "id": "cloudflare", "url": url } ] } });
+            cloudflare_saved_url(v.as_object().unwrap())
+        };
+        assert_eq!(saved(cf), cf);
+        assert_eq!(
+            saved("https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1"),
+            ""
+        );
+        assert_eq!(cloudflare_saved_url(&serde_json::Map::new()), "");
+        let found = json!({ "result": [
+            { "name": "@cf/qwen/qwen3-30b-a3b-fp8", "properties": [
+                { "property_id": "context_window", "value": "32768" },
+                { "property_id": "function_calling", "value": "true" } ] },
+            { "name": "@cf/meta/llama-3.1-8b-instruct-fp8-fast", "properties": [] } ] });
+        let v = cloudflare_models(&found);
+        assert_eq!(v["data"][0]["id"], "@cf/qwen/qwen3-30b-a3b-fp8");
+        assert_eq!(v["data"][0]["context_length"], 32768);
+        assert_eq!(v["data"][0]["supported_parameters"][0], "tools");
+        assert_eq!(v["data"][1]["context_length"], 0);
     }
 
     fn limited() -> Failure {
