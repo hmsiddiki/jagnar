@@ -762,6 +762,8 @@
       return;
     }
     if (r.do === "ignore") {
+      // Its own words heard back: listen on as if nothing was heard.
+      if (r.own) return void voice.listen(voice.status?.settings.stay ? "stay" : "button").catch(() => {});
       // Keep listening: words not meant for Jagnar are let go and it listens on, saying nothing.
       if (voice.status?.settings.stay) void voice.listen("stay").catch(() => {});
       else void voice.speak("Sorry, I did not catch that.", true).catch(() => {});

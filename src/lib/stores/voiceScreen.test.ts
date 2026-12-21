@@ -163,3 +163,17 @@ describe("Look into it: files without the screen (owner 2026-12-05)", () => {
     expect(toScreenWhenNeeded(app, "", "open the backup settings", [])).toBe(app);
   });
 });
+
+describe("isOwnWords", () => {
+  it("knows its own line heard back, also a little misheard", async () => {
+    const { isOwnWords } = await import("./voice.svelte");
+    const said = "Sure! What would you like me to do next?";
+    expect(isOwnWords("Sure, what would you like me to do next", said)).toBe(true);
+    expect(isOwnWords("what would you like me to do next", said)).toBe(true);
+    expect(isOwnWords("Sure what would you like to do next", said)).toBe(true);
+    expect(isOwnWords("yes go on", said)).toBe(false);
+    expect(isOwnWords("open Dhaka Post in the browser", said)).toBe(false);
+    expect(isOwnWords("do next", said)).toBe(false);
+    expect(isOwnWords("search in your browser", "Shall I search in your browser?")).toBe(false);
+  });
+});

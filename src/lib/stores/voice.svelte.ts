@@ -646,6 +646,7 @@ class Voice {
         this.state = "speaking";
         if (typeof e.text === "string") {
           this.said = e.text;
+          this.#spokeNow(e.text);
           this.lines = withLine(this.lines, "jagnar", e.text);
         }
         break;
@@ -803,6 +804,13 @@ class Voice {
     await callThisPc<void>("model_key_set", { endpoint: provider, key });
   }
 
+  /** What it said aloud in the last half minute: words heard back that match one are its own (self-echo). */
+  #spoken: { text: string; at: number }[] = [];
+  #spokeNow(text: string): void {
+    const t = Date.now();
+    this.#spoken = [...this.#spoken.filter((x) => t - x.at < OWN_WORDS_MS), { text, at: t }].slice(-6);
+  }
+
   listen(why: string): Promise<void> {
     return callThisPc<void>("voice_listen", { why });
   }
@@ -811,6 +819,7 @@ class Voice {
   speak(text: string, thenListen: boolean, id = String(Date.now()), tone: Tone | "" = ""): Promise<void> {
     this.said = text.replace(/[*_#`>]/g, "").trim();
     this.lines = withLine(this.lines, "jagnar", this.said);
+    this.#spokeNow(this.said);
     return callThisPc<void>("voice_speak", { text, thenListen, id, ...(tone ? { tone } : {}) });
   }
 
@@ -1380,6 +1389,14 @@ class Voice {
   ): Promise<VoiceReply & { spoken?: boolean }> {
     // A yes/no question waits: its answer is judged first, on its own, by meaning in any language (Windows
     // 2026-12-21: "Shall I search in your browser?" then "Yes, go on" got chat talk from the full prompt twice).
+    // Its own words heard back through the speakers or a headset (Windows 2026-12-21: "Sure! What would you like me
+    // to do next?" went to Claude Code as the user's question): let go, nothing is said.
+    const t0 = Date.now();
+    if (!facts && !recalled && this.#spoken.some((x) => t0 - x.at < OWN_WORDS_MS && isOwnWords(text, x.text))) {
+      const r: VoiceReply = { do: "ignore", own: true };
+      this.logTurn(text, r.do, "own words heard back", "", "");
+      return r;
+    }
     const asked = this.pending;
     if (asked && asked.act !== "question" && !facts && !recalled) {
       const yes = await this.#yesOrNo(asked.question, text);
@@ -1689,7 +1706,7 @@ export function toneOf(v: unknown): Tone | undefined {
 export type VoiceReply =
   | { do: "answer"; say: string; tone?: Tone }
   | { do: "go_on" }
-  | { do: "ignore" }
+  | { do: "ignore"; own?: boolean }
   | { do: "read_on" }
   | { do: "read_off" }
   | { do: "read"; back: number }
@@ -1932,6 +1949,38 @@ export function parseReply(raw: string): VoiceReply {
   const tone = lead ? toneOf(lead[1]) : undefined;
   if (lead) plain = plain.slice(lead[0].length).trim();
   return { do: "answer", say: plain || "Sorry, I have no answer for that.", ...(tone ? { tone } : {}) };
+}
+
+/** How long after it spoke words heard back may still be its own. */
+const OWN_WORDS_MS = 30_000;
+
+/**
+ * True when heard words are the voice's own line coming back: three words or more and at least 70% of the line, nearly
+ * all of them in that line in the same order (or the whole line inside what was heard). The user's short "yes" or "go on" is never one.
+ */
+export function isOwnWords(heard: string, said: string): boolean {
+  const norm = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim();
+  const h = norm(heard);
+  const s = norm(said);
+  if (!h || !s) return false;
+  const hw = h.split(" ");
+  const sw = s.split(" ");
+  // Most of the line came back: the user repeating a few of its words ("search in your browser") is their answer.
+  if (hw.length < 3 || hw.length < sw.length * 0.7) return false;
+  if (s.includes(h) || (sw.length >= 3 && h.includes(s))) return true;
+  // A listener that wrote a word or two differently: in order, at most one word in five not in the line.
+  let i = 0;
+  let missed = 0;
+  for (const w of hw) {
+    const at = sw.indexOf(w, i);
+    if (at < 0) missed++;
+    else i = at + 1;
+  }
+  return missed <= Math.floor(hw.length / 5);
 }
 
 /** True when the "answer" only repeats what the user said (a model that echoed the question back). Short words
