@@ -810,10 +810,17 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
     v["judge_model"] = json!("");
     // PLAN-VOICE-HANDS 16: the judge's notes for the talker, newest first.
     v["notes"] = json!([]);
+    // PLAN-VOICE-HANDS 17: learning the misheard words is on unless the user turned it off in Settings, Voice (the
+    // switch writes learn_misheard_set; a saved false from before, written with the other settings, is not a choice).
+    v["learn_misheard"] = json!(true);
+    v["learn_misheard_set"] = json!(false);
     if let Some(Value::Object(saved)) = all.get(SETTINGS_KEY) {
         for (k, val) in saved {
             v[k] = val.clone();
         }
+    }
+    if v["learn_misheard_set"] != json!(true) {
+        v["learn_misheard"] = json!(true);
     }
     v
 }
@@ -1497,12 +1504,30 @@ mod tests {
     }
 
     #[test]
+    fn misheard_learning_is_on_unless_turned_off_by_hand() {
+        let saved = |v: Value| {
+            let mut all = serde_json::Map::new();
+            all.insert(SETTINGS_KEY.into(), v);
+            settings_of(&all)
+        };
+        assert_eq!(settings_of(&serde_json::Map::new())["learn_misheard"], true);
+        // Saved before with the other settings, never touched: on.
+        assert_eq!(saved(json!({"learn_misheard": false, "wake": true}))["learn_misheard"], true);
+        // Turned off by hand: stays off; the pairs learned are read back as saved.
+        let v = saved(json!({"learn_misheard": false, "learn_misheard_set": true,
+            "misheard": [{"heard": "pay speed", "meant": "PageSpeed"}]}));
+        assert_eq!(v["learn_misheard"], false);
+        assert_eq!(v["misheard"][0]["meant"], "PageSpeed");
+    }
+
+    #[test]
     fn who_talks_and_who_works_default_and_read_back() {
         let v = settings_of(&serde_json::Map::new());
         assert_eq!(v["thinker"], "", "Automatic");
         assert_eq!(v["judge"], "", "Automatic");
         assert_eq!(v["judge_model"], "");
         assert_eq!(v["notes"], json!([]));
+        assert_eq!(v["learn_misheard"], true, "on for new installs");
         assert_eq!(v["worker"], "auto");
         assert_eq!(v["ask_paid"], true);
         assert_eq!(v["talk_model"], "");

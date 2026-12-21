@@ -785,7 +785,7 @@
           <input
             type="checkbox"
             checked={!!s.learn_misheard}
-            onchange={(e) => set({ learn_misheard: e.currentTarget.checked })}
+            onchange={(e) => set({ learn_misheard: e.currentTarget.checked, learn_misheard_set: true })}
           />
         </label>
         {#if s.misheard?.length}

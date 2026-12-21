@@ -107,8 +107,10 @@ export type VoiceSettings = {
   log?: boolean;
   /** How many days the log keeps (30 by default). */
   log_days?: number;
-  /** Learn the words the listener mishears for the user (off by default; owner 2026-12-04: an option, never a rule). */
+  /** Learn the words the listener mishears for the user (owner 2026-12-04: an option, never a rule; on by default
+   * since PLAN-VOICE-HANDS 17 until the user turns it off, which sets `learn_misheard_set`). */
   learn_misheard?: boolean;
+  learn_misheard_set?: boolean;
   /** The misheard words learned so far (the user sees and deletes them in Settings, Voice). */
   misheard?: Misheard[];
   /** PLAN-VOICE-HANDS 16: short notes the judge wrote when it fixed a turn, newest first (hints, never rules; the user
@@ -247,9 +249,35 @@ export function noteOf(raw: string): string {
 }
 
 export function misheardForVoice(s: Pick<VoiceSettings, "learn_misheard" | "misheard"> | undefined): string {
-  const list = s?.learn_misheard ? (s.misheard ?? []) : [];
-  if (!list.length) return "";
-  return `\nWords the listener often writes wrongly for this user (written = meant; read the user's words with these in mind, but they may mean the written words):\n${list.map((m) => `"${m.heard}" = "${m.meant}"`).join("\n")}`;
+  const summary = s?.learn_misheard ? misheardSummary(s.misheard) : "";
+  if (!summary) return "";
+  return `\nWords the listener often writes wrongly for this user (meant: as it was written; read the user's words with these in mind, but they may mean the written words):\n${summary}`;
+}
+
+/** How many meanings and written forms per meaning the misheard summary keeps. */
+export const MISHEARD_LINES = 12;
+export const MISHEARD_FORMS = 3;
+
+/**
+ * PLAN-VOICE-HANDS 17: the misheard pairs folded into a short summary instead of a growing list: one line per meaning
+ * with the ways it was written, newest first (the list keeps the newest last), at most MISHEARD_LINES lines of
+ * MISHEARD_FORMS forms each.
+ */
+export function misheardSummary(list: Misheard[] | undefined): string {
+  const by = new Map<string, { meant: string; forms: string[] }>();
+  for (const m of [...(list ?? [])].reverse()) {
+    const key = m.meant.trim().toLowerCase();
+    if (!key || !m.heard.trim()) continue;
+    const g = by.get(key) ?? { meant: m.meant.trim(), forms: [] };
+    const form = m.heard.trim();
+    if (g.forms.length < MISHEARD_FORMS && !g.forms.some((f) => f.toLowerCase() === form.toLowerCase()))
+      g.forms.push(form);
+    by.set(key, g);
+  }
+  return [...by.values()]
+    .slice(0, MISHEARD_LINES)
+    .map((g) => `"${g.meant}": ${g.forms.map((f) => `"${f}"`).join(", ")}`)
+    .join("\n");
 }
 
 export type VoiceStatus = {
@@ -1851,7 +1879,7 @@ The user says now: ${text}${
       if (!input) return;
       const system = learnSystem(!!input.misheard);
       const already = input.misheard
-        ? `\n\nMisheard already:\n${(input.knownMisheard ?? []).map((m) => `- "${m.heard}" = "${m.meant}"`).join("\n") || "(nothing)"}`
+        ? `\n\nMisheard already (meant: as it was written):\n${misheardSummary(input.knownMisheard) || "(nothing)"}`
         : "";
       const prompt = `Already known:\n${input.known.map((k) => `- ${k}`).join("\n") || "(nothing)"}${already}\n\nThe log, oldest first:\n${input.lines}`;
       let raw: string;

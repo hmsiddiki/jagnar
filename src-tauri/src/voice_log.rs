@@ -255,10 +255,10 @@ pub fn parse_learned(raw: &str) -> Vec<(String, String)> {
 /// How many misheard words are kept (the newest win).
 pub const MISHEARD_KEPT: usize = 40;
 
-/// Whether the user turned on learning the words they are misheard on (Settings, Voice; off by default, owner
-/// 2026-12-04: an option, never a rule; a better microphone or headset is the first fix).
+/// Whether learning the words the user is misheard on is on (Settings, Voice; an option, never a rule, owner
+/// 2026-12-04; on by default since PLAN-VOICE-HANDS 17; a better microphone or headset is still the first fix).
 pub fn learns_misheard(settings: &serde_json::Value) -> bool {
-    settings["learn_misheard"].as_bool().unwrap_or(false)
+    settings["learn_misheard"].as_bool().unwrap_or(true)
 }
 
 /// What the listener wrote and what the user meant, from the learning's reply:
@@ -363,7 +363,8 @@ mod tests {
         let (list, _) = merge_misheard(&list, &many);
         assert_eq!(list.as_array().unwrap().len(), MISHEARD_KEPT);
         assert_eq!(list[MISHEARD_KEPT - 1]["heard"], "w49");
-        assert!(!learns_misheard(&serde_json::json!({})));
+        assert!(learns_misheard(&serde_json::json!({})));
+        assert!(!learns_misheard(&serde_json::json!({"learn_misheard": false})));
         assert!(learns_misheard(
             &serde_json::json!({"learn_misheard": true})
         ));

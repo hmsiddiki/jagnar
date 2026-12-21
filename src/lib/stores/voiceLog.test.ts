@@ -7,6 +7,9 @@ import {
   VOICE_SYSTEM,
   learnSystem,
   misheardForVoice,
+  misheardSummary,
+  MISHEARD_LINES,
+  MISHEARD_FORMS,
 } from "./voice.svelte";
 
 describe("the voice's log", () => {
@@ -56,7 +59,27 @@ describe("the voice's log", () => {
     expect(misheardForVoice({ learn_misheard: true, misheard: [] })).toBe("");
     expect(misheardForVoice(undefined)).toBe("");
     const line = misheardForVoice({ learn_misheard: true, misheard });
-    expect(line).toContain('"pay speed" = "PageSpeed"');
+    expect(line).toContain('"PageSpeed": "pay speed"');
     expect(line).toContain("they may mean the written words");
+  });
+
+  it("folds the misheard pairs into a short summary: one line per meaning, newest first, a fixed size", () => {
+    const list = [
+      { heard: "pay speed", meant: "PageSpeed" },
+      { heard: "dakha post", meant: "Dhaka Post" },
+      { heard: "page speak", meant: "pagespeed" },
+      { heard: "Pay Speed", meant: "PageSpeed" },
+    ];
+    expect(misheardSummary(list).split("\n")).toEqual([
+      '"PageSpeed": "Pay Speed", "page speak"',
+      '"Dhaka Post": "dakha post"',
+    ]);
+    const many = Array.from({ length: 40 }, (_, i) => ({ heard: `w${i}`, meant: `m${i % 20}` }));
+    const lines = misheardSummary(many).split("\n");
+    expect(lines).toHaveLength(MISHEARD_LINES);
+    expect(lines[0]).toBe('"m19": "w39", "w19"');
+    const forms = Array.from({ length: 9 }, (_, i) => ({ heard: `f${i}`, meant: "Jagnar" }));
+    expect(misheardSummary(forms).split(", ")).toHaveLength(MISHEARD_FORMS);
+    expect(misheardSummary(undefined)).toBe("");
   });
 });
