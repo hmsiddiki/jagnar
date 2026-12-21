@@ -34,11 +34,13 @@ export function windowFraction(
  * What can be asked of the assistant's view: show it (in the window), hide it, float it on top of everything, or
  * bring the floating face back into the window.
  */
-export type ViewAsk = "show" | "hide" | "float" | "back";
+export type ViewAsk = "show" | "hide" | "float" | "back" | "fullscreen" | "window" | "compact" | "big";
 
 /** The voice helper's "assistant_view" event ({view} or the older {show}) as one ask. */
+const VIEW_ASKS = ["show", "hide", "float", "back", "fullscreen", "window", "compact", "big"] as const;
+
 export function viewAskOf(e: { view?: unknown; show?: unknown }): ViewAsk {
-  if (e.view === "show" || e.view === "hide" || e.view === "float" || e.view === "back") return e.view;
+  if (typeof e.view === "string" && (VIEW_ASKS as readonly string[]).includes(e.view)) return e.view as ViewAsk;
   return e.show === false ? "hide" : "show";
 }
 

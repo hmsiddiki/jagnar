@@ -66,6 +66,10 @@ export function saysOfAction(line: string): MeaningChoice | null {
   if (id === "assistant:hide") says.push("hide your face", "go out of sight for now");
   if (id === "assistant:float") says.push("float on top of my screen", "come out of the window");
   if (id === "assistant:back") says.push("go back into the window", "stop floating");
+  if (id === "assistant:fullscreen") says.push("go full screen", "fill the screen");
+  if (id === "assistant:window") says.push("leave full screen", "exit full screen");
+  if (id === "assistant:compact") says.push("make yourself small", "compact");
+  if (id === "assistant:big") says.push("make yourself big", "show yourself bigger");
   return { id: `app:${id}`, says };
 }
 

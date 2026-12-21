@@ -4,7 +4,7 @@
  */
 import { untrack } from "svelte";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { availableMonitors } from "@tauri-apps/api/window";
+import { availableMonitors, getCurrentWindow } from "@tauri-apps/api/window";
 import { settings } from "$lib/stores/settings.svelte";
 import { runner } from "$lib/stores/runner.svelte";
 import { voice } from "$lib/stores/voice.svelte";
@@ -45,6 +45,8 @@ class AssistantLayerState {
   /** Something happened while the layer was hidden: a dot on the title-bar icon. */
   dot = $state(false);
   monitors = $state(1);
+  /** Owner 2026-12-22: the big face fills the whole screen (its toggle button, Esc or the voice leaves it). */
+  screenFull = $state(false);
   #started = false;
 
   /** A plan run or a voice job ("looking into it") is going on. */
@@ -127,8 +129,21 @@ class AssistantLayerState {
 
   /** Hidden everywhere: the floating face closes too. */
   hide(): void {
+    if (this.screenFull) void this.fullScreen(false).catch(() => {});
     if (this.floatOpen) void this.unfloat();
     this.handPick = "hidden";
+  }
+
+  /** Full screen on or off: the window fills the screen and the face fills the window. */
+  async fullScreen(on: boolean): Promise<void> {
+    if (on === this.screenFull) return;
+    if (on) {
+      if (this.floatOpen) await this.unfloat();
+      this.handPick = "full";
+      if (settings.value.assistantLayer === false) this.shownByHand = true;
+    }
+    await getCurrentWindow().setFullscreen(on);
+    this.screenFull = on;
   }
 
   grow(): void {
@@ -155,6 +170,19 @@ class AssistantLayerState {
     if (this.#started) return;
     this.#started = true;
     setInterval(() => (this.now = Date.now()), 15_000);
+    // full screen: Esc leaves it; leaving it another way (the system's own button) is noticed
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && this.screenFull) void this.fullScreen(false).catch(() => {});
+    });
+    window.addEventListener("resize", () => {
+      if (!this.screenFull) return;
+      void getCurrentWindow()
+        .isFullscreen()
+        .then((f) => {
+          if (!f) this.screenFull = false;
+        })
+        .catch(() => {});
+    });
     void WebviewWindow.getByLabel(ASSISTANT_WINDOW)
       .then((w) => w && this.#follow(w))
       .catch(() => {});
@@ -195,6 +223,12 @@ class AssistantLayerState {
         if (!ask) return;
         untrack(() => {
           if (ask.view === "hide") this.hide();
+          else if (ask.view === "fullscreen") void this.fullScreen(true).catch(() => {});
+          else if (ask.view === "window") void this.fullScreen(false).catch(() => {});
+          else if (ask.view === "compact") {
+            if (this.screenFull) void this.fullScreen(false).catch(() => {});
+            this.pick("mini");
+          } else if (ask.view === "big") this.pick("full");
           else if (ask.view === "float") void this.float().catch(() => {});
           else if (ask.view === "back") void this.unfloat();
           else if (this.floatOpen) return;

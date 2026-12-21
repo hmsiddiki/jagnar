@@ -26,6 +26,11 @@ describe("floating face", () => {
   it("reads the voice's view asks, old and new", () => {
     expect(viewAskOf({ view: "float" })).toBe("float");
     expect(viewAskOf({ view: "back" })).toBe("back");
+    expect(viewAskOf({ view: "fullscreen" })).toBe("fullscreen");
+    expect(viewAskOf({ view: "window" })).toBe("window");
+    expect(viewAskOf({ view: "compact" })).toBe("compact");
+    expect(viewAskOf({ view: "big" })).toBe("big");
+    expect(viewAskOf({ view: "nonsense" })).toBe("show");
     expect(viewAskOf({ show: false })).toBe("hide");
     expect(viewAskOf({ show: true })).toBe("show");
     expect(viewAskOf({ view: "nonsense" })).toBe("show");

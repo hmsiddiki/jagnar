@@ -4,8 +4,9 @@
    * console), instead of a tab in the console. No extra window, no extra web process. Its size follows what goes on
    * (rules in $lib/assistant/layer.ts): Full (the whole right side, glass with the plan faintly behind while the voice
    * is quiet, solid while it talks or works), Docked (console size, bottom right), Mini (a corner card: orb and one
-   * line, a click grows it), Hidden. It never covers the place being typed in and never takes the keyboard; clicks on
-   * the glass go through to the plan or the console underneath (and shrink it). A size picked with its own buttons
+   * line, a click grows it), Hidden. It never covers the place being typed in and never takes the keyboard. Owner 2026-12-22: no click goes through it
+   * and no click on it shrinks it (the plan's buttons showed through the glass and a click there shrank the face); it
+   * gets smaller only by its own buttons or by voice. Full screen: a toggle button, Esc or the voice leaves it. A size picked with its own buttons
    * wins for the session; "Auto" gives the choice back.
    */
   import { fade } from "svelte/transition";
@@ -17,6 +18,8 @@
   import ExternalLink from "@lucide/svelte/icons/external-link";
   import MonitorUp from "@lucide/svelte/icons/monitor-up";
   import Float from "@lucide/svelte/icons/picture-in-picture-2";
+  import Expand from "@lucide/svelte/icons/expand";
+  import Shrink from "@lucide/svelte/icons/shrink";
   import { voice } from "$lib/stores/voice.svelte";
   import { runner } from "$lib/stores/runner.svelte";
   import { tasks } from "$lib/stores/tasks.svelte";
@@ -85,14 +88,6 @@
     if (yes) own(true);
   }
 
-  /** A click on the solid stage itself (not on a panel or a button): the user wants the plan back. The click that
-   * only brings the window forward is skipped inside worked(). */
-  function backgroundDown(e: PointerEvent): void {
-    const t = e.target as HTMLElement;
-    if (t.closest("button, a, section, .credits, input")) return;
-    layer.worked("plan", true);
-  }
-
   const PICKS: { size: LayerSize; label: string; icon: typeof Maximize2 }[] = [
     { size: "full", label: "Full: the whole right side", icon: Maximize2 },
     { size: "docked", label: "Docked: over the console", icon: PanelBottom },
@@ -112,12 +107,12 @@
     class="layer {size}"
     class:high={layer.spot === "high"}
     class:glass
+    class:screen={layer.screenFull}
     style:--dock-h="{dockH}px"
     style:--console-h="{consoleHeight >= 9999 ? 0 : consoleHeight}px"
     transition:fade={{ duration: 220 }}
     role="complementary"
     aria-label="Jagnar assistant"
-    onpointerdown={size === "full" && !glass ? backgroundDown : undefined}
   >
     {#if size === "mini"}
       <div class="mini-card">
@@ -199,6 +194,16 @@
         <button
           type="button"
           class="icon"
+          class:on={layer.screenFull}
+          title={layer.screenFull ? "Leave full screen (Esc)" : "Full screen: the face fills the whole screen"}
+          aria-label={layer.screenFull ? "Leave full screen" : "Full screen"}
+          onclick={() => void layer.fullScreen(!layer.screenFull).catch((e) => (error = `Could not change full screen: ${e instanceof Error ? e.message : String(e)}`))}
+        >
+          {#if layer.screenFull}<Shrink size={13} />{:else}<Expand size={13} />{/if}
+        </button>
+        <button
+          type="button"
+          class="icon"
           title="Float: the face on top of everything, outside the window"
           aria-label="Float the face"
           onclick={floatOut}
@@ -238,15 +243,20 @@
       border-radius 0.35s ease;
   }
 
-  /* Glass: the plan shows faintly behind, and clicks go through to it (only the panels and buttons take them). */
+  /* Glass: the plan shows faintly behind; clicks never go through to it (owner 2026-12-22). */
   .layer.glass {
     background: transparent;
-    pointer-events: none;
   }
 
-  .layer.glass .tools,
-  .layer.glass .error {
-    pointer-events: auto;
+  /* Full screen: the face fills the whole window, which fills the screen. */
+  .layer.screen {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 1000;
+    border-radius: 0;
+    background: #030608;
   }
 
   .layer.docked {

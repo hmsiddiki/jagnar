@@ -32,6 +32,10 @@ const ASSISTANT: [ViewAsk, string][] = [
   ["hide", "hide yourself (Jagnar's face goes out of sight)"],
   ["float", "float your face on top of everything, outside the window (over other apps)"],
   ["back", "come back into the window (the floating face goes back in)"],
+  ["fullscreen", "fill the whole screen with your face (full screen)"],
+  ["window", "leave full screen (back to the normal window)"],
+  ["compact", "make yourself small (a small corner card in the window)"],
+  ["big", "make yourself big again (the whole right side of the window)"],
 ];
 
 const VIEWS: [WorkView, string][] = [
