@@ -1539,6 +1539,7 @@ class Voice {
     }
     // PLAN-VOICE-HANDS 15: words nearly the same as the user's own a minute before are a sign of trouble (worked out
     // here, not by a model): the judge takes that turn.
+    this.#repeated = false;
     if (!facts && !recalled) {
       const before = this.#heardLately.filter((h) => t0 - h.at < REPEAT_MS);
       this.#repeated = before.some((h) => nearlySame(text, h.text));
