@@ -180,6 +180,29 @@ fn keep_listed(linux: bool, devices: Vec<(String, String)>) -> Vec<(String, Stri
         .collect()
 }
 
+/// The system's default speaker or microphone as the real device of that name. cpal 0.18's own default is a stand-in
+/// that Windows opens another way, and once Windows switches or loses a device (a Bluetooth headset connecting or
+/// dropping) that way fails for the rest of the run: "Failed to get audio client: Cannot change thread mode after it
+/// is set" (owner 2026-12-22, the voice talked and nothing was heard; cpal issue 1402). The stand-in is the last try.
+fn real_default(
+    listed_now: Option<impl Iterator<Item = cpal::Device>>,
+    stand_in: Option<cpal::Device>,
+) -> Option<cpal::Device> {
+    let name = stand_in.as_ref().map(name_of).unwrap_or_default();
+    (!name.is_empty() && name != "unknown")
+        .then(|| listed_now.and_then(|ds| pick(ds, &name)))
+        .flatten()
+        .or(stand_in)
+}
+
+fn default_speaker(host: &cpal::Host) -> Option<cpal::Device> {
+    real_default(host.output_devices().ok(), host.default_output_device())
+}
+
+fn default_microphone(host: &cpal::Host) -> Option<cpal::Device> {
+    real_default(host.input_devices().ok(), host.default_input_device())
+}
+
 fn pick(devices: impl Iterator<Item = cpal::Device>, wanted: &str) -> Option<cpal::Device> {
     listed(devices)
         .into_iter()
@@ -472,12 +495,12 @@ fn open_mic(
         (follow != din)
             .then(|| host.input_devices().ok().and_then(|ds| pick(ds, &follow)))
             .flatten()
-            .or_else(|| host.default_input_device())
+            .or_else(|| default_microphone(&host))
     } else {
         host.input_devices()
             .ok()
             .and_then(|ds| pick(ds, wanted))
-            .or_else(|| host.default_input_device())
+            .or_else(|| default_microphone(&host))
     }
     .ok_or("no microphone found")?;
     let name = name_of(&device);
@@ -966,12 +989,12 @@ fn open_speaker_named(
     {
         let host = cpal::default_host();
         let device = if wanted.is_empty() {
-            host.default_output_device()
+            default_speaker(&host)
         } else {
             host.output_devices()
                 .ok()
                 .and_then(|ds| pick(ds, wanted))
-                .or_else(|| host.default_output_device())
+                .or_else(|| default_speaker(&host))
         }
         .ok_or("no speaker found")?;
         let supported = device

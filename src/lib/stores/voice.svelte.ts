@@ -754,6 +754,8 @@ class Voice {
         break;
       case "error":
         this.error = String(e.msg ?? "");
+        // A helper's error (a speaker that would not open: the face moved and nothing was heard) is kept in the voice log.
+        if (this.error) this.logTurn("", "error", this.error);
         if (e.fatal) {
           this.state = "off";
           this.progress = null;

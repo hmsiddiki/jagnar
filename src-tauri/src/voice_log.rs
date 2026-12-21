@@ -12,6 +12,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const FOLDER: &str = "voice-log";
+/// One turn written at a time.
+static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// When the learning last read the log (seconds), so each turn is read once.
 const LEARNED_AT: &str = "learned-at";
 /// How many new turns make learning worth a model call.
@@ -99,13 +101,16 @@ pub fn add(dir: &Path, turn: &Turn, keep_days: i64) -> Result<(), String> {
     turn.listener = turn.listener.chars().take(40).collect();
     let f = folder(dir);
     std::fs::create_dir_all(&f).map_err(|e| e.to_string())?;
-    let line = serde_json::to_string(&turn).map_err(|e| e.to_string())?;
+    // The whole line with its end in one write: two turns kept at once were written onto one line ("job failed" and
+    // "work", 2026-12-22) when the text and its line end went out as two writes.
+    let line = serde_json::to_string(&turn).map_err(|e| e.to_string())? + "\n";
+    let _one = WRITING.lock().unwrap_or_else(|p| p.into_inner());
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(f.join(day_file(turn.t)))
         .map_err(|e| e.to_string())?;
-    writeln!(file, "{line}").map_err(|e| e.to_string())?;
+    file.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
     prune(dir, turn.t, keep_days);
     Ok(())
 }
