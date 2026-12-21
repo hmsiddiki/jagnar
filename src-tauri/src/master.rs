@@ -2599,6 +2599,25 @@ impl Master {
                 let hits = crate::voice_search::search(&provider, &key, &s(args, "query"))?;
                 Ok(json!({"text": crate::voice_search::as_text(&hits), "count": hits.len()}))
             }
+            // PLAN-VOICE-HANDS 12: a picture from a prompt through the user's Cloudflare account, saved in the
+            // project's pictures folder (chat agents through picture_make, the voice through "make a picture").
+            "voice_picture" => {
+                let url = crate::llm::cloudflare_saved_url(
+                    &crate::settings::get_all(&self.db).unwrap_or_default(),
+                );
+                let key = crate::model_keys::get("cloudflare").unwrap_or_default();
+                if url.is_empty() || key.trim().is_empty() {
+                    return Err(crate::pictures::make(&url, "", "x", "").unwrap_err());
+                }
+                let dir = s(args, "dir");
+                if dir.trim().is_empty() || !std::path::Path::new(&dir).is_dir() {
+                    return Err("Open a project first: the picture is saved in its pictures folder.".into());
+                }
+                let prompt = s(args, "prompt");
+                let (bytes, secs) = crate::pictures::make(&url, &key, &prompt, &s(args, "model"))?;
+                let path = crate::pictures::save(std::path::Path::new(&dir), &prompt, &bytes)?;
+                Ok(json!({"path": path.to_string_lossy(), "secs": secs}))
+            }
             // Who can think for the voice here, and what Jagnar suggests (from the graphics card's memory).
             "voice_thinkers" => {
                 let claude = crate::voice_think::possible();

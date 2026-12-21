@@ -148,7 +148,9 @@
   }
 
   function setUrl(p: ModelProvider, url: string) {
-    brain.saveProvider({ ...p, url: url.trim() });
+    const saved = brain.saveProvider({ ...p, url: url.trim() });
+    // The voice talks and makes pictures with the Cloudflare account in this address.
+    if (p.id === "cloudflare") void Promise.resolve(saved).then(() => voice.keySaved());
   }
 
   /** Servers on this computer that Jagnar cannot start by itself take the user's start command. */

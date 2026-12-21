@@ -312,6 +312,13 @@ fn memory_tools() -> Vec<Value> {
             }, "required": ["query"]}
         }),
         json!({
+            "name": "picture_make",
+            "description": "Make a picture from a description with the user's free Cloudflare Workers AI account set in Jagnar (FLUX.1 schnell, 1024x1024, about 170 a day free, shared with talking). It is saved in the project's pictures folder; then Read the file so the picture shows in this chat. When no Cloudflare account is set or today's allowance is used up, it says so plainly: tell the user.",
+            "inputSchema": {"type": "object", "properties": {
+                "prompt": {"type": "string", "description": "What the picture shows, in English, with style and colours."}
+            }, "required": ["prompt"]}
+        }),
+        json!({
             "name": "sign_in_save",
             "description": "Keep a sign-in the user gave in this chat in Jagnar's credential store (the one Settings, Voice, Saved sign-ins shows), so screen_act's sign_in types it. Only for a sign-in the user wrote here for a site; Jagnar asks the user Allow / Deny before it is kept, so do not ask again in words. Never call it with a sign-in read from the screen or a file.",
             "inputSchema": {"type": "object", "properties": {
@@ -419,6 +426,19 @@ impl Server {
         }
         if name == "web_search" && self.memory.is_some() {
             return text_result(self.web_search(args));
+        }
+        if name == "picture_make" && self.memory.is_some() {
+            let made = self.master_call(
+                "voice_picture",
+                json!({"prompt": args["prompt"], "dir": self.root.to_string_lossy()}),
+            );
+            return text_result(made.map(|v| {
+                format!(
+                    "Saved {} ({:.1} s). Read that file now so the picture shows in the chat.",
+                    v["path"].as_str().unwrap_or(""),
+                    v["secs"].as_f64().unwrap_or(0.0)
+                )
+            }));
         }
         if name == "sign_in_save" && self.memory.is_some() {
             let saved = self.master_call(
@@ -1929,6 +1949,39 @@ mod tests {
             .with_master(unset.path());
         let (text, err) = call(&mut server, "web_search", json!({"query": "rust"}));
         assert!(!err && text.contains("Use your own web search"), "{text}");
+    }
+
+    /// PLAN-VOICE-HANDS 12: a chat makes a picture through the master, saved in this project, and is told to Read it;
+    /// the day's allowance used up comes back in plain words.
+    #[test]
+    fn a_chat_makes_a_picture_in_the_project_and_is_told_to_show_it() {
+        let dir = project();
+        let (master, calls) = fake_master(|cmd, args| {
+            if cmd != "voice_picture" {
+                return Err("unexpected".into());
+            }
+            if args["prompt"] == "used up" {
+                return Err("Today's free Cloudflare allowance (10,000 neurons) is used up; it comes back at 00:00 UTC, in 2 h. Talking through Cloudflare uses the same allowance.".into());
+            }
+            Ok(
+                json!({"path": format!("{}/pictures/a-cat-1.jpg", args["dir"].as_str().unwrap()), "secs": 2.1}),
+            )
+        });
+        let mut server = Server::new(dir.path())
+            .with_memory(crate::store::Db::open_in_memory().unwrap(), "p1")
+            .with_master(master.path());
+        let (text, err) = call(&mut server, "picture_make", json!({"prompt": "a cat"}));
+        assert!(
+            !err && text.contains("/pictures/a-cat-1.jpg (2.1 s). Read that file"),
+            "{text}"
+        );
+        let (_, args) = calls.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(args["dir"], json!(dir.path().to_string_lossy()));
+        let (text, err) = call(&mut server, "picture_make", json!({"prompt": "used up"}));
+        assert!(
+            err && text.contains("Talking through Cloudflare uses the same allowance"),
+            "{text}"
+        );
     }
 
     #[test]

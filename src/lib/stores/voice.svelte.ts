@@ -146,6 +146,8 @@ export function loggedSaid(r: VoiceReply): string {
       return `hard question: ${r.question}`;
     case "search":
       return `web search: ${r.query}`;
+    case "picture":
+      return `picture: ${r.prompt}`;
     case "recall":
       return `looked back: ${r.query}`;
     case "confirm":
@@ -1286,6 +1288,11 @@ class Voice {
   timing = $state<{ firstWordsMs: number; totalMs: number }[]>([]);
 
   /** S6: a web search with the user's own key; the results as lines for the model. */
+  /** PLAN-VOICE-HANDS 12: a picture from a prompt through This PC's Cloudflare account, saved in the project's pictures folder. */
+  picture(prompt: string, dir: string): Promise<{ path: string; secs: number }> {
+    return callThisPc<{ path: string; secs: number }>("voice_picture", { prompt, dir });
+  }
+
   search(query: string): Promise<{ text: string; count: number }> {
     return callThisPc<{ text: string; count: number }>("voice_search", { query });
   }
@@ -1362,7 +1369,7 @@ class Voice {
     const strong = asking ? `\nA stronger model can be asked: ${asking.name}.` : "";
     const prompt = `${manner}${mood}${stay}${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said):\n${chat}\n` : ""}\nThe user's language: ${language}.${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
 What you can open in the app (id: what it opens):
-${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? (this.pending.act === "question" ? `\nYou asked the user a question with choices (${(this.pending.options ?? []).join("; ") || "their own words"}): ${this.pending.question}` : `\nYou asked the user (yes/no): ${this.pending.question}`) : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${this.status?.settings.search && !facts ? "\nWeb search: set up (ask for one when fresh facts are needed)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe ? `\nAbout the user (their memory):\n${aboutMe}` : ""}${misheardForVoice(this.status?.settings)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}${strong}
+${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? (this.pending.act === "question" ? `\nYou asked the user a question with choices (${(this.pending.options ?? []).join("; ") || "their own words"}): ${this.pending.question}` : `\nYou asked the user (yes/no): ${this.pending.question}`) : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${this.status?.settings.search && !facts ? "\nWeb search: set up (ask for one when fresh facts are needed)." : ""}${this.have.cloudflareUrl ? "\nPictures: set up (free through Cloudflare, saved in the project's pictures folder)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe ? `\nAbout the user (their memory):\n${aboutMe}` : ""}${misheardForVoice(this.status?.settings)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}${strong}
 The user says now: ${text}${
       recalled
         ? `
@@ -1465,6 +1472,8 @@ The user says now: ${text}${
   /** A model key was saved: a talker that failed is tried again at once (a new NVIDIA key is used on the next turn). */
   keySaved(): void {
     this.#fallbacks.retryAll();
+    // A new NVIDIA or Cloudflare key (or Cloudflare account ID) is used from the next turn on.
+    void this.thinkers().catch(() => {});
   }
 
   /** Removes the whole voice log on This PC. */
@@ -1582,6 +1591,7 @@ export type VoiceReply =
   | { do: "confirm"; yes: boolean }
   | { do: "pick"; answer: string }
   | { do: "search"; query: string }
+  | { do: "picture"; prompt: string }
   | { do: "recall"; query: string }
   | { do: "end"; say: string; tone?: Tone }
   | { do: "fail"; say: string };
@@ -1630,6 +1640,7 @@ While a lesson is on (below), the user's words are notes for it: reply {"do":"no
 {"do":"pick","answer":"..."} only when you asked the user a question with choices (below) and this is their answer: answer is the exact text of the choice they mean, by its meaning in any language, or their own words when they answer with something else; when it is unclear which they mean, ask again with {"do":"answer"}.
 For "what is running", answer from "Running now" below.
 {"do":"search","query":"..."} only when "Web search" below says it is set up and the question needs fresh facts you cannot know (news, weather, prices, scores, today's events, anything recent); query is a short web search. Never when "Fresh facts" are given below: answer from those, naming the source in a few words.
+{"do":"picture","prompt":"..."} when the user asks you to make, draw or create a picture or an image and "Pictures" below says they are set up; prompt describes it in English (what it shows, style, colours). When pictures are not set up, answer that they need a free Cloudflare account in Settings, Models.
 {"do":"recall","query":"..."} when the user asks about anything earlier than this talk: what they asked or said before, what you did or why you did it (earlier, before, yesterday, last week, last time); query is a few words to look for, or "" for the latest talks. You keep a log of your talks, so never say you have no record before looking back. When "Earlier talks" are given below, you have already looked back: answer from them with "answer", never "recall" again; if they do not show it, say so.
 "About the user" below is what the user's own memory says about them and how they work: use it.`;
 
@@ -1747,6 +1758,8 @@ export function parseReply(raw: string): VoiceReply {
         return { do: "pick", answer: v.answer.trim() };
       const query = typeof v.query === "string" ? v.query.trim() : "";
       if (v.do === "search" && query) return { do: "search", query };
+      const picture = typeof v.prompt === "string" ? v.prompt.trim() : "";
+      if (v.do === "picture" && picture) return { do: "picture", prompt: picture };
       if (v.do === "recall") return { do: "recall", query };
       if (say) return { do: "answer", say, ...toned };
     }

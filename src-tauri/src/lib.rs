@@ -66,6 +66,7 @@ pub mod openrouter_auth;
 pub mod own_process;
 pub mod pairing_keys;
 pub mod paths;
+pub mod pictures;
 pub mod pipes;
 pub mod places;
 pub mod plan;

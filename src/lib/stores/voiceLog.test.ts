@@ -16,6 +16,7 @@ describe("the voice's log", () => {
       "screen job: open PageSpeed in Vivaldi",
     );
     expect(loggedSaid({ do: "pc", act: "open_app", target: "Spotify", say: "ok" })).toBe("open_app Spotify");
+    expect(loggedSaid({ do: "picture", prompt: "a red fox" })).toBe("picture: a red fox");
     expect(loggedSaid({ do: "ignore" })).toBe("");
   });
 

@@ -626,6 +626,17 @@
         return void voice.speak(e instanceof Error ? e.message : String(e), true).catch(() => {});
       }
     }
+    if (r.do === "picture") {
+      // PLAN-VOICE-HANDS 12: made through the user's Cloudflare account, saved in the project, then shown.
+      void voice.speak("Making the picture.", false).catch(() => {});
+      try {
+        const made = await voice.picture(r.prompt, project && !project.missing ? project.path : "");
+        await voice.pc("open_path", made.path).catch(() => {});
+        return void voice.speak("Here it is. It is saved in the project's pictures folder.", true).catch(() => {});
+      } catch (e) {
+        return void voice.speak(e instanceof Error ? e.message : String(e), true).catch(() => {});
+      }
+    }
     // A yes/no question stands only for the next words (a reply that is something else drops it).
     if (await answerAsk(r)) return;
     const asked = voice.pending;

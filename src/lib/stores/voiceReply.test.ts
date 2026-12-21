@@ -87,6 +87,17 @@ describe("what the voice assistant does with the model's reply", () => {
     });
   });
 
+  it("asks for a picture only with words describing it (PLAN-VOICE-HANDS 12)", () => {
+    expect(parseReply('{"do":"picture","prompt":" a red fox in snow, watercolour "}')).toEqual({
+      do: "picture",
+      prompt: "a red fox in snow, watercolour",
+    });
+    expect(parseReply('{"do":"picture","prompt":"","say":"What should it show?"}')).toEqual({
+      do: "answer",
+      say: "What should it show?",
+    });
+  });
+
   it("reads a yes or no to its question", () => {
     expect(parseReply('{"do":"confirm","yes":true}')).toEqual({ do: "confirm", yes: true });
     expect(parseReply('{"do":"confirm","yes":false}')).toEqual({ do: "confirm", yes: false });
