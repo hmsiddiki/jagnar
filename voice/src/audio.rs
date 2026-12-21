@@ -232,6 +232,13 @@ pub struct Mic {
     pub health: Arc<MicHealth>,
 }
 
+/// Whether a microphone stream's error means it stopped working. A buffer underrun or overrun is a passing glitch: a
+/// Bluetooth headset reports dozens a minute while it works, and reopening on them every 10 s made the wake word late
+/// (measured on Windows with an AWEI T80, 2026-12-21).
+pub fn breaks_mic(kind: cpal::ErrorKind) -> bool {
+    !matches!(kind, cpal::ErrorKind::Xrun)
+}
+
 /// How a running microphone is doing: when its stream last delivered anything, and whether it reported an error. A
 /// device Windows dropped leaves an open stream that delivers nothing; the main loop reopens it from this (owner
 /// 2026-12-21: "Hey Jagnar" unheard after a few quiet minutes). Silence is not a fault: a Bluetooth headset sends
@@ -495,7 +502,9 @@ fn open_mic(
     };
     let err = move |e: cpal::Error| {
         eprintln!("microphone error: {e}");
-        health.fail();
+        if breaks_mic(e.kind()) {
+            health.fail();
+        }
     };
     let stream = match format {
         SampleFormat::F32 => device.build_input_stream(
@@ -942,6 +951,13 @@ mod tests {
         assert_eq!(following_speaker(&inputs, &outputs, din, "Speaker (Realtek(R) Audio)"), "");
         // Already on the call output: stays as it is.
         assert_eq!(following_speaker(&inputs, &outputs, din, "Headset (AWEI T80 Hands-Free)"), "");
+    }
+
+    #[test]
+    fn mic_glitches_do_not_break_it() {
+        assert!(!breaks_mic(cpal::ErrorKind::Xrun));
+        assert!(breaks_mic(cpal::ErrorKind::DeviceNotAvailable));
+        assert!(breaks_mic(cpal::ErrorKind::StreamInvalidated));
     }
 
     #[test]
