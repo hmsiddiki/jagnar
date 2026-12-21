@@ -1233,6 +1233,8 @@ pub fn key_check_order(mut names: Vec<String>) -> Vec<String> {
             .any(|w| n.contains(w))
         {
             2
+        } else if n.contains("vision") {
+            1
         } else if ["instruct", "chat", "nemotron", "llama"]
             .iter()
             .any(|w| n.contains(w))
@@ -1246,10 +1248,14 @@ pub fn key_check_order(mut names: Vec<String>) -> Vec<String> {
     names
 }
 
-/// A failure that says the model is gone or does not chat (not that the key is bad).
+/// A failure that says the model is gone, does not chat or first wants its licence agreed to (Cloudflare's Llama 3.2
+/// Vision answers 403 "Model Agreement ... submit the prompt 'agree'"); none of these says the key is bad.
 fn model_missing(f: &Failure) -> bool {
     let r = f.reason.to_lowercase();
-    r.starts_with("404") || r.contains("not found") || r.contains("does not exist")
+    r.starts_with("404")
+        || r.contains("not found")
+        || r.contains("does not exist")
+        || r.contains("model agreement")
 }
 
 /// Checks a provider's key and says so in a sentence. OpenRouter also tells how many free requests are left today.
@@ -1473,6 +1479,17 @@ mod tests {
         );
         assert!(model_missing(&classify(404, "404 page not found")));
         assert!(!model_missing(&classify(401, "Unauthorized")));
+        // Cloudflare lists Llama 3.2 Vision, which wants its licence agreed to first: a text model goes before it,
+        // and its refusal hands on to the next model instead of calling the key refused.
+        let cf = ["@cf/meta/llama-3.2-11b-vision-instruct", "@cf/meta/llama-3.1-8b-instruct"];
+        assert_eq!(
+            key_check_order(cf.iter().map(|s| s.to_string()).collect()),
+            ["@cf/meta/llama-3.1-8b-instruct", "@cf/meta/llama-3.2-11b-vision-instruct"]
+        );
+        assert!(model_missing(&classify(
+            403,
+            r#"{"errors":[{"message":"AiError: Model Agreement: Prior to using this model, you must submit the prompt 'agree'."}]}"#
+        )));
     }
 
     /// A provider that needs a key says so without asking it anything.
