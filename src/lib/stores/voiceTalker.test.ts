@@ -619,7 +619,9 @@ describe("the talker passes every action to the judge (PLAN-VOICE-HANDS 14)", ()
     expect(calls.at(-1)!.prompt).toContain("Notes from earlier fixes");
     expect(calls.at(-1)!.prompt).toContain("- Dhaka Post is a news site: www.dhakapost.com");
     // Forgotten from Settings, Voice: gone from what is saved.
-    await voice.forgetNote((saved[0] as { at: number }[])[0].at);
+    // (The second turn's judge wrote the same note again: it took the old one's place, with its own time.)
+    expect(saved.at(-1)).toHaveLength(1);
+    await voice.forgetNote((saved.at(-1) as { at: number }[])[0].at);
     expect(saved.at(-1)).toEqual([]);
   });
 
