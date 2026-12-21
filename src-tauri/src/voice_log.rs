@@ -50,6 +50,10 @@ pub struct Turn {
     /// empty when the talker answered it; the judge calls of a talk are the turns with one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub judge: String,
+    /// PLAN-VOICE-HANDS 21: how strong a talker picked by hand is and where that came from ("light (check 5)",
+    /// "strong (table 85)"); empty with Automatic.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub grade: String,
 }
 
 fn folder(dir: &Path) -> PathBuf {
@@ -398,6 +402,7 @@ mod tests {
             by: String::new(),
             fell: String::new(),
             judge: String::new(),
+            grade: String::new(),
         };
         add(&d, &t(now - 40 * day, "old talk", "old"), 365).unwrap();
         add(
@@ -466,5 +471,8 @@ mod tests {
         assert_eq!(turn.judge, "decided");
         assert!(serde_json::to_string(&turn).unwrap().contains("\"judge\":\"decided\""));
         assert!(!serde_json::to_string(&Turn::default()).unwrap().contains("judge"));
+        let graded: Turn = serde_json::from_value(serde_json::json!({"heard": "hi", "grade": "light (check 5)"})).unwrap();
+        assert_eq!(graded.grade, "light (check 5)");
+        assert!(!serde_json::to_string(&Turn::default()).unwrap().contains("grade"));
     }
 }

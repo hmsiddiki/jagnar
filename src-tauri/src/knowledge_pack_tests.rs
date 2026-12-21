@@ -18,6 +18,8 @@ fn parts() -> Value {
             {"name": "qwen3-coder:30b", "role": "coder", "sizeGb": 19, "thinking": false, "note": "coding"}]},
         "modelNotes": {"needs": "0.1.60", "items": [
             {"model": "openrouter/some-model", "tools": "unreliable", "problems": "tool calls often break"}]},
+        "modelStrength": {"needs": "0.1.113", "items": [
+            {"model": "gemini*pro", "score": 85}, {"model": "llama3*70b", "score": 45}]},
         "responses": {"needs": "0.1.60", "items": [
             {"id": "busy-provider", "when": "provider is busy", "do": "wait", "minutes": 5, "say": "The provider is busy"},
             {"id": "lockfile", "when": "index\\.lock", "do": "tell", "say": "Remove .git/index.lock only when no git runs."}]},
@@ -28,8 +30,12 @@ fn parts() -> Value {
 fn a_release_is_read_part_by_part_for_this_version() {
     let p = parse(&release(2, parts()), "0.1.60").unwrap();
     assert_eq!(p.version, 2);
+    // modelStrength needs 0.1.113, newer than 0.1.60: skipped there, taken by a newer Jagnar.
     assert_eq!(p.parts.len(), 4);
-    assert!(p.skipped.is_empty());
+    assert_eq!(p.skipped, vec!["modelStrength"]);
+    let newer = parse(&release(2, parts()), "0.1.113").unwrap();
+    assert_eq!(newer.parts["modelStrength"]["items"][0]["model"], "gemini*pro");
+    assert!(newer.summary().contains("2 model strengths"));
     assert_eq!(p.responses().len(), 2);
     assert_eq!(
         p.summary(),
@@ -42,7 +48,7 @@ fn a_release_is_read_part_by_part_for_this_version() {
     newer["brainMethods"] = json!({"needs": "0.3.0", "items": []});
     let p = parse(&release(3, newer), "0.1.60").unwrap();
     assert!(!p.parts.contains_key("responses"));
-    assert_eq!(p.skipped, vec!["brainMethods", "responses"]);
+    assert_eq!(p.skipped, vec!["brainMethods", "modelStrength", "responses"]);
     assert!(p.responses().is_empty());
 }
 
@@ -76,6 +82,15 @@ fn a_broken_release_is_refused_everywhere() {
     bad("version", &|p| p["localModels"]["needs"] = json!("soon"));
     bad("says nothing", &|p| {
         p["modelNotes"]["items"][0] = json!({"model": "x"})
+    });
+    bad("score must be", &|p| {
+        p["modelStrength"]["items"][0]["score"] = json!(150)
+    });
+    bad("score must be", &|p| {
+        p["modelStrength"]["items"][1] = json!({"model": "x"})
+    });
+    bad("bad name", &|p| {
+        p["modelStrength"]["items"][0]["model"] = json!("bad name*")
     });
     // Also a broken part this Jagnar would skip.
     bad("https", &|p| {

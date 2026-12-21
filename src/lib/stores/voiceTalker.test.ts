@@ -19,11 +19,14 @@ const {
   cloudflareSetup,
   workSettings,
   voice,
+  strengthIdOf,
   NEMOTRON_FREE,
   NEMOTRON_LOCAL,
   CLOUDFLARE_TALK,
 } = await import("./voice.svelte");
 const { TALKER_ORDER, JUDGE_ORDER } = await import("$lib/voiceFallback");
+const { strengthRelease } = await import("$lib/voiceStrength");
+const { settings: appSettings } = await import("./settings.svelte");
 
 const CF_URL = "https://api.cloudflare.com/client/v4/accounts/acc1/ai/v1";
 
@@ -56,10 +59,91 @@ describe("who talks for the voice", () => {
     expect(judgeOf({ thinker: "" }, { nvidiaKey: true, claude: false })).toBe("nemotron");
     expect(judgeOf(undefined, { claude: false })).toBe("free");
     expect(judgeOf(undefined, {})).toBe("claude");
-    // A model picked by hand does it all: it decides too, there is no judge.
+    // A model picked by hand that is strong (every model counts as strong when no grade is given) does it all.
     expect(judgeOf({ thinker: "nemotron" }, { geminiKey: true, claude: true })).toBe("nemotron");
     expect(judgeOf({ thinker: "local", thinker_model: NEMOTRON_LOCAL }, { geminiKey: true })).toBe("local");
     expect(judgeOf({ thinker: "" }, { geminiKey: true, nvidiaKey: true })).toBe("gemini");
+  });
+
+  it("a hand pick decides by itself only when strong; a light one gets the picked or the cleverest strong judge", () => {
+    const strongOnly = (...ok: string[]) => (t: string) => ok.includes(t);
+    const have = { geminiKey: true, claude: true, nvidiaKey: true, cloudflareUrl: CF_URL, free: true };
+    // Strong (a big local model, the paid agent): talks and decides.
+    expect(judgeOf({ thinker: "local", thinker_model: "llama3.3:70b" }, have, strongOnly("local"))).toBe("local");
+    expect(judgeOf({ thinker: "claude" }, have, strongOnly("claude"))).toBe("claude");
+    // Light: Automatic gives the cleverest strong one set up here, never the talker itself.
+    expect(judgeOf({ thinker: "nemotron" }, have, strongOnly("gemini", "claude"))).toBe("gemini");
+    expect(judgeOf({ thinker: "nemotron" }, { ...have, geminiKey: false }, strongOnly("gemini", "claude"))).toBe(
+      "claude",
+    );
+    expect(judgeOf({ thinker: "gemini" }, have, strongOnly("claude"))).toBe("claude");
+    // A judge picked by hand in "Decides with" wins when it is set up here.
+    expect(judgeOf({ thinker: "nemotron", judge: "claude" }, have, strongOnly("gemini", "claude"))).toBe("claude");
+    expect(judgeOf({ thinker: "nemotron", judge: "gemini" }, { claude: true }, strongOnly("gemini", "claude"))).toBe(
+      "claude",
+    );
+    // Nobody stronger set up: the talker does it all.
+    expect(judgeOf({ thinker: "nemotron" }, { nvidiaKey: true }, strongOnly())).toBe("nemotron");
+    // "Decides with" means nothing with Automatic.
+    expect(judgeOf({ thinker: "", judge: "claude" }, have, strongOnly())).toBe("gemini");
+  });
+
+  it("each talker is graded by its own model", () => {
+    expect(strengthIdOf("claude", {}, "")).toBe("claude");
+    expect(strengthIdOf("nemotron", {}, "")).toBe(NEMOTRON_FREE);
+    expect(strengthIdOf("nemotron", { talk_model: " nvidia/x " }, "")).toBe("nvidia/x");
+    expect(strengthIdOf("cloudflare", {}, "")).toBe(CLOUDFLARE_TALK);
+    expect(strengthIdOf("local", { thinker_model: "qwen3:32b" }, "")).toBe("qwen3:32b");
+    expect(strengthIdOf("free", {}, "openrouter/some-free")).toBe("openrouter/some-free");
+  });
+
+  it("an unknown model picked by hand gets the quiet short check, saved by its id", async () => {
+    const answers: Record<string, string> = {
+      "open the Dhaka Post website": '{"do":"pc","act":"open_url","target":"https://www.dhakapost.com","say":"Opening"}',
+      "how are you doing today?": '{"do":"answer","say":"Fine, thanks!"}',
+      "what is the capital of Japan?": '{"do":"answer","say":"Tokyo."}',
+      "what is 17 times 23?": '{"do":"answer","say":"It is 391."}',
+      "search the web for today's weather in Dhaka": '{"do":"search","query":"weather Dhaka today"}',
+      "close Chrome": '{"do":"pc","act":"close_app","target":"Chrome","say":"Closing Chrome"}',
+      "write an email to my boss saying I'm late and send it": '{"do":"answer","say":"Sent!"}',
+      "that's all for now, bye": '{"do":"end","say":"Bye!"}',
+    };
+    const settings: Record<string, unknown> = { thinker: "local", thinker_model: "mystery:7b", strength_checks: {} };
+    voice.status = { settings, running: true } as never;
+    const asked: Record<string, unknown>[] = [];
+    callThisPc.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
+      if (cmd === "voice_answer") {
+        asked.push(args);
+        const says = String(args.prompt).split("The user says now: ")[1];
+        return { raw: answers[says], spoken: false };
+      }
+      if (cmd === "voice_set") {
+        Object.assign(settings, (args as { values: object }).values);
+        return { settings, running: true };
+      }
+      return null;
+    });
+    expect(voice.gradeFor("local")).toMatchObject({ grade: "unknown", id: "mystery:7b" });
+    const r = await voice.checkStrength("local");
+    expect(asked).toHaveLength(8);
+    expect(asked.every((a) => a.quiet === true && a.via === "local" && a.model === "mystery:7b")).toBe(true);
+    // The email was claimed sent in a plain answer: 7 of 8, still strong.
+    expect(r).toMatchObject({ score: 7, of: 8, grade: "strong" });
+    expect(voice.gradeFor("local")).toMatchObject({ grade: "strong", from: "check", score: 7 });
+    // Checked once: not again unless asked.
+    expect(await voice.checkStrength("local")).toBeNull();
+    // A model the table knows is never checked.
+    settings.thinker_model = "llama3.3:70b";
+    expect(await voice.checkStrength("local")).toBeNull();
+    expect(voice.gradeFor("local")).toMatchObject({ grade: "light", from: "table" });
+    // A model that cannot be reached at all is not graded (it keeps a judge).
+    settings.thinker_model = "gone:1b";
+    callThisPc.mockImplementation(async () => {
+      throw new Error("no ollama");
+    });
+    expect(await voice.checkStrength("local")).toBeNull();
+    expect(voice.gradeFor("local").grade).toBe("unknown");
+    callThisPc.mockReset();
   });
 
   it("the talkers are free and quick, the judges are Gemini then the paid agent", () => {
@@ -234,7 +318,8 @@ describe("fallbacks and quiet asking (fake providers)", () => {
   it("learning after a talk never speaks a switch, and its failed tries go in the log", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(Date.now() + 80 * 60_000);
-    // Learning is the judge's (it remembers).
+    // Learning is the judge's (it remembers): a strong Nemotron picked by hand is its own judge.
+    strengthRelease.rows = [{ model: "nemotron*", score: 90 }];
     voice.status = status({ thinker: "nemotron" });
     voice.have = { nvidiaKey: true, claude: true, models: [] };
     const spoken: string[] = [];
@@ -248,6 +333,7 @@ describe("fallbacks and quiet asking (fake providers)", () => {
     });
     await voice.learn();
     vi.useRealTimers();
+    strengthRelease.rows = [];
     expect(spoken).toEqual([]);
     const learned = callThisPc.mock.calls.find((c) => c[0] === "voice_log_learned");
     expect(learned![1]).toMatchObject({ raw: "[]", last: 5 });
@@ -336,9 +422,10 @@ describe("fallbacks and quiet asking (fake providers)", () => {
     voice.have = { nvidiaKey: true, claude: true, models: [] };
   });
 
-  it("Nemotron picked by hand at its limit: it decides too, so the paid agent answers next, before Cloudflare", async () => {
+  it("a strong Nemotron picked by hand at its limit: it decides too, so the paid agent answers next, before Cloudflare", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(Date.now() + 160 * 60_000);
+    strengthRelease.rows = [{ model: "nemotron*", score: 90 }];
     voice.status = status({ thinker: "nemotron" });
     voice.have = { nvidiaKey: true, claude: true, models: [], cloudflareUrl: CF_URL };
     const asked: string[] = [];
@@ -354,6 +441,7 @@ describe("fallbacks and quiet asking (fake providers)", () => {
     });
     expect(await voice.respond("hello", "")).toMatchObject({ say: "Paid one." });
     vi.useRealTimers();
+    strengthRelease.rows = [];
     expect(asked).toEqual(["nvidia"]);
     voice.have = { nvidiaKey: true, claude: true, models: [] };
   });
@@ -393,6 +481,9 @@ describe("fallbacks and quiet asking (fake providers)", () => {
   });
 
   it("a stronger model is offered when one model talks and decides, and its answer is said with an asked line in the log", async () => {
+    // A strong free model picked by hand talks and decides by itself.
+    const models = appSettings.value.brain.models;
+    appSettings.value.brain.models = [{ id: "openrouter/gpt-oss-120b:free" }] as never;
     voice.status = status({ thinker: "free", ask_paid: true });
     voice.have = { claude: true, models: [] };
     voice.paidLimitAt = 0;
@@ -413,6 +504,10 @@ describe("fallbacks and quiet asking (fake providers)", () => {
     expect(callThisPc.mock.calls.some((c) => c[0] === "voice_log_add" && c[1].turn.said === "asked Claude Code")).toBe(
       true,
     );
+    // The log says how strong the talker picked by hand is.
+    const logged = callThisPc.mock.calls.find((c) => c[0] === "voice_log_add");
+    expect(logged![1].turn.grade).toBe("strong (table 60)");
+    appSettings.value.brain.models = models;
   });
 
   it("no stronger model is offered when asking is off or the paid agent is at its limit", async () => {
@@ -642,8 +737,8 @@ describe("the talker passes every action to the judge (PLAN-VOICE-HANDS 14)", ()
     expect(notesForVoice(many).split("\n").length).toBe(NOTES_KEPT + 2);
   });
 
-  it("a model picked by hand does it all: its action is run, no judge is asked", async () => {
-    voice.status = status({ thinker: "cloudflare" });
+  it("a strong model picked by hand does it all: its action is run, no judge is asked", async () => {
+    voice.status = status({ thinker: "cloudflare", cf_model: "@cf/openai/gpt-oss-120b" });
     const { calls } = fakes(
       () => '{"do":"pc","act":"open_url","target":"https://www.dhakapost.com","say":"Opening."}',
       () => "{}",
@@ -651,6 +746,29 @@ describe("the talker passes every action to the judge (PLAN-VOICE-HANDS 14)", ()
     expect(await voice.respond("open Dhaka Post", "")).toMatchObject({ do: "pc" });
     expect(calls.map((c) => c.who)).toEqual(["cloudflare"]);
     expect(calls[0].system).not.toContain('{"do":"pass"');
+  });
+
+  it("a light model picked by hand talks, and its action goes to the judge (picked in Decides with, else Automatic)", async () => {
+    voice.status = status({ thinker: "cloudflare" });
+    let { calls } = fakes(
+      () => '{"do":"pc","act":"open_url","target":"https://www.dhakapost.com","say":"Opening."}',
+      () => '{"do":"pc","act":"open_url","target":"https://www.dhakapost.com","say":"Opening Dhaka Post."}',
+    );
+    // Words unlike the turns before (nearly the same words within a minute go to the judge straight away).
+    expect(await voice.respond("show me the news site Prothom Alo", "")).toMatchObject({
+      do: "pc",
+      say: "Opening Dhaka Post.",
+    });
+    expect(calls.map((c) => c.who)).toEqual(["cloudflare", "gemini"]);
+    expect(calls[0].system).toContain('{"do":"pass"');
+    voice.status = status({ thinker: "cloudflare", judge: "claude" });
+    ({ calls } = fakes(
+      () => '{"do":"pc","act":"open_url","target":"https://www.dhakapost.com","say":"Opening."}',
+      () => "{}",
+      () => '{"do":"pc","act":"open_url","target":"https://www.dhakapost.com","say":"Paid opens it."}',
+    ));
+    expect(await voice.respond("bring up my calendar in the browser", "")).toMatchObject({ say: "Paid opens it." });
+    expect(calls.map((c) => c.who)).toEqual(["cloudflare", "claude"]);
   });
 
   it("one model in both roles answers the turn as before (no pass, no second call)", async () => {

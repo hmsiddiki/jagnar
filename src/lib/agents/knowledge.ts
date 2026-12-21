@@ -4,6 +4,7 @@
  * release. Each part is `{checkedOn?, items}`; parts that need a newer Jagnar are left out by the machine.
  */
 import { parseGuides, type FreeProvider, type Guide, type LocalModel } from "./guides";
+import type { StrengthRow } from "$lib/voiceStrength";
 
 /** A note on one model (or every model whose id starts with `model` without its last `*`). */
 export interface ModelNote {
@@ -30,6 +31,8 @@ export interface KnowledgeRelease {
     freeProviders?: Part<FreeProvider>;
     localModels?: Part<LocalModel>;
     modelNotes?: Part<ModelNote>;
+    /** PLAN-VOICE-HANDS 19: rows that correct the voice's built-in model strength table. */
+    modelStrength?: Part<StrengthRow>;
     responses?: Part<{ id: string; say: string }>;
   };
   /** Parts that need a newer Jagnar. */
@@ -75,6 +78,7 @@ export function releaseSummary(r: KnowledgeRelease): string {
     say(n("freeProviders"), "free provider", "free providers"),
     say(n("localModels"), "local model", "local models"),
     say(n("modelNotes"), "model note", "model notes"),
+    say(n("modelStrength"), "model strength", "model strengths"),
     say(n("responses"), "smart response", "smart responses"),
   ]
     .filter(Boolean)

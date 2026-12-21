@@ -27,11 +27,12 @@ const CHECKED: &str = "knowledge-checked";
 /// The Inbox line a taken release leaves.
 pub const INBOX_KEY: &str = "knowledge:";
 
-const PARTS: [&str; 5] = [
+const PARTS: [&str; 6] = [
     "guides",
     "freeProviders",
     "localModels",
     "modelNotes",
+    "modelStrength",
     "responses",
 ];
 
@@ -138,6 +139,7 @@ impl Pack {
         say(n("freeProviders"), "free provider", "free providers");
         say(n("localModels"), "local model", "local models");
         say(n("modelNotes"), "model note", "model notes");
+        say(n("modelStrength"), "model strength", "model strengths");
         say(n("responses"), "smart response", "smart responses");
         out.join(", ")
     }
@@ -198,11 +200,17 @@ fn check_items(part: &str, items: &[Value]) -> Result<(), String> {
         let id = match part {
             "guides" => text(it, "provider"),
             "localModels" => text(it, "name"),
-            "modelNotes" => text(it, "model"),
+            "modelNotes" | "modelStrength" => text(it, "model"),
             _ => text(it, "id"),
         };
         let shown = if id.is_empty() { "(none)" } else { id };
-        if !id_ok(id.trim_end_matches('*')) {
+        // PLAN-VOICE-HANDS 19: a strength row's pattern may have "*" anywhere ("gemini*pro").
+        let bare = if part == "modelStrength" {
+            id.replace('*', "")
+        } else {
+            id.trim_end_matches('*').to_string()
+        };
+        if !id_ok(&bare) {
             return Err(format!("{part}: a bad name or id: {shown}."));
         }
         // A local model may be listed once per role (a coder and a chat model of the same name).
@@ -239,6 +247,12 @@ fn check_items(part: &str, items: &[Value]) -> Result<(), String> {
                     return Err(format!("{part}: {id}: sizeGb must be a size in GB."));
                 }
                 long(&format!("{part}: {id}: the note"), text(it, "note"), 200)?;
+            }
+            "modelStrength" => {
+                let score = it.get("score").and_then(Value::as_f64).unwrap_or(-1.0);
+                if !(0.0..=100.0).contains(&score) {
+                    return Err(format!("{part}: {id}: score must be a number from 0 to 100."));
+                }
             }
             "modelNotes" => {
                 if !matches!(text(it, "tools"), "" | "reliable" | "unreliable") {

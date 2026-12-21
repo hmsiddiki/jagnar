@@ -5,6 +5,7 @@
  */
 import { routed as invoke } from "$lib/remote";
 import { errorText } from "$lib/api";
+import { strengthRelease, type StrengthRow } from "$lib/voiceStrength";
 import {
   FREE_PROVIDERS,
   FREE_PROVIDERS_CHECKED_ON,
@@ -45,6 +46,7 @@ class KnowledgeStore {
     this.error = st?.error ?? "";
     guides.release = releaseGuides(this.release);
     guides.catalogue = this.localModels;
+    strengthRelease.rows = this.modelStrength;
   }
 
   /** Reads the shown machine's release (a machine from before O1-K has none: the shipped lists are used). */
@@ -89,6 +91,11 @@ class KnowledgeStore {
 
   get modelNotes(): ModelNote[] {
     return this.release?.parts.modelNotes?.items ?? [];
+  }
+
+  /** PLAN-VOICE-HANDS 19: the release's model strength rows (they come before the built-in table). */
+  get modelStrength(): StrengthRow[] {
+    return this.release?.parts.modelStrength?.items ?? [];
   }
 
   /** The release's note on a model, or none (notes are shown, never change the user's order). */

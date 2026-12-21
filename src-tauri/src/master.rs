@@ -2669,7 +2669,12 @@ impl Master {
                 let mut first_words_ms = 0u128;
                 let (system, prompt) = (s(args, "system"), s(args, "prompt"));
                 let reply_first = setup.is_some();
+                // PLAN-VOICE-HANDS 20: a model's short strength check is never spoken.
+                let quiet = b(args, "quiet");
                 let mut speak_so_far = |text: &str| {
+                    if quiet {
+                        return;
+                    }
                     let found = if reply_first {
                         crate::voice_think::say_so_far_reply_first(text)
                     } else {

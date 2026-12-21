@@ -63,6 +63,7 @@ fn build(dir: &Path, out: &Path) -> Result<(), String> {
         ("free-providers.json", "freeProviders"),
         ("local-models.json", "localModels"),
         ("model-notes.json", "modelNotes"),
+        ("model-strength.json", "modelStrength"),
     ] {
         let path = dir.join("data").join(file);
         if path.exists() {

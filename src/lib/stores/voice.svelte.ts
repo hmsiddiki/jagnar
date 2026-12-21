@@ -14,6 +14,16 @@ import { settings as appSettings } from "./settings.svelte";
 import { paidAgent } from "$lib/agents/providers";
 import { viewAskOf, type ViewAsk } from "$lib/assistant/float";
 import {
+  CHECK_CASES,
+  PAID_ID,
+  gradeOf,
+  scoreCheck,
+  strengthRelease,
+  type CheckReply,
+  type Graded,
+  type StrengthCheck,
+} from "$lib/voiceStrength";
+import {
   Fallbacks,
   TALKER_NAMES,
   TALKER_SHORT,
@@ -61,6 +71,10 @@ export type VoiceSettings = {
    * (a model in this computer's Ollama, `thinker_model`) or "free" (the free models in Settings, Models). */
   thinker?: "" | "claude" | "local" | "free" | "nemotron" | "cloudflare" | "gemini";
   thinker_model?: string;
+  /** PLAN-VOICE-HANDS 21: who checks the actions of a light talker picked by hand ("" = the cleverest strong one). */
+  judge?: "" | Talker;
+  /** PLAN-VOICE-HANDS 20: short checks of models the strength table does not know, by model id. */
+  strength_checks?: Record<string, StrengthCheck>;
   /** PLAN-VOICE-HANDS 7: the NVIDIA model "nemotron" talks with ("" = NEMOTRON_FREE). */
   talk_model?: string;
   /** PLAN-VOICE-HANDS 11: the Cloudflare Workers AI model "cloudflare" talks with ("" = CLOUDFLARE_TALK). */
@@ -466,7 +480,7 @@ export const NEMOTRON_LOCAL_GB = 5;
  */
 export function talkerOf(
   s: Pick<VoiceSettings, "thinker" | "thinker_model"> | undefined,
-  have: { nvidiaKey?: boolean; geminiKey?: boolean; claude?: boolean; cloudflareUrl?: string },
+  have: TalkHave,
 ): Talker {
   const t = s?.thinker ?? "";
   // Not read yet (undefined): the warm session is tried, and the free models answer when it cannot.
@@ -478,23 +492,73 @@ export function talkerOf(
   return judgeOf(s, have);
 }
 
+/** What talkerOf and judgeOf know of This PC. */
+export type TalkHave = {
+  nvidiaKey?: boolean;
+  geminiKey?: boolean;
+  claude?: boolean;
+  cloudflareUrl?: string;
+  /** Free models are set up in Settings, Models. */
+  free?: boolean;
+};
+
+/** The judges a light talker picked by hand may get, cleverest first (PLAN-VOICE-HANDS 21). */
+export const JUDGE_PICKS: Talker[] = ["gemini", "claude", "cloudflare", "nemotron", "free"];
+
+/** Whether a talker can answer here, as far as talkerOf and judgeOf know. */
+export function talkerSetUp(t: Talker, have: TalkHave): boolean {
+  if (t === "gemini") return !!have.geminiKey;
+  if (t === "claude") return have.claude === true;
+  if (t === "cloudflare") return !!have.cloudflareUrl;
+  if (t === "nemotron") return !!have.nvidiaKey;
+  if (t === "free") return !!have.free;
+  return false;
+}
+
 /**
- * Who decides (the judge, PLAN-VOICE-HANDS 13, owner 2026-12-22): the judge is part of Automatic only, there to cover
- * the free talker's weakness; it is never picked. A model picked by hand in "Voice talks with" decides too (one model
- * does it all, no judge). Automatic is the cleverest there is: Gemini free, else the paid agent (the last choice, it
- * spends the user's limits), else the small ones (Cloudflare, Nemotron), else the free models.
+ * Who decides (the judge, PLAN-VOICE-HANDS 13 and 21, owner 2026-12-22). Automatic: the cleverest there is: Gemini
+ * free, else the paid agent (the last choice, it spends the user's limits), else the small ones (Cloudflare,
+ * Nemotron), else the free models. A model picked by hand in "Voice talks with" decides by itself when it is strong
+ * (how clever it is counts, not its price); a light or not yet graded one gets a judge: the one picked in "Decides
+ * with", else the cleverest strong one set up here, else (nobody) itself.
  */
 export function judgeOf(
-  s: Pick<VoiceSettings, "thinker" | "thinker_model"> | undefined,
-  have: { nvidiaKey?: boolean; geminiKey?: boolean; claude?: boolean; cloudflareUrl?: string },
+  s: Pick<VoiceSettings, "thinker" | "thinker_model" | "judge"> | undefined,
+  have: TalkHave,
+  strong: (t: Talker) => boolean = () => true,
 ): Talker {
-  if (s?.thinker) return talkerOf(s, have);
+  if (s?.thinker) {
+    const talker = talkerOf(s, have);
+    if (strong(talker)) return talker;
+    const picked = s.judge;
+    if (picked && picked !== talker && talkerSetUp(picked, have)) return picked;
+    return JUDGE_PICKS.find((t) => t !== talker && talkerSetUp(t, have) && strong(t)) ?? talker;
+  }
   const claude = have.claude ?? true;
   if (have.geminiKey) return "gemini";
   if (have.claude === true) return "claude";
   if (have.cloudflareUrl) return "cloudflare";
   if (have.nvidiaKey) return "nemotron";
   return claude ? "claude" : "free";
+}
+
+/** The model id a talker is graded by (PLAN-VOICE-HANDS 19): its own model, or the first of the free models. */
+export function strengthIdOf(
+  t: Talker,
+  s: Pick<VoiceSettings, "thinker_model" | "talk_model" | "cf_model"> | undefined,
+  firstFree: string,
+): string {
+  if (t === "claude") return PAID_ID;
+  if (t === "gemini") return GEMINI_TALK;
+  if (t === "nemotron") return s?.talk_model?.trim() || NEMOTRON_FREE;
+  if (t === "cloudflare") return s?.cf_model?.trim() || CLOUDFLARE_TALK;
+  if (t === "local") return s?.thinker_model?.trim() || NEMOTRON_LOCAL;
+  return firstFree;
+}
+
+/** A turn's words for the short strength check: the voice's own turn, with nothing else open. */
+export function checkPrompt(says: string, now: Date): string {
+  return `The user is working in: no project.\nThe user's language: English.\n${clockLine(now)}\n\nWhat you can open in the app (id: what it opens):\n${actionsForVoice()}\n\nThe user says now: ${says}`;
 }
 
 /** Nemotron 4B on this computer is offered when it is there already or 5 GB+ memory is free. */
@@ -1055,7 +1119,7 @@ class Voice {
   /** Who gets a handed-off job now, or why nobody can. */
   seat(): WorkerSeat | { none: string } {
     const s = this.status?.settings;
-    return workerSeat(workSettings(s, this.have.claude !== false).worker, judgeOf(s, this.have), this.workHave());
+    return workerSeat(workSettings(s, this.have.claude !== false).worker, judgeOf(s, this.#talkHave, this.#strong), this.workHave());
   }
 
   /** A screen job got stuck: the paid agent reads the screen and goes on from what was tried. */
@@ -1187,7 +1251,7 @@ class Voice {
   warm(): void {
     // The warm session is started when the talker or the judge is the paid agent or the model on this computer.
     const s = this.status?.settings;
-    if ([talkerOf(s, this.have), judgeOf(s, this.have)].some((t) => t === "claude" || t === "local"))
+    if ([talkerOf(s, this.have), judgeOf(s, this.#talkHave, this.#strong)].some((t) => t === "claude" || t === "local"))
       void callThisPc<void>("voice_warm", { system: VOICE_SYSTEM, ...this.#thinker() }).catch(() => {});
     // S5: the meaning model loads and reads the choices while the user is still talking.
     if (this.status?.settings.decide_here !== false)
@@ -1278,6 +1342,62 @@ class Voice {
     return this.have.models?.includes(NEMOTRON_LOCAL) ? NEMOTRON_LOCAL : "";
   }
 
+  /** PLAN-VOICE-HANDS 19-20: how strong a talker is (the built-in table, a knowledge release's rows, a saved check). */
+  gradeFor(t: Talker): Graded & { id: string } {
+    const s = this.status?.settings;
+    const id = strengthIdOf(t, s, appSettings.value.brain.models[0]?.id ?? "");
+    if (!id) return { grade: "unknown", from: "none", id };
+    return { ...gradeOf(id, strengthRelease.rows, s?.strength_checks), id };
+  }
+
+  /** Whether a talker decides by itself when picked by hand (not yet graded counts as light: it gets a judge). */
+  #strong = (t: Talker): boolean => this.gradeFor(t).grade === "strong";
+
+  /** What judgeOf needs to know of This PC. */
+  get #talkHave(): TalkHave {
+    return { ...this.have, free: appSettings.value.brain.models.length > 0 };
+  }
+
+  /** Who checks the actions now (the judge), by how strong the talker is. */
+  judgeNow(): Talker {
+    return judgeOf(this.status?.settings, this.#talkHave, this.#strong);
+  }
+
+  /** Model ids whose short check runs now. */
+  #checking = new Set<string>();
+  /** The model id whose short check runs now ("" when none), for Settings. */
+  checkingNow = $state("");
+
+  /**
+   * PLAN-VOICE-HANDS 20: the short check of a model the strength table does not know: CHECK_CASES go to it as voice
+   * turns (never spoken), are scored in code and saved by model id. Null when it did not run or could not reach the
+   * model at all (then it stays "not known yet" and keeps a judge).
+   */
+  async checkStrength(t: Talker, again = false): Promise<StrengthCheck | null> {
+    const g = this.gradeFor(t);
+    if (!g.id || g.from === "table" || (g.from === "check" && !again) || this.#checking.has(g.id)) return null;
+    this.#checking.add(g.id);
+    this.checkingNow = g.id;
+    try {
+      const replies: (CheckReply | null)[] = [];
+      for (const c of CHECK_CASES) {
+        try {
+          const a = await this.#thinkWith(t, VOICE_SYSTEM, checkPrompt(c.says, new Date()), "", false, "talk", true);
+          replies.push(parseReply(a.raw) as unknown as CheckReply);
+        } catch {
+          replies.push(null);
+        }
+      }
+      if (replies.every((r) => r === null)) return null;
+      const result = scoreCheck(replies, new Date().toISOString().slice(0, 10));
+      await this.set({ strength_checks: { ...(this.status?.settings.strength_checks ?? {}), [g.id]: result } });
+      return result;
+    } finally {
+      this.#checking.delete(g.id);
+      this.checkingNow = "";
+    }
+  }
+
   /** The model a talker uses, for the voice log ("" when it has no single model, as the free models in turn). */
   #modelOf(t: Talker, role: Role = "talk"): string {
     if (t === "nemotron") return this.status?.settings.talk_model?.trim() || NEMOTRON_FREE;
@@ -1318,6 +1438,7 @@ class Voice {
     id: string,
     thenListen: boolean,
     role: Role,
+    quiet = false,
   ): Promise<{ raw: string; spoken: boolean; firstWordsMs?: number; totalMs?: number }> {
     const started = Date.now();
     if (t === "nemotron" || t === "cloudflare" || t === "gemini") {
@@ -1338,6 +1459,7 @@ class Voice {
           prompt,
           id,
           thenListen,
+          quiet,
           via: "setup",
           setup: JSON.stringify(setup),
         }),
@@ -1360,6 +1482,7 @@ class Voice {
       prompt,
       id,
       thenListen,
+      quiet,
       ...(t === "local" ? { via: "local", model: this.#localModel() } : {}),
     });
   }
@@ -1380,7 +1503,7 @@ class Voice {
     role: Role = "judge",
   ): Promise<{ raw: string; spoken: boolean; firstWordsMs?: number; totalMs?: number }> {
     const s = this.status?.settings;
-    const chosen = role === "talk" ? talkerOf(s, this.have) : judgeOf(s, this.have);
+    const chosen = role === "talk" ? talkerOf(s, this.have) : judgeOf(s, this.#talkHave, this.#strong);
     const chain = talkChain(chosen, this.#can(role), role);
     const live = chain.filter((t) => !this.#fallbacks.skipped(t));
     const order = live.length ? live : chain;
@@ -1627,7 +1750,12 @@ The user says now: ${text}${
     // PLAN-VOICE-HANDS 14: the talker (free and quick) leads the turn and answers plain talk; every action goes to the
     // judge. One model in both roles (no free talker here, or the same picked twice) answers the turn as before.
     const st = this.status?.settings;
-    const split = talkerOf(st, this.have) !== judgeOf(st, this.have);
+    const split = talkerOf(st, this.have) !== judgeOf(st, this.#talkHave, this.#strong);
+    // PLAN-VOICE-HANDS 20: a talker picked by hand that is not graded yet gets its short check (it has a judge until then).
+    if (st?.thinker) {
+      const tk = talkerOf(st, this.have);
+      if (this.gradeFor(tk).grade === "unknown") void this.checkStrength(tk).catch(() => {});
+    }
     // PLAN-VOICE-HANDS 15: the user said nearly the same a moment ago: the judge answers this turn, the talker is not asked.
     const repeated = this.#repeated;
     this.#repeated = false;
@@ -1742,7 +1870,7 @@ The user says now: ${text}${
   #canAskPaid(): { name: string } | null {
     const s = this.status?.settings;
     if (!workSettings(s, this.have.claude !== false).askPaid) return null;
-    if (judgeOf(s, this.have) === "claude") return null;
+    if (judgeOf(s, this.#talkHave, this.#strong) === "claude") return null;
     const have = this.workHave();
     return have.paid && !have.paidLimited ? { name: have.paid.name } : null;
   }
@@ -1784,6 +1912,9 @@ The user says now: ${text}${
   logTurn(heard: string, route: string, said: string, by = "", fell = "", judge = ""): void {
     const st = this.status?.settings;
     const listener = st?.online || st?.listener || "";
+    // PLAN-VOICE-HANDS 21: how strong a talker picked by hand is, and where that came from.
+    const g = st?.thinker ? this.gradeFor(talkerOf(st, this.have)) : null;
+    const grade = g ? `${g.grade}${g.from === "none" ? "" : ` (${g.from}${g.score === undefined ? "" : ` ${g.score}`})`}` : "";
     void callThisPc("voice_log_add", {
       turn: {
         heard,
@@ -1793,6 +1924,7 @@ The user says now: ${text}${
         ...(by ? { by } : {}),
         ...(fell ? { fell } : {}),
         ...(judge ? { judge } : {}),
+        ...(grade ? { grade } : {}),
       },
     }).catch(() => {});
   }

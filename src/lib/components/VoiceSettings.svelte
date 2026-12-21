@@ -21,6 +21,8 @@
     localNemotronOffered,
     talkerOf,
     judgeOf,
+    talkerSetUp,
+    JUDGE_PICKS,
     textReader,
     workSettings,
     NEMOTRON_FREE,
@@ -33,6 +35,7 @@
     type Talker,
   } from "$lib/stores/voice.svelte";
   import { TALKER_NAMES } from "$lib/voiceFallback";
+  import { gradeWords } from "$lib/voiceStrength";
   import { PERSONALITIES, type Personality } from "$lib/voiceMood";
 
   // Teach it my voice: the user says "Hey Jagnar" five times (close, and from where they sit); how the listener writes
@@ -87,8 +90,16 @@
         : (v.thinker ?? "");
   }
   function setThinker(choice: string) {
-    if (choice.startsWith("local:")) void set({ thinker: "local", thinker_model: choice.slice(6) });
-    else void set({ thinker: choice as VoiceSettings["thinker"], thinker_model: "" });
+    const done = choice.startsWith("local:")
+      ? set({ thinker: "local", thinker_model: choice.slice(6) })
+      : set({ thinker: choice as VoiceSettings["thinker"], thinker_model: "" });
+    // PLAN-VOICE-HANDS 20: a model the strength table does not know gets its short check when it is picked.
+    void Promise.resolve(done).then(() => {
+      const v = voice.status?.settings;
+      if (!v?.thinker || !talkHave) return;
+      const t = talkerOf(v, talkHave);
+      if (voice.gradeFor(t).grade === "unknown") void voice.checkStrength(t).catch(() => {});
+    });
   }
   // PLAN-VOICE-HANDS 7: who talks and who works.
   /** The NVIDIA key being typed (Nemotron free), and what saving it said. */
@@ -132,8 +143,28 @@
   }
   /** Who talks now, in words (Automatic decided). */
   let talkingNow = $derived.by(() => (s && have ? talkerWords(talkerOf(s, have), s.thinker_model) : ""));
+  /** PLAN-VOICE-HANDS 21: what judgeOf knows here, with whether free models are set up. */
+  let talkHave = $derived(have ? { ...have, free: settings.value.brain.models.length > 0 } : null);
+  const strong = (t: Talker) => voice.gradeFor(t).grade === "strong";
+  /** Who talks now (a hand pick or Automatic decided). */
+  let talker = $derived.by(() => (s && have ? talkerOf(s, have) : null));
+  /** How strong a talker picked by hand is (Automatic always has a judge). */
+  let graded = $derived.by(() => (s?.thinker && talker ? voice.gradeFor(talker) : null));
+  /** The strong judges a light talker picked by hand may get here. */
+  let judgePicks = $derived(
+    talker && talkHave ? JUDGE_PICKS.filter((t) => t !== talker && talkerSetUp(t, talkHave!) && strong(t)) : [],
+  );
+  /** The judge Automatic gives a light talker picked by hand. */
+  let autoJudge = $derived.by(() => (s && talkHave ? judgeOf({ ...s, judge: "" }, talkHave, strong) : null));
   /** Who decides now, in words (Automatic decided). */
-  let decidingNow = $derived.by(() => (s && have ? talkerWords(judgeOf(s, have), s.thinker_model) : ""));
+  let decidingNow = $derived.by(() =>
+    s && talkHave ? talkerWords(judgeOf(s, talkHave, strong), s.thinker_model) : "",
+  );
+  /** The short check's result in words. */
+  function checkWords(id: string): string {
+    const c = s?.strength_checks?.[id];
+    return c ? `short check: ${c.score} of ${c.of} right on ${c.at}` : "";
+  }
   let localNemotron = $derived(thinkers?.models.some((m) => m.name.startsWith("nemotron-mini")) ?? false);
   let fetching = $derived(guides.pulling[NEMOTRON_LOCAL]);
   /** Fetches Nemotron 4B into Ollama, then picks it. */
@@ -523,6 +554,54 @@
           >
         </select>
       </div>
+      {#if graded && talker}
+        <p class="muted" aria-live="polite">
+          How clever {talkingNow} is: {gradeWords(graded)}{graded.from === "table"
+            ? " (from the benchmark table)"
+            : graded.from === "check"
+              ? ` (${checkWords(graded.id)})`
+              : ""}.
+          {#if graded.from !== "table" && graded.id}
+            <button
+              type="button"
+              class="link"
+              disabled={voice.checkingNow === graded.id}
+              onclick={() => talker && voice.checkStrength(talker, true)}
+              >{voice.checkingNow === graded.id
+                ? "Checking..."
+                : graded.from === "check"
+                  ? "Check again"
+                  : "Check now"}</button
+            >
+          {/if}
+        </p>
+        {#if graded.grade !== "strong"}
+          <div class="row">
+            <span>
+              <strong>Decides with</strong>
+              <span class="muted">
+                {talkingNow} talks; this cleverer model checks and decides every action it would take.
+              </span>
+            </span>
+            <select
+              value={s.judge ?? ""}
+              onchange={(e) => set({ judge: e.currentTarget.value as VoiceSettings["judge"] })}
+            >
+              <option value=""
+                >Automatic{autoJudge && autoJudge !== talker
+                  ? ` (${talkerWords(autoJudge, s.thinker_model)})`
+                  : " (no stronger model set up here)"}</option
+              >
+              {#each judgePicks as j (j)}
+                <option value={j}>{talkerWords(j, s.thinker_model)}</option>
+              {/each}
+              {#if s.judge && !judgePicks.includes(s.judge)}
+                <option value={s.judge}>{talkerWords(s.judge, s.thinker_model)} (not set up or not strong here)</option>
+              {/if}
+            </select>
+          </div>
+        {/if}
+      {/if}
       {#if s.thinker === "nemotron" || (!s.thinker && thinkers?.nvidiaKey && !thinkers?.cloudflareUrl)}
         <p class="muted">
           Nemotron free runs on NVIDIA's servers under its trial terms: NVIDIA keeps what is said to improve its models.
