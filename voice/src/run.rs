@@ -282,8 +282,8 @@ pub struct Options {
     pub no_speaker: bool,
 }
 
-/// Whether a running microphone should be opened again: it reported an error, or nothing but silence came in for
-/// 5 s (a sleeping headset, a device Windows dropped). Never while the user is talking, and at most once per 10 s.
+/// Whether a running microphone should be opened again: it reported an error, or its stream delivered nothing for
+/// 5 s (a device Windows dropped; silence is delivered and does not count). Never while the user is talking, and at most once per 10 s.
 fn mic_needs_reopen(
     failed: bool,
     quiet: Duration,
@@ -547,7 +547,7 @@ pub fn run(opts: Options) -> Result<(), String> {
                         if m.health.failed() {
                             "it reported an error"
                         } else {
-                            "no sound for 5 s"
+                            "nothing delivered for 5 s"
                         }
                     );
                     mic_reopened = Some(Instant::now());

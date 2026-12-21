@@ -232,12 +232,13 @@ pub struct Mic {
     pub health: Arc<MicHealth>,
 }
 
-/// How a running microphone is doing: when real sound last came in, and whether its stream reported an error. A
-/// headset that sleeps, or a Windows device that drops out, leaves an open stream that hears nothing; the main loop
-/// reopens it from this (owner 2026-12-21: "Hey Jagnar" unheard after a few quiet minutes).
+/// How a running microphone is doing: when its stream last delivered anything, and whether it reported an error. A
+/// device Windows dropped leaves an open stream that delivers nothing; the main loop reopens it from this (owner
+/// 2026-12-21: "Hey Jagnar" unheard after a few quiet minutes). Silence is not a fault: a Bluetooth headset sends
+/// exact zeros while nobody speaks, and reopening it every 10 s made the wake word late.
 pub struct MicHealth {
     opened: std::time::Instant,
-    /// Milliseconds after `opened` that a piece with any sound in it came in.
+    /// Milliseconds after `opened` that the stream last delivered a piece.
     last_sound_ms: std::sync::atomic::AtomicU64,
     failed: AtomicBool,
 }
@@ -251,9 +252,9 @@ impl MicHealth {
         }
     }
 
-    /// A piece came in: it counts as sound unless every sample is exactly zero (a sleeping device sends zeros).
+    /// A piece came in (silence included).
     pub fn heard(&self, mono: &[f32]) {
-        if mono.iter().any(|&x| x != 0.0) {
+        if !mono.is_empty() {
             let ms = self.opened.elapsed().as_millis() as u64;
             self.last_sound_ms.store(ms, Ordering::Relaxed);
         }
@@ -267,7 +268,7 @@ impl MicHealth {
         self.failed.load(Ordering::Relaxed)
     }
 
-    /// How long since sound last came in (since opening, when none came yet).
+    /// How long since the stream last delivered anything (since opening, when nothing came yet).
     pub fn quiet_for(&self) -> std::time::Duration {
         let last = self.last_sound_ms.load(Ordering::Relaxed);
         self.opened
@@ -944,12 +945,12 @@ mod tests {
     }
 
     #[test]
-    fn mic_health_counts_only_real_sound() {
+    fn mic_health_counts_silence_as_alive() {
         let h = MicHealth::new();
         std::thread::sleep(std::time::Duration::from_millis(30));
-        h.heard(&[0.0; 160]);
         assert!(h.quiet_for() >= std::time::Duration::from_millis(30));
-        h.heard(&[0.0, 0.001, 0.0]);
+        // A headset's digital silence is a working microphone.
+        h.heard(&[0.0; 160]);
         assert!(h.quiet_for() < std::time::Duration::from_millis(20));
         assert!(!h.failed());
         h.fail();
