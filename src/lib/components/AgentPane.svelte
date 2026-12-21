@@ -786,13 +786,6 @@
       void voice.speak(done ? r.say || "Done." : "I cannot open that here.", false).catch(() => {});
       return;
     }
-    if (r.do === "stay_on") {
-      // Keep listening, asked by voice with any talker (owner 2026-12-21: only Claude Code could switch it, with its
-      // own tools); saying stop or bye ends it as before.
-      await voice.set({ stay: true });
-      void voice.speak(r.say || "OK, I will keep listening until you say stop.", true).catch(() => {});
-      return;
-    }
     if (r.do === "read_on" || r.do === "read_off") {
       await voice.set({ read_replies: r.do === "read_on" });
       void voice.speak(

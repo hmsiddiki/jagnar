@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bigFaceShown, layerSize, miniSpot, RECENT_MS, type LayerInput } from "./layer";
+import { bigFaceShown, frontClick, layerSize, miniSpot, RECENT_MS, type LayerInput } from "./layer";
 
 const NOW = 10_000_000;
 const base: LayerInput = {
@@ -83,5 +83,15 @@ describe("the sidebar face is plain while a big face shows (owner 2026-12-21)", 
   it("no big face while the layer is Mini or hidden and nothing else is open: the sidebar gets the full movement", () => {
     expect(bigFaceShown("mini", false, false)).toBe(false);
     expect(bigFaceShown("hidden", false, false)).toBe(false);
+  });
+});
+
+describe("frontClick", () => {
+  it("skips the click that brings the window forward, also when its focus event comes late", () => {
+    expect(frontClick(1000, 0, 0, true)).toBe(false);
+    expect(frontClick(5000, 4000, 3000, true)).toBe(true); // pointerdown before the focus event
+    expect(frontClick(5000, 4000, 4900, true)).toBe(true); // just after the focus event
+    expect(frontClick(5000, 4000, 4100, true)).toBe(false); // focused by a key long before: a real click
+    expect(frontClick(5000, 0, 0, false)).toBe(true);
   });
 });

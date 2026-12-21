@@ -68,3 +68,17 @@ export function miniSpot(i: Pick<LayerInput, "consoleShown" | "used">): "low" | 
 export function bigFaceShown(size: LayerSize, ownOpen: boolean, floatOpen: boolean): boolean {
   return ownOpen || floatOpen || size === "full" || size === "docked";
 }
+
+/** How long after the window gets the focus a click still counts as the one that brought it forward. */
+export const FRONT_CLICK_MS = 600;
+
+/**
+ * True when a click only brings the window forward from the back (so the big face must not shrink for it). WebView2
+ * may send that click's pointerdown before the window's focus event while document.hasFocus() already says yes, so
+ * a click before the focus event that follows a blur, or within FRONT_CLICK_MS after it, counts as well.
+ */
+export function frontClick(now: number, blurredAt: number, focusedAt: number, focused: boolean): boolean {
+  if (!focused) return true;
+  if (blurredAt === 0) return false;
+  return focusedAt < blurredAt || now - focusedAt < FRONT_CLICK_MS;
+}

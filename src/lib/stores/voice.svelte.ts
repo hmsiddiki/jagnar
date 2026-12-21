@@ -129,8 +129,6 @@ export function loggedSaid(r: VoiceReply): string {
       return `screen job: ${r.goal}${r.skill ? ` (skill: ${r.skill})` : ""}`;
     case "lesson":
       return "lesson started";
-    case "stay_on":
-      return "keep listening on";
     case "note":
       return "lesson note";
     case "lesson_end":
@@ -256,6 +254,9 @@ export type OpenWindow = { title: string; app: string; minimized?: boolean };
 const NAMED_APPS =
   /\b(?:in|on|with|using|inside)\s+(?:my\s+|the\s+)?(vivaldi|chrome|google chrome|edge|microsoft edge|firefox|brave|opera|safari|arc|orion|excel|word|outlook|gmail|thunderbird|explorer|file explorer|finder|notepad|vs ?code|visual studio code|terminal|powershell|whatsapp|telegram|slack|teams|discord|spotify)\b/i;
 
+/** Words that place a request outside Jagnar's window: a browser, a website, a tab. */
+const OTHER_PLACE = /\b(?:web\s*)?(?:browser|browsers|website|web site|webpage|web page|tab)\b/i;
+
 /** The main name of a web address ("https://pagespeed.web.dev/" -> "pagespeed"; "www.youtube.com" -> "youtube"). */
 export function siteName(url: string): string {
   const host = url
@@ -274,6 +275,10 @@ export function toScreenWhenNeeded(r: VoiceReply, raw: string, text: string, win
   const goal = `${text.trim()} (first check whether it is already open in a window or browser tab and switch to it instead of opening it again)`;
   const say = "say" in r && r.say ? r.say : "On it. Hands off the mouse for a moment.";
   if (r.do !== "app" && /"do"\s*:\s*"app"/.test(raw)) return { do: "screen", goal, say };
+  // An app action for words that name a browser, a website or another program never opens a part of Jagnar
+  // (Windows 2026-12-21: "open Dhaka Post in browser", misheard, opened the backup settings).
+  if (r.do === "app" && !r.action.startsWith("listening:") && (NAMED_APPS.test(text) || OTHER_PLACE.test(text)))
+    return { do: "screen", goal, say };
   if (r.do !== "pc" || (r.act !== "open_url" && r.act !== "open_app")) return r;
   if (NAMED_APPS.test(text)) return { do: "screen", goal, say };
   const key = (r.act === "open_url" ? siteName(r.target) : r.target).toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -1686,7 +1691,6 @@ export type VoiceReply =
   | { do: "go_on" }
   | { do: "ignore" }
   | { do: "read_on" }
-  | { do: "stay_on"; say: string }
   | { do: "read_off" }
   | { do: "read"; back: number }
   | { do: "chat"; message: string }
@@ -1769,13 +1773,12 @@ If they cut in with something new, answer that; when something is still not said
 {"do":"end","say":"..."} if they are done talking or ask you to stop listening (stop, stop listening, that's all, bye, thanks that's it); say is a short goodbye. This also ends keep listening. Your name alone ("Jagnar", "hey Jagnar"), also said while you talk, is a call or a cut-in, never a goodbye: answer {"do":"answer","say":"Yes?"} in their language and listen.
 {"do":"ignore"} only while keep listening is on (said below) and the words are not meant for you; nothing is said.
 {"do":"read_on"} only if they ask to have the chat's replies read aloud from now on.
-{"do":"stay_on","say":"..."} when they want you to keep listening from now on (a long talk without saying "Hey Jagnar" each time), by meaning in any language; say is a very short line that you keep listening until they say stop. Not when keep listening is already on (said below): then answer.
 {"do":"read_off"} only if they ask to stop reading the chat's replies aloud.
 {"do":"read","back":1} if they ask you to read the chat, a reply or what the agent said: the app reads that whole reply aloud itself. back is which agent reply counting from the newest (1 = the last one, 2 = the one before). The chat below shows each message shortened with "…"; that is only a preview, the whole reply is in the chat, so never say it was cut off or that you cannot read it.
 {"do":"chat","message":"..."} only if they ask to write or send something into the chat; message is what goes to the chat, in their words.
 {"do":"work","job":"...","why":"...","say":"..."} for a real job you hand to the worker (a stronger agent that works in the open project): why "code" when it needs code written, changed, fixed or tested; "plan" when it needs a plan or task list made or changed; "files" when it needs files across several folders changed or put together; "paid" when the user asks for the paid or a stronger model to do it or to answer. job is the whole job with every detail the user gave and the talk before it; say is a very short line that you are handing it over. Talk, questions, opening things, reading files ("look") and jobs on the screen ("screen") are never "work".
 {"do":"ask","question":"..."} only when "A stronger model can be asked" is said below and you cannot answer the question well yourself: facts you do not know, careful reasoning, maths, law, health or money questions, questions about code; question is the whole question with every detail from the talk. The stronger model's answer is said to the user. Never for things on the computer, the screen, files or the app, and never when you know the answer.
-{"do":"app","action":"...","say":"..."} only for Jagnar's own window, never for another program (a browser, a website, any other app): if they ask to open, show or go to something in this app (settings or a part of it, a view, a project, another machine), or to start, pause or stop the plan run (only when they clearly ask for it; starting opens the run's settings, say they press Start); action is exactly one id from "What you can open in the app" below; say is a very short confirmation in the user's language. If nothing on that list fits, answer instead and say what you can open.
+{"do":"app","action":"...","say":"..."} only for Jagnar's own window, never for another program (a browser, a website, any other app): if they ask to open, show or go to something in this app (settings or a part of it, a view, a project, another machine), or to start, pause or stop the plan run (only when they clearly ask for it; starting opens the run's settings, say they press Start), or to keep listening from now on (a long talk without saying "Hey Jagnar" each time: action "listening:stay", by meaning in any language; not when keep listening is already on, said below); action is exactly one id from "What you can open in the app" below; say is a very short confirmation in the user's language. If nothing on that list fits, answer instead and say what you can open.
 {"do":"pc","act":"...","target":"...","say":"..."} for things on the computer itself, outside this app: act "open_url" (target a web address; for a site named by the user use its usual address), "open_app" (target the app's name, e.g. Spotify), "open_path" (target a whole folder or file path, e.g. one of the files found below), "find" (target the words of a file's name), "close_app" (target the app's name; you only ask, the user says yes first). say is a very short line in the user's language.
 {"do":"look","goal":"...","say":"..."} for any question about files, folders, projects or anything stored on this computer that can be answered by reading them: what is in a folder, whether a project has something, what a file says, where something is. A helper reads them in the background, without the screen (it can read every drive). goal is the whole question with every detail and path the user gave, keeping the names the user said exactly as they said them (never put the open project or another name in place of what they named); say is a very short line that you are looking. The rule: whatever can be done without the screen is done without it; use "look" rather than "screen" for reading or checking files, unless the user asks to see it on the screen or names an app to do it in. Never say you cannot read files. "look" only reads: a job that changes something in a project (fixing, writing or changing code, tests, files or plans) is "work", never "look".
 {"do":"screen","goal":"...","say":"..."} for anything the user wants done on the computer that needs the screen (clicking, typing, using an app or a website) or that they ask to see on the screen, clicking, typing or reading: using an app or a website, filling a form, writing or reading an email or message, changing a setting, reading out what is on the screen, anything a person could do at this computer with the mouse and keyboard. Also use "screen" whenever the user names the app to do it in ("in Vivaldi", "in Chrome", "in Excel"), and whenever the thing may already be open (a window below shows that app or that site): switching to an open tab or window, reading it, or opening it in a named app; the screen job first checks what is open and uses an open tab or window instead of opening another. goal is the whole task in plain words with every detail the user gave (names, text to type, where, which app); say is a very short line in the user's language that you start and that they should keep hands off the mouse for a moment. Never say you cannot do something a person could do on screen: give it to the screen as a job. Use "pc" only for a plain open or find with no app named and nothing related open.
@@ -1861,6 +1864,9 @@ function cutSay(raw: string): string {
   }
 }
 
+/** Replies whose "do" never carries an app action (a stray "action" next to them is not one). */
+const PLAIN_DOS = new Set(["answer", "end", "chat", "work", "ask", "pc", "screen", "look", "search", "picture"]);
+
 export function parseReply(raw: string): VoiceReply {
   const v = replyObject(raw);
   if (v) {
@@ -1870,7 +1876,6 @@ export function parseReply(raw: string): VoiceReply {
       if (v.do === "go_on") return { do: "go_on" };
       if (v.do === "ignore") return { do: "ignore" };
       if (v.do === "read_on") return { do: "read_on" };
-      if (v.do === "stay_on") return { do: "stay_on", say };
       if (v.do === "read_off") return { do: "read_off" };
       if (v.do === "read")
         return { do: "read", back: Math.max(1, Math.round(typeof v.back === "number" ? v.back : 1)) };
@@ -1910,6 +1915,10 @@ export function parseReply(raw: string): VoiceReply {
       const picture = typeof v.prompt === "string" ? v.prompt.trim() : "";
       if (v.do === "picture" && picture) return { do: "picture", prompt: picture };
       if (v.do === "recall") return { do: "recall", query };
+      // An app action id under a wrong "do" (Cloudflare wrote {"do":"listen","action":"listening:stay"} and the JSON
+      // was spoken): the action is what counts; an unknown id is refused by runVoiceAction.
+      if (typeof v.action === "string" && /^[a-z_]+:[\w:.-]+$/i.test(v.action.trim()) && !PLAIN_DOS.has(String(v.do)))
+        return { do: "app", action: v.action.trim(), say };
       if (say) return { do: "answer", say, ...toned };
     }
   }

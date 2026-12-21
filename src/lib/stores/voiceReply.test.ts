@@ -21,9 +21,16 @@ describe("what the voice assistant does with the model's reply", () => {
     expect(parseReply('Sure:\n```json\n{"do":"read_on"}\n```')).toEqual({ do: "read_on" });
     expect(parseReply('{"do":"go_on"}')).toEqual({ do: "go_on" });
     expect(parseReply('{"do":"read_off"}')).toEqual({ do: "read_off" });
-    expect(parseReply('{"do":"stay_on","say":"I will keep listening."}')).toEqual({
-      do: "stay_on",
+    expect(parseReply('{"do":"app","action":"listening:stay","say":"I will keep listening."}')).toEqual({
+      do: "app",
+      action: "listening:stay",
       say: "I will keep listening.",
+    });
+    // A wrong "do" with a valid action id: the action counts, the JSON is never spoken.
+    expect(parseReply('{"do":"listen","action":"listening:stay"}')).toEqual({
+      do: "app",
+      action: "listening:stay",
+      say: "",
     });
   });
 

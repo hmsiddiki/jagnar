@@ -98,7 +98,7 @@
   {#if !maximized}
     <div
       class="top"
-      onpointerdowncapture={() => assistantLayer.worked("plan")}
+      onpointerdowncapture={() => assistantLayer.worked("plan", true)}
       onkeydowncapture={() => assistantLayer.worked("plan")}
     >
       <div class="main">
@@ -233,7 +233,7 @@
       class="terminal"
       class:maximized
       style:height={maximized ? undefined : `${layout.state.terminalHeight}px`}
-      onpointerdowncapture={() => assistantLayer.worked("console")}
+      onpointerdowncapture={() => assistantLayer.worked("console", true)}
       onkeydowncapture={() => assistantLayer.worked("console")}
     >
       <div class="terminal-bar">

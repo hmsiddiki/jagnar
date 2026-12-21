@@ -155,4 +155,11 @@ describe("Look into it: files without the screen (owner 2026-12-05)", () => {
     // A question about "my Jagnar project" went out as qpfixbase, the project open then (2026-12-06).
     expect(VOICE_SYSTEM).toContain("never put the open project or another name in place of what they named");
   });
+  it("never opens a part of Jagnar for words that name a browser", async () => {
+    const { toScreenWhenNeeded } = await import("./voice.svelte");
+    const app = { do: "app" as const, action: "settings:backups", say: "Opening backups." };
+    expect(toScreenWhenNeeded(app, "", "open backup post in browser", []).do).toBe("screen");
+    expect(toScreenWhenNeeded(app, "", "open backup post in chrome", []).do).toBe("screen");
+    expect(toScreenWhenNeeded(app, "", "open the backup settings", [])).toBe(app);
+  });
 });

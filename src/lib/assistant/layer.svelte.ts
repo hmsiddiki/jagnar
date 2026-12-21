@@ -9,10 +9,23 @@ import { settings } from "$lib/stores/settings.svelte";
 import { runner } from "$lib/stores/runner.svelte";
 import { voice } from "$lib/stores/voice.svelte";
 import { ASSISTANT_WINDOW, moveToNextScreen, openAssistantWindow } from "./window.svelte";
-import { bigFaceShown, layerSize, miniSpot, type LayerSize, type WorkPlace } from "./layer";
+import { bigFaceShown, frontClick, layerSize, miniSpot, type LayerSize, type WorkPlace } from "./layer";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { FLOAT_POS_KEY, FLOAT_WINDOW, readFloatPos, viewAskOf } from "./float";
+
+/** When the main window last lost and got the focus (see frontClick in layer.ts). */
+let blurredAt = 0;
+let focusedAt = 0;
+if (typeof window !== "undefined") {
+  window.addEventListener("blur", () => (blurredAt = Date.now()));
+  window.addEventListener("focus", () => (focusedAt = Date.now()));
+}
+
+function isFrontClick(): boolean {
+  const focused = typeof document === "undefined" || document.hasFocus();
+  return frontClick(Date.now(), blurredAt, focusedAt, focused);
+}
 
 class AssistantLayerState {
   /** A size picked by hand: wins for the rest of the session (null = it follows what goes on). */
@@ -61,8 +74,10 @@ class AssistantLayerState {
     return miniSpot({ consoleShown: this.consoleShown, used: this.used });
   }
 
-  /** The user clicked or typed in the plan or the console: it shrinks out of the way at once. */
-  worked(place: WorkPlace): void {
+  /** The user clicked or typed in the plan or the console: it shrinks out of the way at once. A click that only
+   * brings the window forward from the back is not work (owner 2026-12-21: it shrank the big face to the console). */
+  worked(place: WorkPlace, click = false): void {
+    if (click && isFrontClick()) return;
     const t = Date.now();
     if (this.grown) this.grown = false;
     // a key press each time would be many writes: once a second per place is enough
