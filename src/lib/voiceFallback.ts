@@ -137,3 +137,14 @@ export class Fallbacks {
     return true;
   }
 }
+
+/** A web search the talker asked for, when no search service is set (Settings, Voice): Jagnar has no search of its
+ * own yet, so it asks first and, on a yes, opens the search in the user's browser directly (one act, no screen reading:
+ * owner 2026-12-21, a screen job for this took 2 minutes). null = the search service is set and does it. */
+export function browserSearch(service: string, query: string): { question: string; url: string } | null {
+  if (service.trim() || !query.trim()) return null;
+  return {
+    question: "I have no built-in search yet. Shall I search in your browser?",
+    url: `https://www.google.com/search?q=${encodeURIComponent(query.trim())}`,
+  };
+}

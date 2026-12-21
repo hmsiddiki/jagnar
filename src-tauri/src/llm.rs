@@ -912,6 +912,24 @@ pub fn ollama_need_gb(ep: &Endpoint, model: &str) -> Option<f64> {
     Some(size / 1e9 * 1.1 + 0.6)
 }
 
+/// Whether an Ollama model answers quickly now: loaded, and (nearly) all of it on the graphics card. A model not yet
+/// loaded, or loaded mostly into the processor's memory, takes a minute or more for one screen look (owner
+/// 2026-12-21: qwen2.5-coder:3b took 43 s to load and 48 s to answer the voice's first step).
+pub fn ollama_on_card(ep: &Endpoint, model: &str) -> bool {
+    get(ep, "/api/ps").is_ok_and(|ps| on_card(&ps, model))
+}
+
+/// `ollama_on_card` on Ollama's /api/ps answer.
+pub fn on_card(ps: &Value, model: &str) -> bool {
+    ps["models"].as_array().is_some_and(|l| {
+        l.iter().any(|m| {
+            let size = m["size"].as_f64().unwrap_or(0.0);
+            let card = m["size_vram"].as_f64().unwrap_or(0.0);
+            (m["name"] == model || m["model"] == model) && size > 0.0 && card >= size * 0.9
+        })
+    })
+}
+
 fn get(ep: &Endpoint, path: &str) -> Result<Value, String> {
     get_url(ep, &format!("{}{path}", ep.base()))
 }
@@ -1256,13 +1274,33 @@ pub fn key_check_order(mut names: Vec<String>) -> Vec<String> {
 }
 
 /// A failure that says the model is gone, does not chat or first wants its licence agreed to (Cloudflare's Llama 3.2
-/// Vision answers 403 "Model Agreement ... submit the prompt 'agree'"); none of these says the key is bad.
+/// Vision answers 403 "Model Agreement ... submit the prompt 'agree'"), or is only reached another way (Google lists
+/// antigravity-preview, which answers 400 "This model only supports Interactions API."); none says the key is bad.
 fn model_missing(f: &Failure) -> bool {
     let r = f.reason.to_lowercase();
     r.starts_with("404")
         || r.contains("not found")
         || r.contains("does not exist")
         || r.contains("model agreement")
+        || (r.starts_with("400")
+            && (r.contains("only supports")
+                || r.contains("not supported")
+                || r.contains("unsupported")))
+}
+
+/// The model a provider's key is best checked with when no model is chosen: the one Jagnar itself uses there
+/// (Gemini Flash-Lite at Google AI Studio, which reads the screen), when the provider lists it.
+fn key_check_first(ep: &Endpoint, mut names: Vec<String>) -> Vec<String> {
+    let google = ep.id == "gemini" || ep.url.contains("generativelanguage.googleapis.com");
+    if google
+        && let Some(i) = names
+            .iter()
+            .position(|n| n == crate::screen_loop::LOOK_MODEL)
+    {
+        let m = names.remove(i);
+        names.insert(0, m);
+    }
+    names
 }
 
 /// Checks a provider's key and says so in a sentence. OpenRouter also tells how many free requests are left today.
@@ -1276,7 +1314,10 @@ pub fn check_key(ep: &Endpoint, model: Option<&str>) -> Result<String, String> {
         }
         // No model chosen: the listed models most likely to chat first; a model that is gone or does not chat
         // (NVIDIA lists code-completion models such as starcoder2, 404 at /chat/completions) hands on to the next.
-        let names = key_check_order(list_models(ep, true)?.into_iter().map(|m| m.name).collect());
+        let names = key_check_first(
+            ep,
+            key_check_order(list_models(ep, true)?.into_iter().map(|m| m.name).collect()),
+        );
         let mut last = None;
         for name in names.iter().take(3) {
             let answer = tiny_call(ep, name);
@@ -1441,6 +1482,19 @@ mod tests {
         assert!(f.reason.contains("too slow: no word for"), "{}", f.reason);
     }
 
+    /// A local model reads the screen quickly only when loaded and (nearly) all on the graphics card.
+    #[test]
+    fn a_model_on_the_card_is_seen() {
+        let ps = json!({"models": [
+            {"name": "qwen3:4b", "model": "qwen3:4b", "size": 4_000_000_000u64, "size_vram": 4_000_000_000u64},
+            {"name": "qwen2.5-coder:3b", "model": "qwen2.5-coder:3b", "size": 3_000_000_000u64, "size_vram": 900_000_000u64}
+        ]});
+        assert!(on_card(&ps, "qwen3:4b"));
+        assert!(!on_card(&ps, "qwen2.5-coder:3b"));
+        assert!(!on_card(&ps, "llama3:8b"));
+        assert!(!on_card(&json!({}), "qwen3:4b"));
+    }
+
     /// The key check says plainly whether the key works: a refused key fails, a limit still counts as a working key.
     #[test]
     fn key_check_words() {
@@ -1488,15 +1542,48 @@ mod tests {
         assert!(!model_missing(&classify(401, "Unauthorized")));
         // Cloudflare lists Llama 3.2 Vision, which wants its licence agreed to first: a text model goes before it,
         // and its refusal hands on to the next model instead of calling the key refused.
-        let cf = ["@cf/meta/llama-3.2-11b-vision-instruct", "@cf/meta/llama-3.1-8b-instruct"];
+        let cf = [
+            "@cf/meta/llama-3.2-11b-vision-instruct",
+            "@cf/meta/llama-3.1-8b-instruct",
+        ];
         assert_eq!(
             key_check_order(cf.iter().map(|s| s.to_string()).collect()),
-            ["@cf/meta/llama-3.1-8b-instruct", "@cf/meta/llama-3.2-11b-vision-instruct"]
+            [
+                "@cf/meta/llama-3.1-8b-instruct",
+                "@cf/meta/llama-3.2-11b-vision-instruct"
+            ]
         );
         assert!(model_missing(&classify(
             403,
             r#"{"errors":[{"message":"AiError: Model Agreement: Prior to using this model, you must submit the prompt 'agree'."}]}"#
         )));
+        // Google lists antigravity-preview first by name; it only answers through another API (400): the next model is
+        // tried, and Gemini Flash-Lite (the screen reader) is tried first when listed.
+        assert!(model_missing(&classify(
+            400,
+            r#"[{ "error": { "code": 400, "message": "This model only supports Interactions API.", "status": "INVALID_ARGUMENT" } }]"#
+        )));
+        assert!(!model_missing(&classify(
+            400,
+            "API key not valid. Please pass a valid API key."
+        )));
+        let google = Endpoint {
+            id: "gemini".into(),
+            kind: Kind::Openai,
+            url: "https://generativelanguage.googleapis.com/v1beta/openai".into(),
+            key: None,
+            paid: false,
+        };
+        let listed = [
+            "models/antigravity-preview-05-2026",
+            "models/gemini-2.5-pro",
+            crate::screen_loop::LOOK_MODEL,
+        ];
+        let order = key_check_first(
+            &google,
+            key_check_order(listed.iter().map(|s| s.to_string()).collect()),
+        );
+        assert_eq!(order[0], crate::screen_loop::LOOK_MODEL);
     }
 
     /// A provider that needs a key says so without asking it anything.

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { runVoiceAction } from "$lib/voiceActions";
+  import { browserSearch } from "$lib/voiceFallback";
   import { contextMenu, copyText } from "$lib/stores/contextMenu.svelte";
   import { nativeSpellingMenu } from "$lib/spelling";
   import { platform } from "$lib/platform.svelte";
@@ -618,6 +619,12 @@
     if (r.do === "search") {
       // S6: fresh facts with the user's own search key, then the same question again with them (one search only).
       if (facts) return void voice.speak("I could not find that in the search results.", true).catch(() => {});
+      // No search service set: asked first, then opened in the user's own browser on their yes.
+      const inBrowser = browserSearch(String(voice.status?.settings.search ?? ""), r.query);
+      if (inBrowser) {
+        voice.pending = { act: "open_url", target: inBrowser.url, question: inBrowser.question };
+        return void voice.speak(inBrowser.question, true).catch(() => {});
+      }
       try {
         const res = await voice.search(r.query);
         if (!res.count) return void voice.speak(`The search found nothing for ${r.query}.`, true).catch(() => {});
@@ -664,7 +671,9 @@
       if (!r.yes) return void voice.speak("OK, I left it.", true).catch(() => {});
       try {
         const res = await voice.pc(asked.act as PcAct, asked.target);
-        void voice.speak(`Closed ${res.done ?? asked.target}.`, false).catch(() => {});
+        const said =
+          asked.act === "open_url" ? "The search is open in your browser." : `Closed ${res.done ?? asked.target}.`;
+        void voice.speak(said, false).catch(() => {});
       } catch (e) {
         void voice.speak(e instanceof Error ? e.message : String(e), false).catch(() => {});
       }

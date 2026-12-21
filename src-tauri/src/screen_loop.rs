@@ -71,6 +71,9 @@ const LOOK_PARTS: usize = 250;
 pub const HANDOFF_STEPS: usize = 15;
 /// Lines of the job's story kept in each prompt.
 const STORY_LINES: usize = 24;
+/// In the automatic chain, how soon a reader that is not the last must start answering; else the next reader takes the
+/// look (owner 2026-12-21: a local model still loading kept one voice step waiting 1.5 minutes).
+const QUICK_START: Duration = Duration::from_secs(15);
 
 /// Who reads the screen for the loop.
 #[derive(Debug, Clone)]
@@ -157,6 +160,17 @@ pub fn chain(text_model: &str, gemini: bool, claude: Option<&str>) -> Vec<Tier> 
         });
     }
     tiers
+}
+
+/// The local text reader the chain starts with now, or "": never a code model (it writes code, not screen steps), and
+/// only when it is loaded on the graphics card (`on_card`), unless no other reader is there.
+fn text_reader_now(model: &str, others: bool, on_card: impl Fn(&str) -> bool) -> String {
+    let m = model.trim();
+    if m.is_empty() || m.to_lowercase().contains("coder") || (others && !on_card(m)) {
+        String::new()
+    } else {
+        m.to_string()
+    }
 }
 
 /// The readers a look is tried with, in order: with pictures only those that read pictures.
@@ -257,6 +271,18 @@ impl Thinker {
         pictures: &[String],
         on_text: &mut dyn FnMut(&str),
     ) -> Result<String, String> {
+        self.think_streamed_within(data, prompt, pictures, None, on_text)
+    }
+
+    /// `think_streamed`, given up when nothing is written within `start` (None: the reader's own long limit).
+    fn think_streamed_within(
+        &self,
+        data: &Path,
+        prompt: &str,
+        pictures: &[String],
+        start: Option<Duration>,
+        on_text: &mut dyn FnMut(&str),
+    ) -> Result<String, String> {
         match self {
             #[cfg(test)]
             Thinker::Scripted { answers, prompts } => {
@@ -281,13 +307,18 @@ impl Thinker {
                 Ok(answer)
             }
             // The next reader only when nothing was written yet (acts may already be done from a written line).
+            // Each reader but the last must start within QUICK_START, so a slow one hands the look on.
             Thinker::Chain(tiers) => {
                 let mut wrote = false;
+                let last = tiers_for(tiers, pictures)
+                    .last()
+                    .map(|t| *t as *const Thinker);
                 first_answer(tiers, pictures, |t| {
                     if wrote {
                         return Err("skipped: the reader before had started writing".into());
                     }
-                    t.think_streamed(data, prompt, pictures, &mut |all| {
+                    let quick = (Some(t as *const Thinker) != last).then_some(QUICK_START);
+                    t.think_streamed_within(data, prompt, pictures, quick.or(start), &mut |all| {
                         wrote |= !all.trim().is_empty();
                         on_text(all);
                     })
@@ -319,11 +350,12 @@ impl Thinker {
                     "options": {"num_ctx": 16384},
                 });
                 let mut all = String::new();
-                let v = crate::llm::streamed(
+                let v = crate::llm::streamed_idle(
                     &ep,
                     "/api/chat",
                     &body,
                     Duration::from_secs(180),
+                    start,
                     &mut |t| {
                         all.push_str(t);
                         on_text(&all);
@@ -346,11 +378,12 @@ impl Thinker {
                     "stream": true,
                 });
                 let mut all = String::new();
-                let v = crate::llm::streamed(
+                let v = crate::llm::streamed_idle(
                     endpoint,
                     "/chat/completions",
                     &body,
                     Duration::from_secs(120),
+                    start,
                     &mut |t| {
                         all.push_str(t);
                         on_text(&all);
@@ -453,11 +486,19 @@ impl Thinker {
     pub fn from_args(args: &Value) -> Result<Thinker, String> {
         let s = |k: &str| args[k].as_str().unwrap_or("").trim().to_string();
         let auto = |claude_model: String| {
-            let tiers = chain(
-                &s("text"),
-                crate::model_keys::has("gemini"),
-                crate::voice_think::possible().then_some(claude_model.as_str()),
-            );
+            let gemini = crate::model_keys::has("gemini");
+            let claude = crate::voice_think::possible().then_some(claude_model.as_str());
+            let text = s("text");
+            let ollama = crate::llm::Endpoint {
+                id: "ollama".into(),
+                kind: crate::llm::Kind::Ollama,
+                url: "http://127.0.0.1:11434".into(),
+                key: None,
+                paid: false,
+            };
+            let others = gemini || claude.is_some();
+            let text = text_reader_now(&text, others, |m| crate::llm::ollama_on_card(&ollama, m));
+            let tiers = chain(&text, gemini, claude);
             if !tiers.is_empty() {
                 Ok(Thinker::Chain(tiers))
             } else {
@@ -5319,6 +5360,21 @@ mod chain_tests {
         // Without a local model or a Google key, Claude Code alone; with nothing, nothing.
         assert_eq!(chain("", false, Some("haiku")).len(), 1);
         assert!(chain("", false, None).is_empty());
+    }
+
+    /// Owner 2026-12-21: qwen2.5-coder:3b, not yet loaded and mostly off the graphics card, kept a voice step waiting
+    /// 1.5 minutes. A code model never reads the screen; a local one is used only when it is on the card, unless no
+    /// other reader is there.
+    #[test]
+    fn the_local_reader_is_used_only_when_ready() {
+        let ready = |_: &str| true;
+        let cold = |_: &str| false;
+        assert_eq!(text_reader_now("qwen3:4b", true, ready), "qwen3:4b");
+        assert_eq!(text_reader_now("qwen3:4b", true, cold), "");
+        assert_eq!(text_reader_now("qwen3:4b", false, cold), "qwen3:4b");
+        assert_eq!(text_reader_now("qwen2.5-coder:3b", true, ready), "");
+        assert_eq!(text_reader_now("qwen2.5-coder:3b", false, ready), "");
+        assert_eq!(text_reader_now("", true, ready), "");
     }
 
     #[test]

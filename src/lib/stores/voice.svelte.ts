@@ -299,9 +299,10 @@ export function windowLines(windows: OpenWindow[]): string {
     .join("\n");
 }
 
-/** PLAN-ASSISTANT 1: the local text model that reads the screen's list in the automatic chain (a Qwen in Ollama). */
+/** PLAN-ASSISTANT 1: the local text model that reads the screen's list in the automatic chain (a Qwen in Ollama);
+ * never a code model (owner 2026-12-21: qwen2.5-coder was picked and took 1.5 minutes for one step). */
 export function textReader(localModels: string[] = []): string {
-  return localModels.find((m) => /qwen/i.test(m)) ?? "";
+  return localModels.find((m) => /qwen/i.test(m) && !/coder/i.test(m)) ?? "";
 }
 
 /**
@@ -1266,7 +1267,13 @@ class Voice {
       try {
         const a = await this.#thinkWith(t, system, prompt, id, thenListen);
         this.#fallbacks.answered(t);
-        this.lastBy = tryLine(t, this.#modelOf(t), Date.now() - started, undefined, a.spoken ? a.firstWordsMs : undefined);
+        this.lastBy = tryLine(
+          t,
+          this.#modelOf(t),
+          Date.now() - started,
+          undefined,
+          a.spoken ? a.firstWordsMs : undefined,
+        );
         this.lastFell = tries.join("; ");
         // A job in the background (learning after a talk) never speaks: the user is not talking to it (owner
         // 2026-12-21 heard "Cloudflare free is not answering" with no talk on).
@@ -1842,7 +1849,11 @@ export function parseReply(raw: string): VoiceReply {
 /** True when the "answer" only repeats what the user said (a model that echoed the question back). Short words
  * like "hello" back to "hello" are a fair reply, so only 4 words or more count. */
 export function isEcho(heard: string, said: string): boolean {
-  const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const norm = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim();
   const h = norm(heard);
   return h.split(" ").length >= 4 && norm(said) === h;
 }

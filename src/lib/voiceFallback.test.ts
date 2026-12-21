@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   Fallbacks,
+  browserSearch,
   SAY_AGAIN_MS,
   SKIP_MS,
   failWords,
@@ -20,9 +21,11 @@ describe("the fallback order", () => {
   });
 
   it("leaves out what is not set up, but always tries the chosen one", () => {
-    expect(
-      talkChain("nemotron", { ...all, nemotron: false, cloudflare: false, gemini: false, local: false }),
-    ).toEqual(["nemotron", "free", "claude"]);
+    expect(talkChain("nemotron", { ...all, nemotron: false, cloudflare: false, gemini: false, local: false })).toEqual([
+      "nemotron",
+      "free",
+      "claude",
+    ]);
     // Only the keys given are in the chain: a Gemini key without a Cloudflare one.
     expect(talkChain("gemini", { ...all, cloudflare: false, local: false })).toEqual([
       "gemini",
@@ -114,5 +117,16 @@ describe("said once, skipped for a while", () => {
     f.retryAll();
     expect(f.skipped("nemotron", 2000)).toBe(false);
     expect(f.why("nemotron")).toBe("HTTP 403 Authorization failed");
+  });
+});
+
+describe("browserSearch", () => {
+  it("asks to search in the browser when no search service is set", () => {
+    const s = browserSearch("", "today's top news");
+    expect(s?.question).toBe("I have no built-in search yet. Shall I search in your browser?");
+    expect(s?.url).toBe("https://www.google.com/search?q=today's%20top%20news");
+  });
+  it("leaves it to the search service when one is set", () => {
+    expect(browserSearch("tavily", "today's top news")).toBeNull();
   });
 });
