@@ -77,6 +77,17 @@
     <option value="off">Off (the face icon in the title bar still shows it)</option>
   </select>
 </label>
+<label class="first">
+  When Jagnar is hidden
+  <select
+    value={settings.value.assistantAutoFloat ?? "busy"}
+    onchange={(e) => void settings.set("assistantAutoFloat", e.currentTarget.value as "busy" | "always" | "off")}
+  >
+    <option value="busy">The face floats while it talks, listens or works</option>
+    <option value="always">The face always floats</option>
+    <option value="off">The face stays in the window</option>
+  </select>
+</label>
 <form class="save" onsubmit={save}>
   <input placeholder="Save the current layout as…" bind:value={newName} />
   <button type="submit" class="btn">Save</button>

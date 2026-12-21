@@ -9,7 +9,17 @@ import { settings } from "$lib/stores/settings.svelte";
 import { runner } from "$lib/stores/runner.svelte";
 import { voice } from "$lib/stores/voice.svelte";
 import { ASSISTANT_WINDOW, moveToNextScreen, openAssistantWindow } from "./window.svelte";
-import { bigFaceShown, frontClick, layerSize, miniSpot, type LayerSize, type WorkPlace } from "./layer";
+import {
+  AUTO_FLOAT_AFTER_MS,
+  AUTO_FLOAT_COVERED,
+  bigFaceShown,
+  frontClick,
+  layerSize,
+  mayAutoFloat,
+  miniSpot,
+  type LayerSize,
+  type WorkPlace,
+} from "./layer";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { FLOAT_POS_KEY, FLOAT_WINDOW, readFloatPos, viewAskOf } from "./float";
@@ -47,6 +57,12 @@ class AssistantLayerState {
   monitors = $state(1);
   /** Owner 2026-12-22: the big face fills the whole screen (its toggle button, Esc or the voice leaves it). */
   screenFull = $state(false);
+  /** The face floated by itself because the window was hidden; it comes back when the window gets the focus. */
+  #autoFloated = false;
+  /** The size picked by hand before it floated by itself (given back when it comes back). */
+  #pickBefore: LayerSize | null = null;
+  #coverTimer: ReturnType<typeof setInterval> | null = null;
+  #hiddenSince = 0;
   #started = false;
 
   /** A plan run or a voice job ("looking into it") is going on. */
@@ -122,6 +138,7 @@ class AssistantLayerState {
 
   /** Brings the floating face back into the window (closing its window frees its memory). */
   async unfloat(): Promise<void> {
+    this.#autoFloated = false;
     this.floatOpen = false;
     this.handPick = null;
     await invoke("assistant_float", { show: false }).catch(() => {});
@@ -165,11 +182,69 @@ class AssistantLayerState {
     void w.once("tauri://destroyed", () => (this.ownOpen = false));
   }
 
+  /** The voice is talking, listening or working, or a plan runs. */
+  get #active(): boolean {
+    return this.busy || !["idle", "off", "muted", "setup", "starting"].includes(voice.assistantMode);
+  }
+
+  /** While the window is in the back: is it hidden (mostly covered, minimized, on another desktop) long enough? */
+  async #checkCover(): Promise<void> {
+    if (typeof document !== "undefined" && document.hasFocus()) return this.#stopCover();
+    const may = mayAutoFloat({
+      setting: settings.value.assistantAutoFloat ?? "busy",
+      size: this.size,
+      ownOpen: this.ownOpen,
+      floatOpen: this.floatOpen,
+      busy: this.#active,
+    });
+    if (!may) return void (this.#hiddenSince = 0);
+    // where other windows cannot be known (Wayland): hidden only when the system says so (minimized, fully covered)
+    const covered =
+      (await invoke<number | null>("window_covered").catch(() => null)) ??
+      (document.visibilityState === "hidden" ? 1 : 0);
+    if (covered < AUTO_FLOAT_COVERED) return void (this.#hiddenSince = 0);
+    const t = Date.now();
+    if (!this.#hiddenSince) return void (this.#hiddenSince = t);
+    if (t - this.#hiddenSince < AUTO_FLOAT_AFTER_MS || document.hasFocus()) return;
+    this.#stopCover();
+    this.#pickBefore = this.handPick;
+    this.#autoFloated = true;
+    await this.float().catch(() => (this.#autoFloated = false));
+  }
+
+  #stopCover(): void {
+    if (this.#coverTimer) clearInterval(this.#coverTimer);
+    this.#coverTimer = null;
+    this.#hiddenSince = 0;
+  }
+
+  /** The window went to the back: watch whether it gets hidden. */
+  #lostFocus(): void {
+    if (this.#coverTimer || this.floatOpen) return;
+    this.#coverTimer = setInterval(() => void this.#checkCover(), 1000);
+  }
+
+  /** The user is back: a face that floated by itself comes back into the window, as it was. */
+  #gotFocus(): void {
+    this.#stopCover();
+    if (!this.#autoFloated) return;
+    this.#autoFloated = false;
+    if (!this.floatOpen) return;
+    const pick = this.#pickBefore;
+    void this.unfloat().then(() => (this.handPick = pick));
+  }
+
   /** Main window, once: the clock for "a while ago", the dot, an own window left open, the monitors, the voice. */
   start(): void {
     if (this.#started) return;
     this.#started = true;
     setInterval(() => (this.now = Date.now()), 15_000);
+    // owner 2026-12-22: hidden behind other apps, the big face floats; back in Jagnar, it comes back
+    window.addEventListener("blur", () => this.#lostFocus());
+    window.addEventListener("focus", () => this.#gotFocus());
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") this.#lostFocus();
+    });
     // full screen: Esc leaves it; leaving it another way (the system's own button) is noticed
     window.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && this.screenFull) void this.fullScreen(false).catch(() => {});

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bigFaceShown, frontClick, layerSize, miniSpot, RECENT_MS, type LayerInput } from "./layer";
+import { bigFaceShown, frontClick, layerSize, mayAutoFloat, miniSpot, RECENT_MS, type LayerInput } from "./layer";
 
 const NOW = 10_000_000;
 const base: LayerInput = {
@@ -93,5 +93,22 @@ describe("frontClick", () => {
     expect(frontClick(5000, 4000, 4900, true)).toBe(true); // just after the focus event
     expect(frontClick(5000, 4000, 4100, true)).toBe(false); // focused by a key long before: a real click
     expect(frontClick(5000, 0, 0, false)).toBe(true);
+  });
+});
+
+describe("mayAutoFloat (owner 2026-12-22)", () => {
+  const base = { setting: "busy" as const, size: "full" as const, ownOpen: false, floatOpen: false, busy: true };
+  it("floats the big face while it talks, listens or works", () => {
+    expect(mayAutoFloat(base)).toBe(true);
+    expect(mayAutoFloat({ ...base, size: "docked" })).toBe(true);
+    expect(mayAutoFloat({ ...base, busy: false })).toBe(false);
+    expect(mayAutoFloat({ ...base, busy: false, setting: "always" })).toBe(true);
+  });
+  it("never when it is small, hidden by the user, already out, or switched off", () => {
+    expect(mayAutoFloat({ ...base, size: "mini" })).toBe(false);
+    expect(mayAutoFloat({ ...base, size: "hidden" })).toBe(false);
+    expect(mayAutoFloat({ ...base, ownOpen: true })).toBe(false);
+    expect(mayAutoFloat({ ...base, floatOpen: true })).toBe(false);
+    expect(mayAutoFloat({ ...base, setting: "off" })).toBe(false);
   });
 });

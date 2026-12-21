@@ -92,6 +92,9 @@ export interface Settings {
   assistantLayer: boolean;
   /** PLAN-ASSISTANT 6c: the answer to "Move to the other screen?" (asked once with 2+ monitors): "", "yes" or "no". */
   assistantOtherScreen: "" | "yes" | "no";
+  /** Owner 2026-12-22: the big face becomes the floating head while other apps hide Jagnar's window, and comes back
+   * when the user does: "busy" only while it talks, listens or works (or a plan runs), "always", or "off". */
+  assistantAutoFloat: "busy" | "always" | "off";
   /** O1-S: this machine's answer to "Set up like another device?": "" not asked yet, "no", or "done". */
   setupOffer: "" | "no" | "done";
   /** Per project: job type -> model to start steps of that kind on. */
@@ -307,6 +310,7 @@ const DEFAULTS: Settings = {
   readReminders: true,
   assistantLayer: true,
   assistantOtherScreen: "",
+  assistantAutoFloat: "busy",
   setupOffer: "",
   rules: {},
   masters: [],
@@ -480,6 +484,8 @@ export function parseSettings(json: string | null): Settings {
   else if (raw.assistantTabFirst === false) s.assistantLayer = false;
   if (raw.assistantOtherScreen === "yes" || raw.assistantOtherScreen === "no")
     s.assistantOtherScreen = raw.assistantOtherScreen;
+  if (raw.assistantAutoFloat === "always" || raw.assistantAutoFloat === "off" || raw.assistantAutoFloat === "busy")
+    s.assistantAutoFloat = raw.assistantAutoFloat;
   if (raw.setupOffer === "no" || raw.setupOffer === "done") s.setupOffer = raw.setupOffer;
   if (typeof raw.monthlyBudgetUsd === "number" && Number.isFinite(raw.monthlyBudgetUsd))
     s.monthlyBudgetUsd = Math.min(100000, Math.max(0, raw.monthlyBudgetUsd));

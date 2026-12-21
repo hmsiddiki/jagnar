@@ -779,6 +779,21 @@ async fn voice_bubble(app: tauri::AppHandle, show: bool) -> Res<()> {
     b.build().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// Owner 2026-12-22: the share (0.0 to 1.0) of the main window other apps cover; null where it cannot be known
+/// (Wayland). The face becomes the floating head while the window is out of sight.
+#[tauri::command]
+async fn window_covered(app: tauri::AppHandle) -> Res<Option<f64>> {
+    use tauri::Manager;
+    let Some(w) = app.get_webview_window("main") else {
+        return Ok(None);
+    };
+    Ok(
+        tauri::async_runtime::spawn_blocking(move || crate::window_cover::main_window_covered(&w))
+            .await
+            .unwrap_or(None),
+    )
+}
+
 /// PLAN-ASSISTANT 7: the assistant's face floating on top of everything: a small transparent window with no frame and
 /// no shadow, on every desktop (on the Mac also over full-screen apps). `x`/`y` (logical) put it back where the user
 /// left it; without them, or on Wayland (where an app cannot place its windows), it starts in the bottom right
@@ -1337,6 +1352,7 @@ pub fn run() {
             voice_notice,
             voice_bubble,
             assistant_float,
+            window_covered,
             app_quitting,
             quit_question_answer,
             notify_item,

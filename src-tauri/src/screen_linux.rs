@@ -414,6 +414,22 @@ fn windows(x: &X) -> Vec<Window> {
     out
 }
 
+/// The windows, front first, as (owner's pid, place in pixels), for the face's "is Jagnar covered" check
+/// (window_cover.rs); minimized ones are left out. None on Wayland, which does not tell an app about other windows.
+pub fn front_windows() -> Option<Vec<(u32, Rect)>> {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return None;
+    }
+    let x = x().ok()?;
+    Some(
+        windows(&x)
+            .into_iter()
+            .filter(|w| !w.minimized)
+            .map(|w| (w.pid, w.rect))
+            .collect(),
+    )
+}
+
 /// Plain words for an AT-SPI role (AtspiRole numbers), as Windows' parts are named.
 pub fn role_word(role: u32) -> &'static str {
     match role {

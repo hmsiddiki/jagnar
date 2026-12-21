@@ -69,6 +69,27 @@ export function bigFaceShown(size: LayerSize, ownOpen: boolean, floatOpen: boole
   return ownOpen || floatOpen || size === "full" || size === "docked";
 }
 
+/** Owner 2026-12-22: how much of the window must be out of sight, and for how long, before the face floats. */
+export const AUTO_FLOAT_COVERED = 0.6;
+export const AUTO_FLOAT_AFTER_MS = 1500;
+
+/**
+ * Whether the big face may become the floating head while other apps hide the window: only when the big face shows
+ * in the window (not small, not hidden by the user, not already in its own window or floating) and the setting
+ * allows it ("busy": only while it talks, listens or works, or a plan runs).
+ */
+export function mayAutoFloat(i: {
+  setting: "busy" | "always" | "off";
+  size: LayerSize;
+  ownOpen: boolean;
+  floatOpen: boolean;
+  busy: boolean;
+}): boolean {
+  if (i.setting === "off" || i.ownOpen || i.floatOpen) return false;
+  if (i.size !== "full" && i.size !== "docked") return false;
+  return i.setting === "always" || i.busy;
+}
+
 /** How long after the window gets the focus a click still counts as the one that brought it forward. */
 export const FRONT_CLICK_MS = 600;
 

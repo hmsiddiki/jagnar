@@ -711,6 +711,12 @@ pub(crate) fn session_zero() -> bool {
 
 /// A look at the screen. Done on a thread of its own with a time limit: a program that hangs must not hang the
 /// voice (its parts are then left out and a note says so).
+/// The windows on screen, front first, as (owner's pid, place): pixels on Windows and Linux, points on the Mac. None
+/// where other windows cannot be known (Wayland, a server without a desktop).
+pub fn front_windows() -> Option<Vec<(u32, Rect)>> {
+    imp::front_windows()
+}
+
 pub fn see(look: &Look) -> Result<Seen, String> {
     imp::see(look).map(|mut s| {
         s.elements = tidy_rows(std::mem::take(&mut s.elements));
@@ -757,7 +763,7 @@ mod imp {
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongW, GetWindowRect,
         GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-        IsZoomed, MONITORINFOF_PRIMARY, WS_EX_TOOLWINDOW,
+        IsZoomed, MONITORINFOF_PRIMARY, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
     };
     use windows::core::BOOL;
 
@@ -1037,6 +1043,54 @@ mod imp {
             .collect()
     }
 
+    /// The windows on screen, front first, as (owner's pid, place in pixels), for the face's "is Jagnar covered"
+    /// check (window_cover.rs): visible, not minimized, not on another virtual desktop, not a tool window and not a
+    /// click-through overlay (a game or GPU overlay covers the screen without hiding anything).
+    pub fn front_windows() -> Option<Vec<(u32, Rect)>> {
+        unsafe extern "system" fn each(hwnd: HWND, data: LPARAM) -> BOOL {
+            // SAFETY: data is the Vec handed to EnumWindows below.
+            let list = unsafe { &mut *(data.0 as *mut Vec<HWND>) };
+            list.push(hwnd);
+            true.into()
+        }
+        let mut all: Vec<HWND> = Vec::new();
+        // SAFETY: the callback only pushes into `all`. EnumWindows gives top-level windows front first.
+        unsafe {
+            let _ = EnumWindows(Some(each), LPARAM(&mut all as *mut _ as isize));
+        }
+        // SAFETY: plain window queries on handles that may vanish meanwhile (each call then just fails).
+        Some(
+            all.into_iter()
+                .filter_map(|h| unsafe {
+                    let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+                    if !IsWindowVisible(h).as_bool()
+                        || IsIconic(h).as_bool()
+                        || ex & WS_EX_TOOLWINDOW.0 != 0
+                        || ex & WS_EX_TRANSPARENT.0 != 0
+                        || GetWindowTextLengthW(h) <= 0
+                    {
+                        return None;
+                    }
+                    let mut cloaked = 0u32;
+                    let _ = DwmGetWindowAttribute(
+                        h,
+                        DWMWA_CLOAKED,
+                        &mut cloaked as *mut _ as *mut _,
+                        size_of::<u32>() as u32,
+                    );
+                    if cloaked != 0 {
+                        return None;
+                    }
+                    let mut r = RECT::default();
+                    let _ = GetWindowRect(h, &mut r);
+                    let mut pid = 0u32;
+                    GetWindowThreadProcessId(h, Some(&mut pid));
+                    Some((pid, rect(&r)))
+                })
+                .collect(),
+        )
+    }
+
     pub fn program(pid: u32) -> String {
         // SAFETY: a query-only handle, closed when dropped by `windows`' Owned wrapper below.
         unsafe {
@@ -1277,12 +1331,12 @@ mod imp {
 
 #[cfg(all(target_os = "macos", feature = "desktop"))]
 mod imp {
-    pub use crate::screen_mac::see;
+    pub use crate::screen_mac::{front_windows, see};
 }
 
 #[cfg(all(target_os = "linux", feature = "desktop"))]
 mod imp {
-    pub use crate::screen_linux::see;
+    pub use crate::screen_linux::{front_windows, see};
 }
 
 #[cfg(not(any(
@@ -1292,6 +1346,10 @@ mod imp {
 )))]
 mod imp {
     use super::{Look, Seen};
+
+    pub fn front_windows() -> Option<Vec<(u32, super::Rect)>> {
+        None
+    }
 
     pub fn see(_: &Look) -> Result<Seen, String> {
         Err("This Jagnar has no screen to see (a server without a desktop).".into())

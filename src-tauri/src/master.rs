@@ -7869,6 +7869,8 @@ mod tests {
         "voice_bubble",
         // PLAN-ASSISTANT 7: the face floating on top of everything (its own small window).
         "assistant_float",
+        // Owner 2026-12-22: how much of the window other apps cover (the face floats while it is out of sight).
+        "window_covered",
         // A chat waiting while another app is in front: this window comes forward or notifies (desktop_notify).
         "chat_front",
         "app_quitting",

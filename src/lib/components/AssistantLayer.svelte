@@ -197,7 +197,10 @@
           class:on={layer.screenFull}
           title={layer.screenFull ? "Leave full screen (Esc)" : "Full screen: the face fills the whole screen"}
           aria-label={layer.screenFull ? "Leave full screen" : "Full screen"}
-          onclick={() => void layer.fullScreen(!layer.screenFull).catch((e) => (error = `Could not change full screen: ${e instanceof Error ? e.message : String(e)}`))}
+          onclick={() =>
+            void layer
+              .fullScreen(!layer.screenFull)
+              .catch((e) => (error = `Could not change full screen: ${e instanceof Error ? e.message : String(e)}`))}
         >
           {#if layer.screenFull}<Shrink size={13} />{:else}<Expand size={13} />{/if}
         </button>
