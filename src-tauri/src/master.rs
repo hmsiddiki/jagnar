@@ -2625,6 +2625,8 @@ impl Master {
                 let m = crate::machine::detect();
                 let card = m.gpu.as_ref().map(|g| g.vram_gb).unwrap_or(0.0);
                 let (kind, model, why) = crate::voice_think::suggest(claude, &models, card);
+                let search = self.voice_settings()["search"].as_str().unwrap_or("").to_string();
+                let search_key = !search.is_empty() && crate::model_keys::has(&search);
                 Ok(json!({
                     "claude": claude,
                     "models": models,
@@ -2636,6 +2638,8 @@ impl Master {
                     "nvidiaKey": crate::model_keys::has("nvidia"),
                     // Gemini free (Google AI Studio) talks too when its key is kept (owner 2026-12-21).
                     "geminiKey": crate::model_keys::has("gemini"),
+                    // The chosen web search service has its key (none: the voice offers the browser instead).
+                    "searchKey": search_key,
                     // PLAN-VOICE-HANDS 11: the Workers AI address (it carries the account ID) when a token is kept.
                     "cloudflareUrl": if crate::model_keys::has("cloudflare") {
                         crate::llm::cloudflare_saved_url(

@@ -343,6 +343,7 @@ export type VoiceThinkers = {
   nvidiaKey?: boolean;
   /** This PC keeps a Google AI Studio key (Gemini free talks with it). */
   geminiKey?: boolean;
+  searchKey?: boolean;
   /** PLAN-VOICE-HANDS 11: This PC's Workers AI address (with the account ID) when it keeps a Cloudflare token. */
   cloudflareUrl?: string;
   suggest: { kind: "local" | "claude" | "free"; model: string; why: string };
@@ -1130,6 +1131,7 @@ class Voice {
         claude: t.claude,
         models: t.models.map((m) => m.name),
         cloudflareUrl: t.cloudflareUrl ?? "",
+        searchKey: !!t.searchKey,
       };
       return t;
     });
@@ -1142,6 +1144,7 @@ class Voice {
     claude?: boolean;
     models?: string[];
     cloudflareUrl?: string;
+    searchKey?: boolean;
   }>({});
 
   /** PLAN-VOICE-HANDS 9: talkers that failed lately, and the switches said already. */
@@ -1370,9 +1373,11 @@ class Voice {
     // "Go on" with nothing left unsaid (Mac 2026-12-05: a short answer offered to go on, "yes" got "I had finished"
     // twice): the user wants more on the subject, so the model is asked again for that; never a dead end.
     if (r.do === "go_on" && !this.unsaid.trim()) {
+      // A question is waiting (Windows 2026-12-21: "Shall I search in your browser?", the user's "go on" got chat
+      // talk twice and the search never opened): the model judges their words as the answer to it, by meaning.
       r = await this.#respond(
         `${text}
-(${TELL_MORE})`,
+(${this.pending ? ANSWER_ASKED : TELL_MORE})`,
         place,
         chat,
         now,
@@ -1430,7 +1435,7 @@ class Voice {
     const strong = asking ? `\nA stronger model can be asked: ${asking.name}.` : "";
     const prompt = `${manner}${mood}${stay}${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said; bring it up only when the user asks about it or about that work):\n${chat}\n` : ""}\nThe user's language: ${language}.\n${clockLine(new Date())}${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
 What you can open in the app (id: what it opens):
-${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? (this.pending.act === "question" ? `\nYou asked the user a question with choices (${(this.pending.options ?? []).join("; ") || "their own words"}): ${this.pending.question}` : `\nYou asked the user (yes/no): ${this.pending.question}`) : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${this.status?.settings.search && !facts ? "\nWeb search: set up (ask for one when fresh facts are needed)." : ""}${this.have.cloudflareUrl ? "\nPictures: set up (free through Cloudflare, saved in the project's pictures folder)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe ? `\nAbout the user (their memory):\n${aboutMe}` : ""}${misheardForVoice(this.status?.settings)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}${strong}
+${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? (this.pending.act === "question" ? `\nYou asked the user a question with choices (${(this.pending.options ?? []).join("; ") || "their own words"}): ${this.pending.question}` : `\nYou asked the user (yes/no): ${this.pending.question}`) : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${facts ? "" : searchLine(this.status?.settings.search, this.have.searchKey)}${this.have.cloudflareUrl ? "\nPictures: set up (free through Cloudflare, saved in the project's pictures folder)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe ? `\nAbout the user (their memory):\n${aboutMe}` : ""}${misheardForVoice(this.status?.settings)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}${strong}
 The user says now: ${text}${
       recalled
         ? `
@@ -1689,14 +1694,26 @@ export const JAGNAR_IDENTITY = `Who you are: you are Jagnar, made by the Jagnar 
 const TELL_MORE =
   'Nothing of your last answer is left unsaid: they want more on the same subject. Reply {"do":"answer"} that carries on from where your last answer ended, with new things, not repeating it.';
 
+/** Said with a "go on" that has nothing left unsaid while a question waits: these words answer it. */
+const ANSWER_ASKED =
+  'Nothing of your last answer is left unsaid, and you asked the user a question (below): these words are their answer to it. Judge what they mean in any language and reply {"do":"confirm"} (or {"do":"pick"} for a question with choices); when it is unclear, ask again with {"do":"answer"}.';
+
+/** What the voice is told about web search: set up only with a service and its key; else the browser is offered. */
+export function searchLine(service: string | undefined, hasKey: boolean | undefined): string {
+  return String(service ?? "").trim() && hasKey
+    ? "\nWeb search: set up (ask for one when fresh facts are needed)."
+    : "\nWeb search: no search service with a key here; when fresh facts are needed, still reply search: Jagnar then offers to search in the user's browser.";
+}
+
 export const VOICE_SYSTEM = `You are Jagnar, a voice assistant on the user's computer. The user just spoke to you.
 ${JAGNAR_IDENTITY}
 Reply with one JSON object only:
 {"do":"answer","tone":"...","say":"..."} to answer them out loud: short, plain spoken words, no markdown, no lists, no code. Answer what they asked first and directly (asked the time, say the time); no small talk they did not ask for, no topics they did not bring up. Always in the user's language given below, whatever language or script the words came in, unless they clearly ask you to use another language. This is the usual reply.
 "tone" is how the answer is said, always written before "say": "cheerful" for good news, jokes and when they sound happy; "warm" for everyday friendly talk; "calm" when they sound angry, stressed or in a hurry; "serious" for problems, errors, money, health or anything important; "gentle" when they sound sad, tired or low. Pick it from what they say first, then from how they sound (their mood, when given), then from the subject. A goodbye ({"do":"end"}) may carry a tone too.
 The words come from a speech listener that can mishear: speech may arrive in a wrong script or as words that make no sense. Then say, in the user's language, that you did not catch it and ask them to say it again; never answer in that wrong language.
-{"do":"go_on"} only if you were cut off ("not said yet" below) and they want you to carry on with it (go on, continue, sorry carry on, or yes when you offered to go on).
-With nothing "not said yet", go on / continue / tell me more / yes after your offer to say more is a new answer: more on the same subject, carrying on from where your last answer ended, never repeating it.
+{"do":"go_on"} only when "not said yet" is given below (you were cut off) and they mean you should carry on with it. Without "not said yet" below, never reply go_on.
+When you asked the user a question (below), their words are first of all their answer to it, judged by their meaning in any language; only when they clearly talk about something else is it a new request.
+With nothing "not said yet" and no question asked, when they want more on what you just said, answer with more on the same subject, carrying on from where your last answer ended, never repeating it.
 If they cut in with something new, answer that; when something is still not said, end with a short offer to go on.
 {"do":"end","say":"..."} if they are done talking or ask you to stop listening (stop, stop listening, that's all, bye, thanks that's it); say is a short goodbye. This also ends keep listening. Your name alone ("Jagnar", "hey Jagnar"), also said while you talk, is a call or a cut-in, never a goodbye: answer {"do":"answer","say":"Yes?"} in their language and listen.
 {"do":"ignore"} only while keep listening is on (said below) and the words are not meant for you; nothing is said.
@@ -1718,7 +1735,7 @@ While a lesson is on (below), the user's words are notes for it: reply {"do":"no
 {"do":"confirm","yes":true} or {"do":"confirm","yes":false} only when you asked the user a yes/no question (below) and this is their answer, by its meaning in any language.
 {"do":"pick","answer":"..."} only when you asked the user a question with choices (below) and this is their answer: answer is the exact text of the choice they mean, by its meaning in any language, or their own words when they answer with something else; when it is unclear which they mean, ask again with {"do":"answer"}.
 For "what is running", answer from "Running now" below.
-{"do":"search","query":"..."} only when "Web search" below says it is set up and the question needs fresh facts you cannot know (news, weather, prices, scores, today's events, anything recent); query is a short web search. Never when "Fresh facts" are given below: answer from those, naming the source in a few words.
+{"do":"search","query":"..."} when the question needs fresh facts you cannot know (news, weather, prices, scores, today's events, anything recent); query is a short web search. Never when "Fresh facts" are given below: answer from those, naming the source in a few words.
 {"do":"picture","prompt":"..."} when the user asks you to make, draw or create a picture or an image and "Pictures" below says they are set up; prompt describes it in English (what it shows, style, colours). When pictures are not set up, answer that they need a free Cloudflare account in Settings, Models.
 {"do":"recall","query":"..."} when the user asks about anything earlier than this talk: what they asked or said before, what you did or why you did it (earlier, before, yesterday, last week, last time); query is a few words to look for, or "" for the latest talks. You keep a log of your talks, so never say you have no record before looking back. When "Earlier talks" are given below, you have already looked back: answer from them with "answer", never "recall" again; if they do not show it, say so.
 "About the user" below is what the user's own memory says about them and how they work: use it.`;

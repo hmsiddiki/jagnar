@@ -8,7 +8,7 @@ vi.mock("$lib/stores/switcher.svelte", () => ({ switcher: { shown: null } }));
 vi.mock("$lib/stores/runner.svelte", () => ({ runner: { running: false } }));
 
 const { callThisPc } = await import("$lib/remote");
-const { voice, VOICE_SYSTEM } = await import("./voice.svelte");
+const { voice, VOICE_SYSTEM, searchLine } = await import("./voice.svelte");
 
 /** The model's replies in turn; the prompts it was given are kept. */
 function model(replies: string[]): string[] {
@@ -55,5 +55,32 @@ describe("go on after an answer that was said in full (Mac 2026-12-05)", () => {
 
   it("the model is told that go on with nothing unsaid means a new answer", () => {
     expect(VOICE_SYSTEM).toContain('With nothing "not said yet"');
+  });
+});
+
+describe("a question is waiting and the model hears go on (Windows 2026-12-21)", () => {
+  it("the words are judged as the answer to the question, so the browser search gets its yes", async () => {
+    voice.unsaid = "";
+    voice.pending = { act: "open_url", target: "https://example.com/?q=news", question: "Shall I search in your browser?" };
+    const prompts = model(['{"do":"go_on"}', '{"do":"confirm","yes":true}']);
+    const r = await voice.respond("Yes, go on.", "");
+    expect(r).toMatchObject({ do: "confirm", yes: true });
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain("their answer to it");
+    expect(prompts[1]).toContain("Shall I search in your browser?");
+    voice.pending = null;
+  });
+
+  it("the model is told go on exists only when cut off, and a waiting question is answered first", () => {
+    expect(VOICE_SYSTEM).toContain('Without "not said yet" below, never reply go_on');
+    expect(VOICE_SYSTEM).toContain("their words are first of all their answer to it");
+  });
+});
+
+describe("web search line", () => {
+  it("set up only with a service and its key; otherwise the browser is offered", () => {
+    expect(searchLine("brave", true)).toContain("Web search: set up");
+    expect(searchLine("brave", false)).toContain("search in the user's browser");
+    expect(searchLine("", true)).toContain("search in the user's browser");
   });
 });

@@ -627,7 +627,9 @@
         voice.pending = { act: "open_url", target: inBrowser.url, question: inBrowser.question };
         return void voice.speak(inBrowser.question, true).catch(() => {});
       };
-      if (!String(voice.status?.settings.search ?? "").trim()) return askBrowser();
+      // A key saved since the last look (Settings, Models) counts: read again before offering the browser.
+      if (!voice.have.searchKey) await voice.thinkers().catch(() => {});
+      if (!String(voice.status?.settings.search ?? "").trim() || !voice.have.searchKey) return askBrowser();
       try {
         const res = await voice.search(r.query);
         if (!res.count) return void voice.speak(`The search found nothing for ${r.query}.`, true).catch(() => {});
