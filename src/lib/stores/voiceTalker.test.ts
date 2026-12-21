@@ -524,6 +524,74 @@ describe("the talker passes every action to the judge (PLAN-VOICE-HANDS 14)", ()
     expect(logged.at(-1).fell).toMatch(/Gemini free .* failed after \d+\.\d s: Gemini: 429/);
   });
 
+  it("no sign of trouble: the judge is not called (one call per plain turn)", async () => {
+    const { calls } = fakes(
+      () => '{"do":"answer","say":"It is sunny."}',
+      () => "{}",
+    );
+    await voice.respond("how are you today", "");
+    await voice.respond("tell me a short joke", "");
+    expect(calls.map((c) => c.who)).toEqual(["cloudflare", "cloudflare"]);
+    const logged = callThisPc.mock.calls.filter((c) => c[0] === "voice_log_add").map((c) => c[1].turn);
+    expect(logged.every((t) => !t.judge)).toBe(true);
+  });
+
+  it("the talker marks trouble (corrects, repeats, unsure): the judge's answer replaces its own", async () => {
+    for (const [trouble, why, words] of [
+      ["corrects", "the user corrects it", "no that is wrong"],
+      ["repeats", "the user repeats a request", "I asked you for the weather"],
+      ["unsure", "the talker is not sure", "what was the name of that film"],
+    ]) {
+      const { calls } = fakes(
+        () => `{"do":"answer","trouble":"${trouble}","say":"Talker words."}`,
+        () => '{"do":"answer","say":"Judge words."}',
+      );
+      expect(await voice.respond(words, "")).toMatchObject({ say: "Judge words." });
+      expect(calls.map((c) => c.who)).toEqual(["cloudflare", "gemini"]);
+      expect(calls[1].prompt).toContain(`The judge steps in on this turn: ${why}`);
+      const logged = callThisPc.mock.calls.filter((c) => c[0] === "voice_log_add").map((c) => c[1].turn);
+      expect(logged.at(-1).judge).toBe(`stepped in: ${why}`);
+    }
+  });
+
+  it("plain talk that says something was done: the judge steps in", async () => {
+    const { calls } = fakes(
+      () => '{"do":"answer","claims":true,"say":"I opened Dhaka Post for you."}',
+      () => '{"do":"pc","act":"open_url","target":"https://www.dhakapost.com","say":"Opening Dhaka Post."}',
+    );
+    expect(await voice.respond("show me dhaka post", "")).toMatchObject({ do: "pc" });
+    expect(calls.map((c) => c.who)).toEqual(["cloudflare", "gemini"]);
+    const logged = callThisPc.mock.calls.filter((c) => c[0] === "voice_log_add").map((c) => c[1].turn);
+    expect(logged.at(-1).judge).toBe("stepped in: plain talk says something was done");
+  });
+
+  it("the user says nearly the same within a minute: the judge takes the turn, the talker is not asked", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { calls } = fakes(
+      () => '{"do":"answer","say":"Sure."}',
+      () => '{"do":"app","action":"listening:stay","say":"Keep listening is on."}',
+    );
+    await voice.respond("please keep listening to me", "");
+    vi.setSystemTime(Date.now() + 20_000);
+    expect(await voice.respond("please keep on listening to me", "")).toMatchObject({ do: "app" });
+    expect(calls.map((c) => c.who)).toEqual(["cloudflare", "gemini"]);
+    const logged = callThisPc.mock.calls.filter((c) => c[0] === "voice_log_add").map((c) => c[1].turn);
+    expect(logged.at(-1).judge).toBe("stepped in: the user said nearly the same a moment ago");
+    // More than a minute later the same words are a new request.
+    vi.setSystemTime(Date.now() + 61_000);
+    await voice.respond("please keep on listening to me", "");
+    vi.useRealTimers();
+    expect(calls.map((c) => c.who)).toEqual(["cloudflare", "gemini", "cloudflare"]);
+  });
+
+  it("nearly the same: most words in common, two words or more, any script", async () => {
+    const { nearlySame } = await import("./voice.svelte");
+    expect(nearlySame("open dhaka post", "open the dhaka post")).toBe(true);
+    expect(nearlySame("open dhaka post", "close the window now")).toBe(false);
+    expect(nearlySame("stop", "stop")).toBe(false);
+    expect(nearlySame("ঢাকা পোস্ট খোলো", "ঢাকা পোস্ট খোলো")).toBe(true);
+  });
+
   it("one model in both roles answers the turn as before (no pass, no second call)", async () => {
     voice.have = { geminiKey: true, claude: true, models: [] };
     const { calls } = fakes(

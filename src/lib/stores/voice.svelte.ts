@@ -1117,8 +1117,7 @@ class Voice {
         : ["claude", "local"].includes(judgeOf(s, this.have))
           ? "judge"
           : null;
-    if (role)
-      void callThisPc<void>("voice_warm", { system: VOICE_SYSTEM, ...this.#thinker(role) }).catch(() => {});
+    if (role) void callThisPc<void>("voice_warm", { system: VOICE_SYSTEM, ...this.#thinker(role) }).catch(() => {});
     // S5: the meaning model loads and reads the choices while the user is still talking.
     if (this.status?.settings.decide_here !== false)
       void callThisPc<void>("voice_meaning_warm", { choices: meaningChoices(actionsForVoice(), !!this.unsaid) }).catch(
@@ -1456,6 +1455,13 @@ class Voice {
         return r;
       }
     }
+    // PLAN-VOICE-HANDS 15: words nearly the same as the user's own a minute before are a sign of trouble (worked out
+    // here, not by a model): the judge takes that turn.
+    if (!facts && !recalled) {
+      const before = this.#heardLately.filter((h) => t0 - h.at < REPEAT_MS);
+      this.#repeated = before.some((h) => nearlySame(text, h.text));
+      this.#heardLately = [...before, { text, at: t0 }].slice(-6);
+    }
     let r = await this.#respond(text, place, chat, now, facts, recalled);
     // "Go on" with nothing left unsaid (Mac 2026-12-05: a short answer offered to go on, "yes" got "I had finished"
     // twice): the user wants more on the subject, so the model is asked again for that; never a dead end.
@@ -1480,9 +1486,10 @@ class Voice {
       return this.respond(text, place, chat, now, facts, found || "Nothing was found in the log.");
     }
     if (r.do === "recall") return { do: "answer", say: "I could not find that in what I kept of our talks." };
-    this.logTurn(text, r.do, loggedSaid(r), this.lastBy, this.lastFell);
+    this.logTurn(text, r.do, loggedSaid(r), this.lastBy, this.lastFell, this.lastJudge);
     this.lastBy = "";
     this.lastFell = "";
+    this.lastJudge = "";
     if (r.do === "end") void this.learn();
     return r;
   }
@@ -1551,47 +1558,59 @@ The user says now: ${text}${
     // judge. One model in both roles (no free talker here, or the same picked twice) answers the turn as before.
     const st = this.status?.settings;
     const split = talkerOf(st, this.have) !== judgeOf(st, this.have);
+    // PLAN-VOICE-HANDS 15: the user said nearly the same a moment ago: the judge answers this turn, the talker is not asked.
+    const repeated = this.#repeated;
+    this.#repeated = false;
     try {
-      // S2/S3 + PLAN-VOICE-HANDS 7: whoever talks (Settings, Voice); the warm session and the local model speak
-      // while they write. A reply that only repeats the user's words is asked for once more (Nemotron once said
-      // "Oh my goodness. What day is today?" back instead of the day).
-      for (let tries = 0; tries < 2; tries++) {
-        const a = await this.#think(
-          split ? VOICE_SYSTEM + TALKER_RULE : VOICE_SYSTEM,
-          prompt,
-          `t${turn}-${Date.now()}`,
-          true,
-          false,
-          true,
-          split ? "talk" : "judge",
-        );
-        raw = a.raw;
-        spoken = a.spoken;
-        if (a.totalMs !== undefined)
-          this.timing = [...this.timing.slice(-9), { firstWordsMs: a.firstWordsMs ?? a.totalMs, totalMs: a.totalMs }];
-        const first = parseReply(raw);
-        if (spoken || first.do !== "answer" || !isEcho(text, first.say)) break;
-        if (tries === 1) raw = JSON.stringify({ do: "answer", say: "Sorry, I lost that. Say it once more?" });
-      }
-      // Enforced here, not trusted to the model: a talker reply that is not plain talk is never run; the same turn goes
-      // to the judge with the whole case, and the judge's reply is run and spoken as it is.
-      if (split && !talkerKeeps(raw, toScreenWhenNeeded(parseReply(raw), raw, text, this.lastWindows))) {
-        const line = passLine(raw);
-        void this.speak(line, false, `t${turn}-p${Date.now()}`).catch(() => {});
-        const [talkBy, talkFell] = [this.lastBy, this.lastFell];
-        const j = await this.#think(
-          VOICE_SYSTEM,
-          `${prompt}\n${judgeNote(line)}`,
-          `t${turn}-${Date.now()}`,
-          true,
-          false,
-          true,
-          "judge",
-        );
+      if (split && repeated) {
+        const j = await this.#judgeTurn(prompt, turn, stepInNote("the user said nearly the same a moment ago", ""));
         raw = j.raw;
         spoken = j.spoken;
-        this.lastBy = `${this.lastBy} decided (${talkBy} passed it on)`;
-        this.lastFell = [talkFell, this.lastFell].filter(Boolean).join("; ");
+        this.lastJudge = "stepped in: the user said nearly the same a moment ago";
+      } else {
+        // S2/S3 + PLAN-VOICE-HANDS 7: whoever talks (Settings, Voice); the warm session and the local model speak
+        // while they write. A reply that only repeats the user's words is asked for once more (Nemotron once said
+        // "Oh my goodness. What day is today?" back instead of the day).
+        for (let tries = 0; tries < 2; tries++) {
+          const a = await this.#think(
+            split ? VOICE_SYSTEM + TALKER_RULE : VOICE_SYSTEM,
+            prompt,
+            `t${turn}-${Date.now()}`,
+            true,
+            false,
+            true,
+            split ? "talk" : "judge",
+          );
+          raw = a.raw;
+          spoken = a.spoken;
+          if (a.totalMs !== undefined)
+            this.timing = [...this.timing.slice(-9), { firstWordsMs: a.firstWordsMs ?? a.totalMs, totalMs: a.totalMs }];
+          const first = parseReply(raw);
+          if (spoken || first.do !== "answer" || !isEcho(text, first.say)) break;
+          if (tries === 1) raw = JSON.stringify({ do: "answer", say: "Sorry, I lost that. Say it once more?" });
+        }
+        // Enforced here, not trusted to the model: a talker reply that is not plain talk is never run; the same turn goes
+        // to the judge with the whole case, and the judge's reply is run and spoken as it is.
+        if (split && !talkerKeeps(raw, toScreenWhenNeeded(parseReply(raw), raw, text, this.lastWindows))) {
+          const line = passLine(raw);
+          void this.speak(line, false, `t${turn}-p${Date.now()}`).catch(() => {});
+          const j = await this.#judgeTurn(prompt, turn, judgeNote(line), "passed it on");
+          raw = j.raw;
+          spoken = j.spoken;
+          this.lastJudge = "decided";
+        } else if (split) {
+          // PLAN-VOICE-HANDS 15: the talker kept the turn but its reply shows trouble (the user corrects it or repeats,
+          // it is not sure, or plain talk says something was done): the judge answers instead, its answer replaces the
+          // talker's (a new answer cuts in on one being spoken).
+          const why = troubleOf(raw);
+          if (why) {
+            const said = spoken ? turnSaid(parseReply(raw)) : "";
+            const j = await this.#judgeTurn(prompt, turn, stepInNote(why, said), "kept it");
+            raw = j.raw;
+            spoken = j.spoken;
+            this.lastJudge = `stepped in: ${why}`;
+          }
+        }
       }
     } catch (e) {
       return { do: "fail", say: `I could not think about that: ${e instanceof Error ? e.message : String(e)}` };
@@ -1614,6 +1633,37 @@ The user says now: ${text}${
     if (r.do === "end") this.unsaid = "";
     return r;
   }
+
+  /**
+   * One turn decided by the judge (PLAN-VOICE-HANDS 14-15): the whole case (the talker's prompt) with a note on why it
+   * is the judge's; the voice log keeps who decided after what the talker did, and every failed try of both.
+   */
+  async #judgeTurn(
+    prompt: string,
+    turn: number,
+    note: string,
+    talkerDid = "",
+  ): Promise<{ raw: string; spoken: boolean; firstWordsMs?: number; totalMs?: number }> {
+    const [talkBy, talkFell] = [this.lastBy, this.lastFell];
+    const j = await this.#think(
+      VOICE_SYSTEM,
+      `${prompt}\n${note}`,
+      `t${turn}-${Date.now()}`,
+      true,
+      false,
+      true,
+      "judge",
+    );
+    this.lastBy = talkerDid && talkBy ? `${this.lastBy} decided (${talkBy} ${talkerDid})` : `${this.lastBy} decided`;
+    this.lastFell = [talkerDid ? talkFell : "", this.lastFell].filter(Boolean).join("; ");
+    return j;
+  }
+
+  /** PLAN-VOICE-HANDS 15: the user's words of the last minute, and whether the words now nearly repeat them. */
+  #heardLately: { text: string; at: number }[] = [];
+  #repeated = false;
+  /** Why the judge took the last turn ("decided", "stepped in: <why>"), "" when the talker answered it. */
+  lastJudge = "";
 
   /** The paid model that hard questions may go to now, or null (off, it talks itself, none, or at its limit). */
   #canAskPaid(): { name: string } | null {
@@ -1658,11 +1708,19 @@ The user says now: ${text}${
   }
 
   /** Keeps a turn in the voice's log on This PC (nothing when the log is off; a failure is never in the way). */
-  logTurn(heard: string, route: string, said: string, by = "", fell = ""): void {
+  logTurn(heard: string, route: string, said: string, by = "", fell = "", judge = ""): void {
     const st = this.status?.settings;
     const listener = st?.online || st?.listener || "";
     void callThisPc("voice_log_add", {
-      turn: { heard, listener, route, said, ...(by ? { by } : {}), ...(fell ? { fell } : {}) },
+      turn: {
+        heard,
+        listener,
+        route,
+        said,
+        ...(by ? { by } : {}),
+        ...(fell ? { fell } : {}),
+        ...(judge ? { judge } : {}),
+      },
     }).catch(() => {});
   }
 
@@ -1860,7 +1918,8 @@ export function searchLine(service: string | undefined, hasKey: boolean | undefi
 
 /** PLAN-VOICE-HANDS 14: added to VOICE_SYSTEM for the talker when a judge decides the actions. */
 export const TALKER_RULE = `
-You are the quick talker; a judge decides every action. Answer plain talk yourself (questions, chat, what you know) with "answer", "ignore", "go_on" or "end". For anything that may open, click, change a setting, send, read the screen or a page, search, look back, remember, work, or ask, and whenever you are not sure, do not do it yourself: reply {"do":"pass","say":"..."} with a few words in the user's language (like "Let me check"), and the judge decides it.`;
+You are the quick talker; a judge decides every action. Answer plain talk yourself (questions, chat, what you know) with "answer", "ignore", "go_on" or "end". For anything that may open, click, change a setting, send, read the screen or a page, search, look back, remember, work, or ask, and whenever you are not sure, do not do it yourself: reply {"do":"pass","say":"..."} with a few words in the user's language (like "Let me check"), and the judge decides it.
+When you do answer and the user is correcting you or saying you got it wrong, add "trouble":"corrects"; when they ask again for something that was not done, "trouble":"repeats"; when you are not sure of your answer, "trouble":"unsure"; judge this by meaning, in any language. When your answer says something was done (opened, changed, sent, found, saved), add "claims":true. Write these before "say".`;
 
 export const VOICE_SYSTEM = `You are Jagnar, a voice assistant on the user's computer. The user just spoke to you.
 ${JAGNAR_IDENTITY}
@@ -2020,6 +2079,52 @@ export function passLine(raw: string): string {
   const v = replyObject(raw);
   const say = v && v.do === "pass" && typeof v.say === "string" ? v.say.trim() : "";
   return say && say.length <= 60 ? say : "One moment.";
+}
+
+/** How long the user's words are kept to notice a repeat. */
+export const REPEAT_MS = 60_000;
+
+/**
+ * True when the user's words now are nearly the same as their words before (PLAN-VOICE-HANDS 15): two words or more
+ * each, and at least 75% of the longer one's words in common, in any language (letters and digits of any script).
+ */
+export function nearlySame(now: string, before: string): boolean {
+  const words = (t: string) => t.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  const a = words(now);
+  const b = words(before);
+  if (a.length < 2 || b.length < 2) return false;
+  const left = [...b];
+  let common = 0;
+  for (const w of a) {
+    const i = left.indexOf(w);
+    if (i >= 0) {
+      common++;
+      left.splice(i, 1);
+    }
+  }
+  return common / Math.max(a.length, b.length) >= 0.75;
+}
+
+/** The kinds of trouble a talker may mark on its reply, and how the voice log says them. */
+const TROUBLES: Record<string, string> = {
+  corrects: "the user corrects it",
+  repeats: "the user repeats a request",
+  unsure: "the talker is not sure",
+};
+
+/** Why the judge should take a turn the talker kept, from the talker's own fields; "" when there is no sign. */
+export function troubleOf(raw: string): string {
+  const v = replyObject(raw);
+  if (!v) return "";
+  const t = typeof v.trouble === "string" ? TROUBLES[v.trouble.trim().toLowerCase()] : undefined;
+  if (t) return t;
+  if (v.claims === true && v.do === "answer") return "plain talk says something was done";
+  return "";
+}
+
+/** Told to the judge when it steps in. */
+export function stepInNote(why: string, talkerSaid: string): string {
+  return `(The judge steps in on this turn: ${why}. Read the last turns, work out what the user wants and reply yourself with the right "do"; your reply replaces the quick talker's${talkerSaid ? `, which said: "${talkerSaid}"` : ""}. Never reply with "pass".)`;
 }
 
 /** Told to the judge with a turn the talker passed on. */

@@ -46,6 +46,10 @@ pub struct Turn {
     /// after failing a moment before); empty when the chosen one answered.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub fell: String,
+    /// PLAN-VOICE-HANDS 15: why the judge took the turn ("decided" when the talker passed it on, "stepped in: <why>"),
+    /// empty when the talker answered it; the judge calls of a talk are the turns with one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub judge: String,
 }
 
 fn folder(dir: &Path) -> PathBuf {
@@ -392,6 +396,7 @@ mod tests {
             said: said.into(),
             by: String::new(),
             fell: String::new(),
+            judge: String::new(),
         };
         add(&d, &t(now - 40 * day, "old talk", "old"), 365).unwrap();
         add(
@@ -451,5 +456,14 @@ mod tests {
         );
         assert!(parse_learned("nothing").is_empty());
         assert!(parse_learned("{\"learned\":[]}").is_empty());
+    }
+
+    #[test]
+    fn the_judges_part_is_kept_and_left_out_when_empty() {
+        let turn: Turn = serde_json::from_value(serde_json::json!({"heard": "open it", "route": "pc", "judge": "decided"}))
+            .unwrap();
+        assert_eq!(turn.judge, "decided");
+        assert!(serde_json::to_string(&turn).unwrap().contains("\"judge\":\"decided\""));
+        assert!(!serde_json::to_string(&Turn::default()).unwrap().contains("judge"));
     }
 }
