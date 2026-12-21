@@ -21,6 +21,7 @@ describe("S5: deciding simple things on this computer", () => {
     const lines = "settings: open Settings\nview:inbox: show the Inbox";
     expect(meaningChoices(lines, false).map((c) => c.id)).toEqual([
       "end",
+      "call",
       "read",
       "read_on",
       "read_off",
@@ -47,6 +48,10 @@ describe("S5: deciding simple things on this computer", () => {
     expect(replyForPick("read", "en", now)).toEqual({ do: "read", back: 1 });
     expect(replyForPick("time", "en", now)).toEqual({ do: "answer", say: "9:05 AM" });
     expect(replyForPick("go_on", "en", now)).toEqual({ do: "go_on" });
+    // Its name alone, also mid-reply, is a call: it says "Yes?" and listens, the talk goes on.
+    expect(replyForPick("call", "en", now)).toEqual({ do: "answer", say: "Yes?" });
+    expect(replyForPick("call", "de", now)).toEqual({ do: "answer", say: "Ja?" });
+    expect(replyForPick("call", "xx", now)).toEqual({ do: "answer", say: "Yes?" });
     expect(replyForPick("whatever", "en", now)).toBeNull();
   });
 });

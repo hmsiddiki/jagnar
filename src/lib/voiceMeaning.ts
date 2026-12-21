@@ -83,6 +83,9 @@ export function meaningChoices(actionLines: string, unsaid: boolean): MeaningCho
         "nothing else, thanks",
       ],
     },
+    // Its name alone is a call or a cut-in while it talks: it listens, never ends the talk (owner 2026-12-21: a bare
+    // "Jagnar." came closest to "bye Jagnar" and ended the talk).
+    { id: "call", says: ["Jagnar", "hey Jagnar", "Jagnar, listen", "are you there, Jagnar", "wait, Jagnar"] },
     {
       id: "read",
       says: ["read the chat", "read me the last reply", "read what the agent said", "read that reply to me"],
@@ -131,10 +134,31 @@ const OK: Record<string, string> = {
   vi: "Được.",
 };
 
+const YES: Record<string, string> = {
+  en: "Yes?",
+  hi: "जी?",
+  ar: "نعم؟",
+  de: "Ja?",
+  es: "¿Sí?",
+  fr: "Oui ?",
+  id: "Ya?",
+  it: "Sì?",
+  ja: "はい？",
+  ko: "네?",
+  nl: "Ja?",
+  pl: "Tak?",
+  pt: "Sim?",
+  ru: "Да?",
+  tr: "Efendim?",
+  uk: "Так?",
+  vi: "Vâng?",
+};
+
 /** The reply the window carries out for a sure pick (the same handling as the model's replies). */
 export function replyForPick(pick: string, lang: string, now: Date): VoiceReply | null {
   const ok = OK[lang] ?? OK.en;
   if (pick === "end") return { do: "end", say: ok };
+  if (pick === "call") return { do: "answer", say: YES[lang] ?? YES.en };
   if (pick === "go_on") return { do: "go_on" };
   if (pick === "read") return { do: "read", back: 1 };
   if (pick === "read_on") return { do: "read_on" };
