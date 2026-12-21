@@ -113,7 +113,10 @@ pub fn following_speaker(
         .collect();
     same.iter()
         .find(|o| o.to_lowercase().contains("hands-free"))
-        .or_else(|| same.iter().find(|o| o.to_lowercase().starts_with("headset")))
+        .or_else(|| {
+            same.iter()
+                .find(|o| o.to_lowercase().starts_with("headset"))
+        })
         .map(|o| o.to_string())
         .unwrap_or_default()
 }
@@ -461,6 +464,7 @@ fn open_mic(
     out: Sender<Vec<f32>>,
     health: Arc<MicHealth>,
 ) -> Result<(Stream, String), String> {
+    free_threaded();
     let host = cpal::default_host();
     let device = if wanted.is_empty() {
         let (din, dout) = default_names();
@@ -836,7 +840,34 @@ impl Playing {
     }
 }
 
+/// Windows: the sound device's thread joins COM's free-threaded mode before cpal touches it. In cpal's own
+/// single-threaded mode a Bluetooth headset's call output ("Headset (AWEI T80 Hands-Free)") would not open: "Failed
+/// to get audio client: Cannot change thread mode after it is set" (owner 2026-12-21, the voice talked and nothing
+/// was heard). cpal accepts a thread already set up either way.
+fn free_threaded() {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(
+            None,
+            windows::Win32::System::Com::COINIT_MULTITHREADED,
+        );
+    }
+}
+
+/// The speaker asked for, else the system's default when that one will not open (never silent for a device error).
 fn open_speaker(
+    wanted: &str,
+    q: Arc<Mutex<VecDeque<f32>>>,
+    fin: Arc<AtomicBool>,
+) -> Result<(Stream, (i32, usize)), String> {
+    free_threaded();
+    match open_speaker_named(wanted, q.clone(), fin.clone()) {
+        Err(e) if !wanted.is_empty() => open_speaker_named("", q, fin).map_err(|_| e),
+        r => r,
+    }
+}
+
+fn open_speaker_named(
     wanted: &str,
     q: Arc<Mutex<VecDeque<f32>>>,
     fin: Arc<AtomicBool>,
@@ -958,9 +989,15 @@ mod tests {
             "Headset (AWEI T80 Hands-Free)"
         );
         // The laptop's own speaker: its microphone is the default, the speaker stays the default.
-        assert_eq!(following_speaker(&inputs, &outputs, din, "Speaker (Realtek(R) Audio)"), "");
+        assert_eq!(
+            following_speaker(&inputs, &outputs, din, "Speaker (Realtek(R) Audio)"),
+            ""
+        );
         // Already on the call output: stays as it is.
-        assert_eq!(following_speaker(&inputs, &outputs, din, "Headset (AWEI T80 Hands-Free)"), "");
+        assert_eq!(
+            following_speaker(&inputs, &outputs, din, "Headset (AWEI T80 Hands-Free)"),
+            ""
+        );
     }
 
     #[test]

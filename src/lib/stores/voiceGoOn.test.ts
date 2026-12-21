@@ -8,7 +8,7 @@ vi.mock("$lib/stores/switcher.svelte", () => ({ switcher: { shown: null } }));
 vi.mock("$lib/stores/runner.svelte", () => ({ runner: { running: false } }));
 
 const { callThisPc } = await import("$lib/remote");
-const { voice, VOICE_SYSTEM, searchLine } = await import("./voice.svelte");
+const { voice, VOICE_SYSTEM, searchLine, yesNoOf } = await import("./voice.svelte");
 
 /** The model's replies in turn; the prompts it was given are kept. */
 function model(replies: string[]): string[] {
@@ -59,15 +59,35 @@ describe("go on after an answer that was said in full (Mac 2026-12-05)", () => {
 });
 
 describe("a question is waiting and the model hears go on (Windows 2026-12-21)", () => {
-  it("the words are judged as the answer to the question, so the browser search gets its yes", async () => {
+  it("the reply is judged on its own first, by meaning: a yes opens the browser search, no chat talk", async () => {
     voice.unsaid = "";
     voice.pending = { act: "open_url", target: "https://example.com/?q=news", question: "Shall I search in your browser?" };
-    const prompts = model(['{"do":"go_on"}', '{"do":"confirm","yes":true}']);
+    const prompts = model(['{"means":"yes"}']);
+    const r = await voice.respond("Yes, go on.", "");
+    expect(r).toEqual({ do: "confirm", yes: true });
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain("The question: Shall I search in your browser?");
+    expect(prompts[0]).toContain("The user's reply: Yes, go on.");
+    voice.pending = null;
+  });
+
+  it("a reply that is something else goes on to the full answer", async () => {
+    voice.unsaid = "";
+    voice.pending = { act: "open_url", target: "https://example.com/?q=news", question: "Shall I search in your browser?" };
+    const prompts = model(['{"means":"other"}', '{"do":"answer","say":"It is seven o\'clock."}']);
+    const r = await voice.respond("What time is it?", "");
+    expect(r).toMatchObject({ do: "answer", say: "It is seven o'clock." });
+    expect(prompts).toHaveLength(2);
+    voice.pending = null;
+  });
+
+  it("a full-prompt go on while a question waits is asked again as its answer", async () => {
+    voice.unsaid = "";
+    voice.pending = { act: "open_url", target: "https://example.com/?q=news", question: "Shall I search in your browser?" };
+    const prompts = model(["not json", '{"do":"go_on"}', '{"do":"confirm","yes":true}']);
     const r = await voice.respond("Yes, go on.", "");
     expect(r).toMatchObject({ do: "confirm", yes: true });
-    expect(prompts).toHaveLength(2);
-    expect(prompts[1]).toContain("their answer to it");
-    expect(prompts[1]).toContain("Shall I search in your browser?");
+    expect(prompts[2]).toContain("their answer to it");
     voice.pending = null;
   });
 
@@ -82,5 +102,14 @@ describe("web search line", () => {
     expect(searchLine("brave", true)).toContain("Web search: set up");
     expect(searchLine("brave", false)).toContain("search in the user's browser");
     expect(searchLine("", true)).toContain("search in the user's browser");
+  });
+});
+
+describe("yes/no judge verdict", () => {
+  it("reads yes, no and other; anything unreadable is not an answer", () => {
+    expect(yesNoOf('{"means":"yes"}')).toBe(true);
+    expect(yesNoOf(' {"means": "No"} ')).toBe(false);
+    expect(yesNoOf('{"means":"other"}')).toBeNull();
+    expect(yesNoOf("sure")).toBeNull();
   });
 });

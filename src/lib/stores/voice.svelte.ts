@@ -1369,6 +1369,19 @@ class Voice {
     facts = "",
     recalled = "",
   ): Promise<VoiceReply & { spoken?: boolean }> {
+    // A yes/no question waits: its answer is judged first, on its own, by meaning in any language (Windows
+    // 2026-12-21: "Shall I search in your browser?" then "Yes, go on" got chat talk from the full prompt twice).
+    const asked = this.pending;
+    if (asked && asked.act !== "question" && !facts && !recalled) {
+      const yes = await this.#yesOrNo(asked.question, text);
+      if (yes !== null && this.pending === asked) {
+        const r: VoiceReply = { do: "confirm", yes };
+        this.logTurn(text, r.do, loggedSaid(r), this.lastBy, this.lastFell);
+        this.lastBy = "";
+        this.lastFell = "";
+        return r;
+      }
+    }
     let r = await this.#respond(text, place, chat, now, facts, recalled);
     // "Go on" with nothing left unsaid (Mac 2026-12-05: a short answer offered to go on, "yes" got "I had finished"
     // twice): the user wants more on the subject, so the model is asked again for that; never a dead end.
@@ -1398,6 +1411,16 @@ class Voice {
     this.lastFell = "";
     if (r.do === "end") void this.learn();
     return r;
+  }
+
+  /** Whether the user's words answer the question asked with yes (true) or no (false); null = something else. */
+  async #yesOrNo(question: string, words: string): Promise<boolean | null> {
+    try {
+      const a = await this.#think(YES_NO_SYSTEM, yesNoPrompt(question, words), `yn-${Date.now()}`, false, true);
+      return yesNoOf(a.raw);
+    } catch {
+      return null;
+    }
   }
 
   async #respond(
@@ -1693,6 +1716,21 @@ export const JAGNAR_IDENTITY = `Who you are: you are Jagnar, made by the Jagnar 
 /** Said with a "go on" that has nothing left unsaid: the model gives more on the subject instead. */
 const TELL_MORE =
   'Nothing of your last answer is left unsaid: they want more on the same subject. Reply {"do":"answer"} that carries on from where your last answer ended, with new things, not repeating it.';
+
+/** The short judge for a waiting yes/no question: only the question and the user's words, so nothing else wins. */
+export const YES_NO_SYSTEM = `You judge one reply. The assistant asked the user a yes/no question, and the user answered by voice (a speech listener wrote it down, so it may be misheard). Decide by meaning, in any language or wording, whether the reply agrees (yes), declines (no), or is something else (a new request, a different subject, unclear). Agreeing words that also ask to carry on or hurry up are still yes. Reply with one JSON object only: {"means":"yes"} or {"means":"no"} or {"means":"other"}.`;
+
+export function yesNoPrompt(question: string, words: string): string {
+  return `The question: ${question}\nThe user's reply: ${words}`;
+}
+
+/** The judge's verdict: true = yes, false = no, null = something else or an unreadable reply. */
+export function yesNoOf(raw: string): boolean | null {
+  const m = raw.match(/"means"\s*:\s*"(yes|no|other)"/i);
+  if (!m) return null;
+  const v = m[1].toLowerCase();
+  return v === "yes" ? true : v === "no" ? false : null;
+}
 
 /** Said with a "go on" that has nothing left unsaid while a question waits: these words answer it. */
 const ANSWER_ASKED =
