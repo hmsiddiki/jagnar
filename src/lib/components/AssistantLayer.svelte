@@ -156,6 +156,7 @@
         {status}
         lines={voice.lines}
         {run}
+        talker={voice.talkerNow}
         showTasks={size === "full"}
         compact={size === "docked"}
         {glass}

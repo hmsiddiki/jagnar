@@ -26,6 +26,7 @@
     glass = false,
     corners = false,
     empty,
+    talker = "",
   }: {
     face: FaceState;
     level?: number;
@@ -47,6 +48,8 @@
     corners?: boolean;
     /** Shown in the credits while nothing was said yet. */
     empty?: Snippet;
+    /** Who talks for the voice now, shortly ("Cloudflare"): a small tag at the face's top right; none when "". */
+    talker?: string;
   } = $props();
 
   let reminders = $derived(
@@ -145,6 +148,8 @@
         </svg>
       </div>
       <AssistantFace state={face} {level} {heard} {thinking} />
+      <!-- Owner 2026-12-21: which model talks now (the one that answered last, else the one chosen). -->
+      {#if talker}<div class="talker" title="The model talking for the voice now">{talker}</div>{/if}
     </div>
     {#if !compact}<div class="status">{status}</div>{/if}
   </main>
@@ -369,6 +374,22 @@
 
   .compact .face {
     height: 100%;
+  }
+
+  /* Who talks now: a small tag at the face's top right. */
+  .talker {
+    position: absolute;
+    top: 4%;
+    right: 4%;
+    z-index: 2;
+    padding: 2px 9px;
+    border: 1px solid rgba(95, 212, 255, 0.35);
+    border-radius: 999px;
+    background: rgba(5, 12, 20, 0.55);
+    color: rgba(190, 235, 255, 0.9);
+    font-size: 11px;
+    letter-spacing: 0.04em;
+    pointer-events: none;
   }
 
   /* Thin rings round the face, square at the face's height; they turn slowly, faster while busy. */

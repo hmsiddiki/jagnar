@@ -92,7 +92,11 @@
       void voice.follow();
       startListeningSign(() => document.hasFocus());
       // PLAN-ASSISTANT 6: the assistant's own window shows the conversation and the plan run from here.
-      shareWithAssistantWindow(() => ({ lines: voice.lines, run: runGlance(runner.run, runner.running) }));
+      shareWithAssistantWindow(() => ({
+        lines: voice.lines,
+        run: runGlance(runner.run, runner.running),
+        talker: voice.talkerNow,
+      }));
       // PLAN-ASSISTANT 6c: the assistant layer over the right side (its clock, dot, own window and the voice's asks).
       assistantLayer.start();
       // T2: a reminder that comes is said once, by the main window only (other windows would say it again).

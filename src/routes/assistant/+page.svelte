@@ -17,6 +17,7 @@
   import AssistantStage from "$lib/components/AssistantStage.svelte";
 
   let lines = $state<TalkLine[]>([]);
+  let talker = $state("");
   let run = $state<RunGlance | null>(null);
   let full = $state(false);
   let monitors = $state(1);
@@ -76,6 +77,7 @@
     void followMainWindow((s) => {
       lines = s.lines;
       run = s.run;
+      talker = s.talker ?? "";
     }).then((f) => (stop = f));
     return () => stop?.();
   });
@@ -95,7 +97,17 @@
     </button>
   </div>
 
-  <AssistantStage {face} {level} {heard} {thinking} dim={mode === "off" || mode === "muted"} {status} {lines} {run}>
+  <AssistantStage
+    {face}
+    {level}
+    {heard}
+    {thinking}
+    dim={mode === "off" || mode === "muted"}
+    {status}
+    {lines}
+    {run}
+    {talker}
+  >
     {#snippet empty()}<span>Say "Hey Jagnar". What you both say rolls here.</span>{/snippet}
   </AssistantStage>
 </div>

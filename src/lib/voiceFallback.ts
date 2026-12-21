@@ -26,6 +26,16 @@ export const TALKER_NAMES: Record<Talker, string> = {
   claude: "Claude Code",
 };
 
+/** Short names for the tag on the big face that shows who talks now (owner 2026-12-21). */
+export const TALKER_SHORT: Record<Talker, string> = {
+  nemotron: "Nemotron",
+  cloudflare: "Cloudflare",
+  gemini: "Gemini",
+  free: "Free models",
+  local: "Local model",
+  claude: "Claude",
+};
+
 /**
  * The talkers to try, in order: the chosen one first (always: its failure says why), then the rest of the order,
  * leaving out what is not set up.

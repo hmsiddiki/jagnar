@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import {
   Fallbacks,
   browserSearch,
+  TALKER_SHORT,
+  TALKER_NAMES,
   SAY_AGAIN_MS,
   SKIP_MS,
   failWords,
@@ -128,5 +130,13 @@ describe("browserSearch", () => {
   });
   it("has nothing to search for an empty query", () => {
     expect(browserSearch("  ")).toBeNull();
+  });
+});
+
+describe("the big face's talker tag", () => {
+  it("has a short name for every talker", () => {
+    expect(Object.keys(TALKER_SHORT).sort()).toEqual(Object.keys(TALKER_NAMES).sort());
+    expect(TALKER_SHORT.cloudflare).toBe("Cloudflare");
+    expect(TALKER_SHORT.claude).toBe("Claude");
   });
 });

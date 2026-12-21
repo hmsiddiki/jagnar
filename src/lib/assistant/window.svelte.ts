@@ -28,6 +28,8 @@ export interface RunGlance {
 export interface AssistantShare {
   lines: TalkLine[];
   run: RunGlance | null;
+  /** Who talks for the voice now, shortly ("Cloudflare"): the big face's tag (owner 2026-12-21). */
+  talker?: string;
 }
 
 export function runGlance(run: PlanRun | null, running: boolean): RunGlance | null {

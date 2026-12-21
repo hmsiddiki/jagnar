@@ -16,6 +16,7 @@ import { viewAskOf, type ViewAsk } from "$lib/assistant/float";
 import {
   Fallbacks,
   TALKER_NAMES,
+  TALKER_SHORT,
   TALK_TIMEOUT_MS,
   fellBackSay,
   talkChain,
@@ -1267,6 +1268,7 @@ class Voice {
       try {
         const a = await this.#thinkWith(t, system, prompt, id, thenListen);
         this.#fallbacks.answered(t);
+        this.answeredBy = t;
         this.lastBy = tryLine(
           t,
           this.#modelOf(t),
@@ -1531,6 +1533,13 @@ The user says now: ${text}${
 
   /** Which model answered the last turn (for the voice log). */
   lastBy = "";
+  /** The talker that answered the last turn (null before any): the big face's tag shows it. */
+  answeredBy = $state<Talker | null>(null);
+
+  /** Who talks now, shortly, for the tag on the big face: the one that answered last, else the one chosen. */
+  get talkerNow(): string {
+    return TALKER_SHORT[this.answeredBy ?? talkerOf(this.status?.settings, this.have)];
+  }
   /** Why the chosen model did not answer the last turn (for the voice log), "" when it did. */
   lastFell = "";
 
