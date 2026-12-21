@@ -1431,16 +1431,22 @@ The user says now: ${text}${
       if (here.do === "end") this.unsaid = "";
       return here;
     }
-    let raw: string;
+    let raw = "";
     let spoken = false;
     try {
       // S2/S3 + PLAN-VOICE-HANDS 7: whoever talks (Settings, Voice); the warm session and the local model speak
-      // while they write.
-      const a = await this.#think(VOICE_SYSTEM, prompt, `t${turn}-${Date.now()}`, true);
-      raw = a.raw;
-      spoken = a.spoken;
-      if (a.totalMs !== undefined)
-        this.timing = [...this.timing.slice(-9), { firstWordsMs: a.firstWordsMs ?? a.totalMs, totalMs: a.totalMs }];
+      // while they write. A reply that only repeats the user's words is asked for once more (Nemotron once said
+      // "Oh my goodness. What day is today?" back instead of the day).
+      for (let tries = 0; tries < 2; tries++) {
+        const a = await this.#think(VOICE_SYSTEM, prompt, `t${turn}-${Date.now()}`, true);
+        raw = a.raw;
+        spoken = a.spoken;
+        if (a.totalMs !== undefined)
+          this.timing = [...this.timing.slice(-9), { firstWordsMs: a.firstWordsMs ?? a.totalMs, totalMs: a.totalMs }];
+        const first = parseReply(raw);
+        if (spoken || first.do !== "answer" || !isEcho(text, first.say)) break;
+        if (tries === 1) raw = JSON.stringify({ do: "answer", say: "Sorry, I lost that. Say it once more?" });
+      }
     } catch (e) {
       return { do: "fail", say: `I could not think about that: ${e instanceof Error ? e.message : String(e)}` };
     }
@@ -1814,8 +1820,21 @@ export function parseReply(raw: string): VoiceReply {
   // A reply cut off before its end: only its words are spoken, never the thinking or the JSON around them.
   const said = cutSay(raw);
   if (said) return { do: "answer", say: said };
-  const plain = raw.replace(/[*_#`>]/g, "").trim();
-  return { do: "answer", say: plain || "Sorry, I have no answer for that." };
+  // A model that wrote its tone as a bare first line ("Warm\n\nOh, ...") instead of in the JSON: the tone is used,
+  // never spoken.
+  let plain = raw.replace(/[*_#`>]/g, "").trim();
+  const lead = plain.match(/^(warm|cheerful|calm|serious|gentle)\s*(?::|\r?\n)\s*/i);
+  const tone = lead ? toneOf(lead[1]) : undefined;
+  if (lead) plain = plain.slice(lead[0].length).trim();
+  return { do: "answer", say: plain || "Sorry, I have no answer for that.", ...(tone ? { tone } : {}) };
+}
+
+/** True when the "answer" only repeats what the user said (a model that echoed the question back). Short words
+ * like "hello" back to "hello" are a fair reply, so only 4 words or more count. */
+export function isEcho(heard: string, said: string): boolean {
+  const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const h = norm(heard);
+  return h.split(" ").length >= 4 && norm(said) === h;
 }
 
 /** The listening sign the user picked, shown by the main window: the bubble, or a silent notice when Jagnar is not

@@ -424,3 +424,49 @@ describe("the talker knows the time", () => {
     expect(line).toContain("never say you have no clock");
   });
 });
+
+describe("answers fit what was asked", () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    callThisPc.mockReset();
+    freeDecide.mockReset();
+  });
+  const nemotron = () =>
+    (voice.status = {
+      running: true,
+      settings: { on: true, thinker: "nemotron", talk_model: "", speak_lang: "en", listen_lang: "en", decide_here: false, log: false },
+    } as never);
+
+  it("a tone written as a bare first line is used, never spoken", async () => {
+    const { parseReply } = await import("./voice.svelte");
+    expect(parseReply("Warm\n\nOh, the day to day! Mostly helping you.")).toEqual({
+      do: "answer",
+      say: "Oh, the day to day! Mostly helping you.",
+      tone: "warm",
+    });
+    expect(parseReply("Calm down, it is fine.")).toEqual({ do: "answer", say: "Calm down, it is fine." });
+  });
+
+  it("a reply that only repeats the question is asked for once more", async () => {
+    nemotron();
+    let n = 0;
+    callThisPc.mockImplementation(async (cmd: string, a?: { via?: string }) => {
+      if (cmd !== "voice_answer" || a?.via !== "setup") return null;
+      n++;
+      return n === 1
+        ? { raw: "Oh my goodness. What day is today?", spoken: false }
+        : { raw: '{"do":"answer","say":"It is Monday."}', spoken: false };
+    });
+    expect(await voice.respond("Oh my goodness. What day is today?", "")).toMatchObject({ say: "It is Monday." });
+    expect(n).toBe(2);
+  });
+
+  it("a model that echoes twice says it lost the words, not the user's own words", async () => {
+    nemotron();
+    callThisPc.mockImplementation(async (cmd: string, a?: { via?: string }) =>
+      cmd === "voice_answer" && a?.via === "setup" ? { raw: '{"do":"answer","say":"What day is today?"}', spoken: false } : null,
+    );
+    const r = await voice.respond("what day is today", "");
+    expect(r).toMatchObject({ do: "answer", say: "Sorry, I lost that. Say it once more?" });
+  });
+});

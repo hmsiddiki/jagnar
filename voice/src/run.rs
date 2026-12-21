@@ -282,6 +282,20 @@ pub struct Options {
     pub no_speaker: bool,
 }
 
+/// Whether a running microphone should be opened again: it reported an error, or nothing but silence came in for
+/// 5 s (a sleeping headset, a device Windows dropped). Never while the user is talking, and at most once per 10 s.
+fn mic_needs_reopen(
+    failed: bool,
+    quiet: Duration,
+    since_reopen: Option<Duration>,
+    listening: bool,
+) -> bool {
+    if listening || since_reopen.is_some_and(|d| d < Duration::from_secs(10)) {
+        return false;
+    }
+    failed || quiet >= Duration::from_secs(5)
+}
+
 /// The noise cleaning the settings ask for.
 pub fn noise_of(s: &Settings, models: &Path) -> audio::Noise {
     match s.noise.as_str() {
@@ -433,6 +447,8 @@ pub fn run(opts: Options) -> Result<(), String> {
     let mut chime_until = Instant::now();
     let mut was_listening = false;
     let mut mic_error = String::new();
+    // When the microphone was last reopened because it heard nothing or failed (at most once per 10 s).
+    let mut mic_reopened: Option<Instant> = None;
     // Devices come and go (a headset connects): looked at every few seconds; the microphone on "system default"
     // follows the system's default, and the lists in Settings follow.
     let mut devices_at = Instant::now();
@@ -518,6 +534,26 @@ pub fn run(opts: Options) -> Result<(), String> {
             } else if !need_mic && mic.is_some() {
                 mic = None;
                 emit(json!({"ev": "mic", "on": false}));
+            } else if let Some(m) = &mic {
+                let listening = matches!(mode, Mode::Listening { .. });
+                if mic_needs_reopen(
+                    m.health.failed(),
+                    m.health.quiet_for(),
+                    mic_reopened.map(|t| t.elapsed()),
+                    listening,
+                ) {
+                    eprintln!(
+                        "microphone reopened: {}",
+                        if m.health.failed() {
+                            "it reported an error"
+                        } else {
+                            "no sound for 5 s"
+                        }
+                    );
+                    mic_reopened = Some(Instant::now());
+                    // Opened again on the next turn of the loop.
+                    mic = None;
+                }
             }
         }
 
@@ -1785,6 +1821,17 @@ pub fn hear(models: &Path, wavs: &[std::path::PathBuf], s: &Settings) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_silent_or_failed_mic_is_reopened_but_not_mid_talk_or_too_often() {
+        let s = Duration::from_secs;
+        assert!(!mic_needs_reopen(false, s(2), None, false));
+        assert!(mic_needs_reopen(false, s(5), None, false));
+        assert!(mic_needs_reopen(true, s(0), None, false));
+        assert!(!mic_needs_reopen(true, s(9), None, true));
+        assert!(!mic_needs_reopen(true, s(9), Some(s(4)), false));
+        assert!(mic_needs_reopen(false, s(6), Some(s(11)), false));
+    }
 
     #[test]
     fn an_answer_for_an_older_talk_is_stale() {

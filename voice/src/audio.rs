@@ -204,6 +204,57 @@ fn on_own_thread<R: Send + 'static>(
 pub struct Mic {
     _held: Held,
     pub name: String,
+    pub health: Arc<MicHealth>,
+}
+
+/// How a running microphone is doing: when real sound last came in, and whether its stream reported an error. A
+/// headset that sleeps, or a Windows device that drops out, leaves an open stream that hears nothing; the main loop
+/// reopens it from this (owner 2026-12-21: "Hey Jagnar" unheard after a few quiet minutes).
+pub struct MicHealth {
+    opened: std::time::Instant,
+    /// Milliseconds after `opened` that a piece with any sound in it came in.
+    last_sound_ms: std::sync::atomic::AtomicU64,
+    failed: AtomicBool,
+}
+
+impl MicHealth {
+    pub fn new() -> MicHealth {
+        MicHealth {
+            opened: std::time::Instant::now(),
+            last_sound_ms: std::sync::atomic::AtomicU64::new(0),
+            failed: AtomicBool::new(false),
+        }
+    }
+
+    /// A piece came in: it counts as sound unless every sample is exactly zero (a sleeping device sends zeros).
+    pub fn heard(&self, mono: &[f32]) {
+        if mono.iter().any(|&x| x != 0.0) {
+            let ms = self.opened.elapsed().as_millis() as u64;
+            self.last_sound_ms.store(ms, Ordering::Relaxed);
+        }
+    }
+
+    pub fn fail(&self) {
+        self.failed.store(true, Ordering::Relaxed);
+    }
+
+    pub fn failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
+    }
+
+    /// How long since sound last came in (since opening, when none came yet).
+    pub fn quiet_for(&self) -> std::time::Duration {
+        let last = self.last_sound_ms.load(Ordering::Relaxed);
+        self.opened
+            .elapsed()
+            .saturating_sub(std::time::Duration::from_millis(last))
+    }
+}
+
+impl Default for MicHealth {
+    fn default() -> Self {
+        MicHealth::new()
+    }
 }
 
 /// Start the microphone (the named one, or the system's default) and send 16 kHz mono pieces to `out`.
@@ -361,11 +412,22 @@ pub fn far_end() -> FarEnd {
 
 pub fn start_mic(wanted: &str, noise: Noise, out: Sender<Vec<f32>>) -> Result<Mic, String> {
     let wanted = wanted.to_string();
-    let (held, name) = on_own_thread(move || open_mic(&wanted, noise, out))?;
-    Ok(Mic { _held: held, name })
+    let health = Arc::new(MicHealth::new());
+    let h = health.clone();
+    let (held, name) = on_own_thread(move || open_mic(&wanted, noise, out, h))?;
+    Ok(Mic {
+        _held: held,
+        name,
+        health,
+    })
 }
 
-fn open_mic(wanted: &str, noise: Noise, out: Sender<Vec<f32>>) -> Result<(Stream, String), String> {
+fn open_mic(
+    wanted: &str,
+    noise: Noise,
+    out: Sender<Vec<f32>>,
+    health: Arc<MicHealth>,
+) -> Result<(Stream, String), String> {
     let host = cpal::default_host();
     let device = if wanted.is_empty() {
         let (din, dout) = default_names();
@@ -394,7 +456,9 @@ fn open_mic(wanted: &str, noise: Noise, out: Sender<Vec<f32>>) -> Result<(Stream
         .is_none()
         .then(far_end);
     let clean = Arc::new(Mutex::new(Clean::new(rate, &noise, far)?));
+    let fed = health.clone();
     let push = move |mono: Vec<f32>| {
+        fed.heard(&mono);
         // The microphone as it comes, before any cleaning: for the voice check and the live watch.
         meters().raw.feed(&mono, rate);
         meters().watch.feed(&mono, rate);
@@ -403,7 +467,10 @@ fn open_mic(wanted: &str, noise: Noise, out: Sender<Vec<f32>>) -> Result<(Stream
             let _ = out.send(piece);
         }
     };
-    let err = |e: cpal::Error| eprintln!("microphone error: {e}");
+    let err = move |e: cpal::Error| {
+        eprintln!("microphone error: {e}");
+        health.fail();
+    };
     let stream = match format {
         SampleFormat::F32 => device.build_input_stream(
             config,
@@ -827,6 +894,19 @@ impl Playing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mic_health_counts_only_real_sound() {
+        let h = MicHealth::new();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        h.heard(&[0.0; 160]);
+        assert!(h.quiet_for() >= std::time::Duration::from_millis(30));
+        h.heard(&[0.0, 0.001, 0.0]);
+        assert!(h.quiet_for() < std::time::Duration::from_millis(20));
+        assert!(!h.failed());
+        h.fail();
+        assert!(h.failed());
+    }
 
     /// The laptop's routes (Zorin 18.1, PipeWire, 2026-12-05): `arecord -L` / `aplay -L` with cpal's descriptions.
     fn laptop(out: bool) -> Vec<(String, String)> {
