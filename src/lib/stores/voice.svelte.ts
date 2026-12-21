@@ -22,6 +22,7 @@ import {
   talkChain,
   tryLine,
   withTimeout,
+  type Role,
 } from "$lib/voiceFallback";
 import {
   WORK_WHYS,
@@ -423,17 +424,6 @@ export function judgeOf(
   if (have.cloudflareUrl) return "cloudflare";
   if (have.nvidiaKey) return "nemotron";
   return claude ? "claude" : "free";
-}
-
-/**
- * Who leads a voice turn until the talker passes actions to the judge (PLAN-VOICE-HANDS 14): a talker picked by hand
- * (as before), else the judge, so actions keep going to the cleverest model there is.
- */
-export function turnModelOf(
-  s: Pick<VoiceSettings, "thinker" | "thinker_model" | "judge" | "judge_model"> | undefined,
-  have: { nvidiaKey?: boolean; geminiKey?: boolean; claude?: boolean; cloudflareUrl?: string },
-): Talker {
-  return s?.thinker ? talkerOf(s, have) : judgeOf(s, have);
 }
 
 /** Nemotron 4B on this computer is offered when it is there already or 5 GB+ memory is free. */
@@ -988,7 +978,7 @@ class Voice {
   /** Who gets a handed-off job now, or why nobody can. */
   seat(): WorkerSeat | { none: string } {
     const s = this.status?.settings;
-    return workerSeat(workSettings(s, this.have.claude !== false).worker, turnModelOf(s, this.have), this.workHave());
+    return workerSeat(workSettings(s, this.have.claude !== false).worker, judgeOf(s, this.have), this.workHave());
   }
 
   /** A screen job got stuck: the paid agent reads the screen and goes on from what was tried. */
@@ -1118,9 +1108,17 @@ class Voice {
    */
   /** S2: the thinking session starts while the user is still talking (woken by name or the microphone button). */
   warm(): void {
-    const talker = turnModelOf(this.status?.settings, this.have);
-    if (talker === "claude" || talker === "local")
-      void callThisPc<void>("voice_warm", { system: VOICE_SYSTEM, ...this.#thinker() }).catch(() => {});
+    // The talker answers first, so its session is the one kept warm; else the judge's when it is one.
+    const s = this.status?.settings;
+    const talker = talkerOf(s, this.have);
+    const role: Role | null =
+      talker === "claude" || talker === "local"
+        ? "talk"
+        : ["claude", "local"].includes(judgeOf(s, this.have))
+          ? "judge"
+          : null;
+    if (role)
+      void callThisPc<void>("voice_warm", { system: VOICE_SYSTEM, ...this.#thinker(role) }).catch(() => {});
     // S5: the meaning model loads and reads the choices while the user is still talking.
     if (this.status?.settings.decide_here !== false)
       void callThisPc<void>("voice_meaning_warm", { choices: meaningChoices(actionsForVoice(), !!this.unsaid) }).catch(
@@ -1170,9 +1168,10 @@ class Voice {
    * Who thinks for the voice (Settings, Voice; owner 2026-12-02): "local" with its Ollama model, else nothing (the
    * warm Claude Code session, or the free models; "free" skips Claude Code).
    */
-  #thinker(): { via?: "local"; model?: string } {
+  #thinker(role: Role): { via?: "local"; model?: string } {
     const s = this.status?.settings;
-    return s?.thinker === "local" && s.thinker_model ? { via: "local", model: s.thinker_model } : {};
+    const [pick, model] = role === "talk" ? [s?.thinker, s?.thinker_model] : [s?.judge, s?.judge_model];
+    return pick === "local" && model ? { via: "local", model } : {};
   }
 
   /** Who can think for the voice on This PC, and the one Jagnar suggests (from its graphics card). */
@@ -1203,19 +1202,20 @@ class Voice {
   /** PLAN-VOICE-HANDS 9: talkers that failed lately, and the switches said already. */
   #fallbacks = new Fallbacks();
 
-  /** The model on this computer that talks: the one chosen, else Nemotron 4B when it is in Ollama. */
-  #localModel(): string {
+  /** The model on this computer for a role: the one chosen, else Nemotron 4B when it is in Ollama. */
+  #localModel(role: Role = "talk"): string {
     const s = this.status?.settings;
-    if (s?.thinker === "local" && s.thinker_model) return s.thinker_model;
+    const [pick, model] = role === "talk" ? [s?.thinker, s?.thinker_model] : [s?.judge, s?.judge_model];
+    if (pick === "local" && model) return model;
     return this.have.models?.includes(NEMOTRON_LOCAL) ? NEMOTRON_LOCAL : "";
   }
 
   /** The model a talker uses, for the voice log ("" when it has no single model, as the free models in turn). */
-  #modelOf(t: Talker): string {
+  #modelOf(t: Talker, role: Role = "talk"): string {
     if (t === "nemotron") return this.status?.settings.talk_model?.trim() || NEMOTRON_FREE;
     if (t === "cloudflare") return this.status?.settings.cf_model?.trim() || CLOUDFLARE_TALK;
     if (t === "gemini") return GEMINI_TALK;
-    if (t === "local") return this.#localModel();
+    if (t === "local") return this.#localModel(role);
     if (t === "free") return this.lastFreeModel;
     return "";
   }
@@ -1230,14 +1230,14 @@ class Voice {
   lastFreeModel = "";
 
   /** Which talkers can answer here (not known yet counts as yes: it is tried). */
-  #can(): Record<Talker, boolean> {
+  #can(role: Role): Record<Talker, boolean> {
     return {
       nemotron: this.have.nvidiaKey !== false,
       // Only with a known address: the account ID is in it.
       cloudflare: !!this.have.cloudflareUrl,
       gemini: !!this.have.geminiKey,
       free: appSettings.value.brain.models.length > 0,
-      local: !!this.#localModel(),
+      local: !!this.#localModel(role),
       claude: this.have.claude !== false,
     };
   }
@@ -1249,6 +1249,7 @@ class Voice {
     prompt: string,
     id: string,
     thenListen: boolean,
+    role: Role,
   ): Promise<{ raw: string; spoken: boolean; firstWordsMs?: number; totalMs?: number }> {
     const started = Date.now();
     if (t === "nemotron" || t === "cloudflare" || t === "gemini") {
@@ -1291,7 +1292,7 @@ class Voice {
       prompt,
       id,
       thenListen,
-      ...(t === "local" ? { via: "local", model: this.#localModel() } : {}),
+      ...(t === "local" ? { via: "local", model: this.#localModel(role) } : {}),
     });
   }
 
@@ -1308,9 +1309,11 @@ class Voice {
     thenListen: boolean,
     background = false,
     needReply = false,
+    role: Role = "judge",
   ): Promise<{ raw: string; spoken: boolean; firstWordsMs?: number; totalMs?: number }> {
-    const chosen = turnModelOf(this.status?.settings, this.have);
-    const chain = talkChain(chosen, this.#can());
+    const s = this.status?.settings;
+    const chosen = role === "talk" ? talkerOf(s, this.have) : judgeOf(s, this.have);
+    const chain = talkChain(chosen, this.#can(role), role);
     const live = chain.filter((t) => !this.#fallbacks.skipped(t));
     const order = live.length ? live : chain;
     let why = "";
@@ -1325,7 +1328,7 @@ class Voice {
     for (const t of order) {
       const started = Date.now();
       try {
-        const a = await this.#thinkWith(t, system, prompt, id, thenListen);
+        const a = await this.#thinkWith(t, system, prompt, id, thenListen, role);
         // A voice turn's reply with no answer in it, only the model's thinking (Nemotron 2026-12-22 spoke "The user
         // said 'It is not'. I'm not sure what they're referring to..."): never spoken, the next model answers.
         if (needReply && !a.spoken && !hasReply(a.raw)) {
@@ -1336,7 +1339,7 @@ class Voice {
         this.answeredBy = t;
         this.lastBy = tryLine(
           t,
-          this.#modelOf(t),
+          this.#modelOf(t, role),
           Date.now() - started,
           undefined,
           a.spoken ? a.firstWordsMs : undefined,
@@ -1350,7 +1353,7 @@ class Voice {
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         this.#fallbacks.failed(t, Date.now(), msg);
-        tries.push(tryLine(t, this.#modelOf(t), Date.now() - started, msg));
+        tries.push(tryLine(t, this.#modelOf(t, role), Date.now() - started, msg));
         firstErr ??= e;
         if (t === chosen) why = msg;
       }
@@ -1544,12 +1547,24 @@ The user says now: ${text}${
     }
     let raw = "";
     let spoken = false;
+    // PLAN-VOICE-HANDS 14: the talker (free and quick) leads the turn and answers plain talk; every action goes to the
+    // judge. One model in both roles (no free talker here, or the same picked twice) answers the turn as before.
+    const st = this.status?.settings;
+    const split = talkerOf(st, this.have) !== judgeOf(st, this.have);
     try {
       // S2/S3 + PLAN-VOICE-HANDS 7: whoever talks (Settings, Voice); the warm session and the local model speak
       // while they write. A reply that only repeats the user's words is asked for once more (Nemotron once said
       // "Oh my goodness. What day is today?" back instead of the day).
       for (let tries = 0; tries < 2; tries++) {
-        const a = await this.#think(VOICE_SYSTEM, prompt, `t${turn}-${Date.now()}`, true, false, true);
+        const a = await this.#think(
+          split ? VOICE_SYSTEM + TALKER_RULE : VOICE_SYSTEM,
+          prompt,
+          `t${turn}-${Date.now()}`,
+          true,
+          false,
+          true,
+          split ? "talk" : "judge",
+        );
         raw = a.raw;
         spoken = a.spoken;
         if (a.totalMs !== undefined)
@@ -1557,6 +1572,26 @@ The user says now: ${text}${
         const first = parseReply(raw);
         if (spoken || first.do !== "answer" || !isEcho(text, first.say)) break;
         if (tries === 1) raw = JSON.stringify({ do: "answer", say: "Sorry, I lost that. Say it once more?" });
+      }
+      // Enforced here, not trusted to the model: a talker reply that is not plain talk is never run; the same turn goes
+      // to the judge with the whole case, and the judge's reply is run and spoken as it is.
+      if (split && !talkerKeeps(raw, toScreenWhenNeeded(parseReply(raw), raw, text, this.lastWindows))) {
+        const line = passLine(raw);
+        void this.speak(line, false, `t${turn}-p${Date.now()}`).catch(() => {});
+        const [talkBy, talkFell] = [this.lastBy, this.lastFell];
+        const j = await this.#think(
+          VOICE_SYSTEM,
+          `${prompt}\n${judgeNote(line)}`,
+          `t${turn}-${Date.now()}`,
+          true,
+          false,
+          true,
+          "judge",
+        );
+        raw = j.raw;
+        spoken = j.spoken;
+        this.lastBy = `${this.lastBy} decided (${talkBy} passed it on)`;
+        this.lastFell = [talkFell, this.lastFell].filter(Boolean).join("; ");
       }
     } catch (e) {
       return { do: "fail", say: `I could not think about that: ${e instanceof Error ? e.message : String(e)}` };
@@ -1584,7 +1619,7 @@ The user says now: ${text}${
   #canAskPaid(): { name: string } | null {
     const s = this.status?.settings;
     if (!workSettings(s, this.have.claude !== false).askPaid) return null;
-    if (turnModelOf(s, this.have) === "claude") return null;
+    if (judgeOf(s, this.have) === "claude") return null;
     const have = this.workHave();
     return have.paid && !have.paidLimited ? { name: have.paid.name } : null;
   }
@@ -1638,7 +1673,7 @@ The user says now: ${text}${
 
   /** Who talks now, shortly, for the tag on the big face: the one that answered last, else the one chosen. */
   get talkerNow(): string {
-    return TALKER_SHORT[this.answeredBy ?? turnModelOf(this.status?.settings, this.have)];
+    return TALKER_SHORT[this.answeredBy ?? talkerOf(this.status?.settings, this.have)];
   }
   /** Why the chosen model did not answer the last turn (for the voice log), "" when it did. */
   lastFell = "";
@@ -1823,6 +1858,10 @@ export function searchLine(service: string | undefined, hasKey: boolean | undefi
     : "\nWeb search: no search service with a key here; when fresh facts are needed, still reply search: Jagnar then offers to search in the user's browser.";
 }
 
+/** PLAN-VOICE-HANDS 14: added to VOICE_SYSTEM for the talker when a judge decides the actions. */
+export const TALKER_RULE = `
+You are the quick talker; a judge decides every action. Answer plain talk yourself (questions, chat, what you know) with "answer", "ignore", "go_on" or "end". For anything that may open, click, change a setting, send, read the screen or a page, search, look back, remember, work, or ask, and whenever you are not sure, do not do it yourself: reply {"do":"pass","say":"..."} with a few words in the user's language (like "Let me check"), and the judge decides it.`;
+
 export const VOICE_SYSTEM = `You are Jagnar, a voice assistant on the user's computer. The user just spoke to you.
 ${JAGNAR_IDENTITY}
 Reply with one JSON object only:
@@ -1959,6 +1998,33 @@ function cutSay(raw: string): string {
   } catch {
     return last.trim();
   }
+}
+
+/** PLAN-VOICE-HANDS 14: what the talker may do itself, plain talk; anything else is the judge's. */
+export const TALK_DOS = new Set(["answer", "ignore", "go_on", "end"]);
+
+/**
+ * Whether a talker's reply stays with the talker: its own "do" (read from the reply, not from parseReply, which turns
+ * an unknown "do" with words into an answer) and the reply after the routing guard are both plain talk. Plain text or
+ * words cut off before the reply's end are talk.
+ */
+export function talkerKeeps(raw: string, routed: VoiceReply): boolean {
+  const v = replyObject(raw);
+  const own = v ? String(v.do ?? "") : "answer";
+  return TALK_DOS.has(own) && TALK_DOS.has(routed.do);
+}
+
+/** The short line the talker says when it passes a turn on: its own words when it wrote a pass with a few, else a
+ * plain one (a long "say" belongs to an action, not to the passing). */
+export function passLine(raw: string): string {
+  const v = replyObject(raw);
+  const say = v && v.do === "pass" && typeof v.say === "string" ? v.say.trim() : "";
+  return say && say.length <= 60 ? say : "One moment.";
+}
+
+/** Told to the judge with a turn the talker passed on. */
+export function judgeNote(line: string): string {
+  return `(The quick talker passed this turn to you, the judge: decide it and reply yourself with the right "do". It said "${line}" already: do not say that again, and never reply with "pass".)`;
 }
 
 /** Replies whose "do" never carries an app action (a stray "action" next to them is not one). */

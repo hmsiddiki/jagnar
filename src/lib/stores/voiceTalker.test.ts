@@ -13,7 +13,6 @@ vi.mock("$lib/stores/runner.svelte", () => ({ runner: { running: false } }));
 const {
   talkerOf,
   judgeOf,
-  turnModelOf,
   clockLine,
   localNemotronOffered,
   nemotronSetup,
@@ -63,12 +62,6 @@ describe("who talks for the voice", () => {
     expect(judgeOf({ judge: "local", judge_model: "" }, { claude: false })).toBe("free");
     // The talker's pick is not the judge's.
     expect(judgeOf({ thinker: "nemotron", judge: "" } as never, { geminiKey: true })).toBe("gemini");
-  });
-
-  it("until the talker passes actions on, a hand-picked talker leads the turn, else the judge", () => {
-    expect(turnModelOf({ thinker: "nemotron" }, { geminiKey: true })).toBe("nemotron");
-    expect(turnModelOf({ thinker: "" }, { geminiKey: true, nvidiaKey: true, cloudflareUrl: CF_URL })).toBe("gemini");
-    expect(turnModelOf({ thinker: "", judge: "claude" }, { geminiKey: true })).toBe("claude");
   });
 
   it("the talkers are free and quick, the judges are Gemini then the paid agent", () => {
@@ -243,7 +236,8 @@ describe("fallbacks and quiet asking (fake providers)", () => {
   it("learning after a talk never speaks a switch, and its failed tries go in the log", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(Date.now() + 80 * 60_000);
-    voice.status = status({ thinker: "nemotron" });
+    // Learning is the judge's (it remembers).
+    voice.status = status({ thinker: "nemotron", judge: "nemotron" });
     voice.have = { nvidiaKey: true, claude: true, models: [] };
     const spoken: string[] = [];
     callThisPc.mockReset();
@@ -344,7 +338,7 @@ describe("fallbacks and quiet asking (fake providers)", () => {
     voice.have = { nvidiaKey: true, claude: true, models: [] };
   });
 
-  it("Nemotron at its limit: the paid agent answers next, before Cloudflare (owner 2026-12-22)", async () => {
+  it("Nemotron at its limit: Cloudflare, the next talker, answers before the judges (PLAN-VOICE-HANDS 13)", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(Date.now() + 160 * 60_000);
     voice.status = status({ thinker: "nemotron" });
@@ -360,9 +354,9 @@ describe("fallbacks and quiet asking (fake providers)", () => {
       if (cmd === "voice_answer") return { raw: '{"do":"answer","say":"Paid one."}', spoken: false };
       return null;
     });
-    expect(await voice.respond("hello", "")).toMatchObject({ say: "Paid one." });
+    expect(await voice.respond("hello", "")).toMatchObject({ say: "From Cloudflare." });
     vi.useRealTimers();
-    expect(asked).toEqual(["nvidia"]);
+    expect(asked).toEqual(["nvidia", "cloudflare"]);
     voice.have = { nvidiaKey: true, claude: true, models: [] };
   });
 
@@ -400,8 +394,8 @@ describe("fallbacks and quiet asking (fake providers)", () => {
     voice.keySaved();
   });
 
-  it("a stronger model is offered to the talker, and its answer is said with an asked line in the log", async () => {
-    voice.status = status({ thinker: "free", ask_paid: true });
+  it("a stronger model is offered when one model talks and decides, and its answer is said with an asked line in the log", async () => {
+    voice.status = status({ thinker: "free", judge: "free", ask_paid: true });
     voice.have = { claude: true, models: [] };
     voice.paidLimitAt = 0;
     const prompts: string[] = [];
@@ -430,13 +424,115 @@ describe("fallbacks and quiet asking (fake providers)", () => {
       return { by: "x", text: '{"do":"answer","say":"Hi."}' };
     });
     callThisPc.mockResolvedValue(null);
-    voice.status = status({ thinker: "free", ask_paid: false });
+    voice.status = status({ thinker: "free", judge: "free", ask_paid: false });
     await voice.respond("hi", "");
-    voice.status = status({ thinker: "free", ask_paid: true });
+    voice.status = status({ thinker: "free", judge: "free", ask_paid: true });
     voice.paidLimitAt = Date.now();
     await voice.respond("hi", "");
     voice.paidLimitAt = 0;
     expect(prompts.every((p) => !p.includes("A stronger model can be asked"))).toBe(true);
+  });
+});
+
+describe("the talker passes every action to the judge (PLAN-VOICE-HANDS 14)", () => {
+  const status = (values: Record<string, unknown>) =>
+    ({
+      running: true,
+      settings: { on: true, speak_lang: "en", listen_lang: "en", decide_here: false, log: true, ...values },
+    }) as never;
+  /** A fake talker (Cloudflare, by its setup) and a fake judge (Gemini, by its setup; the paid agent without one). */
+  function fakes(talker: () => string, judge: () => string, paid = () => '{"do":"answer","say":"Paid."}') {
+    const calls: { who: string; system: string; prompt: string }[] = [];
+    const spoken: string[] = [];
+    callThisPc.mockReset();
+    callThisPc.mockImplementation(
+      async (cmd: string, a: { setup?: string; via?: string; system?: string; prompt?: string; text?: string }) => {
+        if (cmd === "voice_speak" && a.text) spoken.push(a.text);
+        if (cmd !== "voice_answer") return null;
+        const who = a.via === "setup" ? (JSON.parse(a.setup!).endpoints[0].id as string) : "claude";
+        calls.push({ who, system: a.system ?? "", prompt: a.prompt ?? "" });
+        const raw = who === "cloudflare" ? talker() : who === "gemini" ? judge() : paid();
+        return { raw, spoken: false };
+      },
+    );
+    return { calls, spoken };
+  }
+  beforeEach(() => {
+    voice.status = status({});
+    voice.have = { cloudflareUrl: CF_URL, geminiKey: true, claude: true, models: [] };
+    voice.keySaved();
+  });
+
+  it("plain talk stays with the talker: the judge is not asked", async () => {
+    const { calls } = fakes(
+      () => '{"do":"answer","say":"Hello there."}',
+      () => "{}",
+    );
+    expect(await voice.respond("hello", "")).toMatchObject({ do: "answer", say: "Hello there." });
+    expect(calls.map((c) => c.who)).toEqual(["cloudflare"]);
+    expect(calls[0].system).toContain('{"do":"pass"');
+  });
+
+  it("an action the talker tried itself is never run: the judge decides the same turn", async () => {
+    const { calls, spoken } = fakes(
+      () => '{"do":"pc","act":"open_url","target":"https://example.com","say":"Opening it."}',
+      () => '{"do":"pc","act":"open_url","target":"https://www.dhakapost.com","say":"Opening Dhaka Post."}',
+    );
+    const r = await voice.respond("open Dhaka Post", "");
+    expect(r).toMatchObject({ do: "pc", target: "https://www.dhakapost.com" });
+    expect(calls.map((c) => c.who)).toEqual(["cloudflare", "gemini"]);
+    // The judge gets the whole case (the same prompt) and is told the talker passed it on.
+    expect(calls[1].prompt.startsWith(calls[0].prompt)).toBe(true);
+    expect(calls[1].prompt).toContain("passed this turn to you, the judge");
+    expect(calls[1].system).not.toContain('{"do":"pass"');
+    expect(spoken).toEqual(["One moment."]);
+    const logged = callThisPc.mock.calls.filter((c) => c[0] === "voice_log_add").map((c) => c[1].turn);
+    expect(logged.at(-1).by).toMatch(/^Gemini free \(.+\) in \d+\.\d s decided \(Cloudflare free .+ passed it on\)$/);
+  });
+
+  it("an unsure talker passes with its own short line; an unknown do with words is not taken as an answer", async () => {
+    const { calls, spoken } = fakes(
+      () => '{"do":"pass","say":"Let me check."}',
+      () => '{"do":"app","action":"listening:stay","say":"I will keep listening."}',
+    );
+    expect(await voice.respond("keep listening", "")).toMatchObject({ do: "app", action: "listening:stay" });
+    expect(spoken).toEqual(["Let me check."]);
+    const second = fakes(
+      () => '{"do":"open_page","say":"I opened it for you."}',
+      () => '{"do":"answer","say":"Which page do you mean?"}',
+    );
+    expect(await voice.respond("open that page", "")).toMatchObject({ say: "Which page do you mean?" });
+    expect(second.calls.map((c) => c.who)).toEqual(["cloudflare", "gemini"]);
+    expect(calls.length).toBe(2);
+  });
+
+  it("the judge failing: the paid agent decides, and the log says why", async () => {
+    const { calls } = fakes(
+      () => '{"do":"search","query":"weather Dhaka"}',
+      () => {
+        throw new Error("Gemini: 429 quota");
+      },
+      () => '{"do":"search","query":"weather in Dhaka today"}',
+    );
+    expect(await voice.respond("what is the weather in Dhaka", "")).toMatchObject({
+      do: "search",
+      query: "weather in Dhaka today",
+    });
+    expect(calls.map((c) => c.who)).toEqual(["cloudflare", "gemini", "claude"]);
+    const logged = callThisPc.mock.calls.filter((c) => c[0] === "voice_log_add").map((c) => c[1].turn);
+    expect(logged.at(-1).by).toMatch(/^Claude Code in .* decided/);
+    expect(logged.at(-1).fell).toMatch(/Gemini free .* failed after \d+\.\d s: Gemini: 429/);
+  });
+
+  it("one model in both roles answers the turn as before (no pass, no second call)", async () => {
+    voice.have = { geminiKey: true, claude: true, models: [] };
+    const { calls } = fakes(
+      () => "{}",
+      () => '{"do":"pc","act":"open_url","target":"https://www.dhakapost.com","say":"Opening."}',
+    );
+    expect(await voice.respond("open Dhaka Post", "")).toMatchObject({ do: "pc" });
+    expect(calls.map((c) => c.who)).toEqual(["gemini"]);
+    expect(calls[0].system).not.toContain('{"do":"pass"');
   });
 });
 
