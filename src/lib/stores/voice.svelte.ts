@@ -60,6 +60,10 @@ export type VoiceSettings = {
    * (a model in this computer's Ollama, `thinker_model`) or "free" (the free models in Settings, Models). */
   thinker?: "" | "claude" | "local" | "free" | "nemotron" | "cloudflare" | "gemini";
   thinker_model?: string;
+  /** PLAN-VOICE-HANDS 13: who decides (the judge): "" = Automatic (Gemini free, then the paid agent), or a model picked
+   * by hand, which wins ("local" uses `judge_model` in this computer's Ollama). */
+  judge?: "" | "claude" | "local" | "free" | "nemotron" | "cloudflare" | "gemini";
+  judge_model?: string;
   /** PLAN-VOICE-HANDS 7: the NVIDIA model "nemotron" talks with ("" = NEMOTRON_FREE). */
   talk_model?: string;
   /** PLAN-VOICE-HANDS 11: the Cloudflare Workers AI model "cloudflare" talks with ("" = CLOUDFLARE_TALK). */
@@ -383,13 +387,12 @@ export const NEMOTRON_LOCAL = "nemotron-mini:4b";
 export const NEMOTRON_LOCAL_GB = 5;
 
 /**
- * Who talks for the voice (owner 2026-12-18, option A): the choice when made, and a choice made by hand wins over
- * everything; Automatic goes by what This PC has, cleverest first (owner 2026-12-22): Gemini free, else the paid agent
- * when it is known to be installed, else Cloudflare Workers AI, else Nemotron free, else the paid agent when not known
- * yet, else the free models in Settings, Models.
+ * Who talks for the voice (owner 2026-12-18, option A; PLAN-VOICE-HANDS 13, owner 2026-12-22): a talker picked by
+ * hand wins over everything; Automatic is free and quick first: Cloudflare Workers AI, else Nemotron free, else who
+ * decides (judgeOf), so the voice always has someone to talk.
  */
 export function talkerOf(
-  s: Pick<VoiceSettings, "thinker" | "thinker_model"> | undefined,
+  s: Pick<VoiceSettings, "thinker" | "thinker_model" | "judge" | "judge_model"> | undefined,
   have: { nvidiaKey?: boolean; geminiKey?: boolean; claude?: boolean; cloudflareUrl?: string },
 ): Talker {
   const t = s?.thinker ?? "";
@@ -397,14 +400,40 @@ export function talkerOf(
   const claude = have.claude ?? true;
   if (t === "local") return s?.thinker_model ? "local" : claude ? "claude" : "free";
   if (t) return t;
-  // Owner 2026-12-22: the voice's decisions (what to do, which setting, which page) need the cleverest model that is
-  // there: Gemini, then the paid agent, and only then the small ones (Nemotron and Cloudflare got keep listening and
-  // "read it from the page" wrong where Gemini did not).
+  if (have.cloudflareUrl) return "cloudflare";
+  if (have.nvidiaKey) return "nemotron";
+  return judgeOf(s, have);
+}
+
+/**
+ * Who decides (the judge, PLAN-VOICE-HANDS 13, owner 2026-12-22): every action the voice takes is the judge's. A judge
+ * picked by hand wins; Automatic is the cleverest there is: Gemini free, else the paid agent (the last choice, it
+ * spends the user's limits), else the small ones (Cloudflare, Nemotron), else the free models.
+ */
+export function judgeOf(
+  s: Pick<VoiceSettings, "judge" | "judge_model"> | undefined,
+  have: { nvidiaKey?: boolean; geminiKey?: boolean; claude?: boolean; cloudflareUrl?: string },
+): Talker {
+  const j = s?.judge ?? "";
+  const claude = have.claude ?? true;
+  if (j === "local") return s?.judge_model ? "local" : claude ? "claude" : "free";
+  if (j) return j;
   if (have.geminiKey) return "gemini";
   if (have.claude === true) return "claude";
   if (have.cloudflareUrl) return "cloudflare";
   if (have.nvidiaKey) return "nemotron";
   return claude ? "claude" : "free";
+}
+
+/**
+ * Who leads a voice turn until the talker passes actions to the judge (PLAN-VOICE-HANDS 14): a talker picked by hand
+ * (as before), else the judge, so actions keep going to the cleverest model there is.
+ */
+export function turnModelOf(
+  s: Pick<VoiceSettings, "thinker" | "thinker_model" | "judge" | "judge_model"> | undefined,
+  have: { nvidiaKey?: boolean; geminiKey?: boolean; claude?: boolean; cloudflareUrl?: string },
+): Talker {
+  return s?.thinker ? talkerOf(s, have) : judgeOf(s, have);
 }
 
 /** Nemotron 4B on this computer is offered when it is there already or 5 GB+ memory is free. */
@@ -959,7 +988,7 @@ class Voice {
   /** Who gets a handed-off job now, or why nobody can. */
   seat(): WorkerSeat | { none: string } {
     const s = this.status?.settings;
-    return workerSeat(workSettings(s, this.have.claude !== false).worker, talkerOf(s, this.have), this.workHave());
+    return workerSeat(workSettings(s, this.have.claude !== false).worker, turnModelOf(s, this.have), this.workHave());
   }
 
   /** A screen job got stuck: the paid agent reads the screen and goes on from what was tried. */
@@ -1089,7 +1118,7 @@ class Voice {
    */
   /** S2: the thinking session starts while the user is still talking (woken by name or the microphone button). */
   warm(): void {
-    const talker = talkerOf(this.status?.settings, this.have);
+    const talker = turnModelOf(this.status?.settings, this.have);
     if (talker === "claude" || talker === "local")
       void callThisPc<void>("voice_warm", { system: VOICE_SYSTEM, ...this.#thinker() }).catch(() => {});
     // S5: the meaning model loads and reads the choices while the user is still talking.
@@ -1280,7 +1309,7 @@ class Voice {
     background = false,
     needReply = false,
   ): Promise<{ raw: string; spoken: boolean; firstWordsMs?: number; totalMs?: number }> {
-    const chosen = talkerOf(this.status?.settings, this.have);
+    const chosen = turnModelOf(this.status?.settings, this.have);
     const chain = talkChain(chosen, this.#can());
     const live = chain.filter((t) => !this.#fallbacks.skipped(t));
     const order = live.length ? live : chain;
@@ -1555,7 +1584,7 @@ The user says now: ${text}${
   #canAskPaid(): { name: string } | null {
     const s = this.status?.settings;
     if (!workSettings(s, this.have.claude !== false).askPaid) return null;
-    if (talkerOf(s, this.have) === "claude") return null;
+    if (turnModelOf(s, this.have) === "claude") return null;
     const have = this.workHave();
     return have.paid && !have.paidLimited ? { name: have.paid.name } : null;
   }
@@ -1609,7 +1638,7 @@ The user says now: ${text}${
 
   /** Who talks now, shortly, for the tag on the big face: the one that answered last, else the one chosen. */
   get talkerNow(): string {
-    return TALKER_SHORT[this.answeredBy ?? talkerOf(this.status?.settings, this.have)];
+    return TALKER_SHORT[this.answeredBy ?? turnModelOf(this.status?.settings, this.have)];
   }
   /** Why the chosen model did not answer the last turn (for the voice log), "" when it did. */
   lastFell = "";

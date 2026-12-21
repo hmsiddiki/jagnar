@@ -12,6 +12,8 @@ vi.mock("$lib/stores/runner.svelte", () => ({ runner: { running: false } }));
 
 const {
   talkerOf,
+  judgeOf,
+  turnModelOf,
   clockLine,
   localNemotronOffered,
   nemotronSetup,
@@ -22,35 +24,56 @@ const {
   NEMOTRON_LOCAL,
   CLOUDFLARE_TALK,
 } = await import("./voice.svelte");
-const { TALK_ORDER } = await import("$lib/voiceFallback");
+const { TALKER_ORDER, JUDGE_ORDER } = await import("$lib/voiceFallback");
 
 const CF_URL = "https://api.cloudflare.com/client/v4/accounts/acc1/ai/v1";
 
 describe("who talks for the voice", () => {
-  it("Automatic is Nemotron free with an NVIDIA key and no paid agent, else Claude Code, else the free models", () => {
+  it("Automatic talker is free and quick: Cloudflare, else Nemotron, else who decides (PLAN-VOICE-HANDS 13)", () => {
     expect(talkerOf({ thinker: "" }, { nvidiaKey: true, claude: false })).toBe("nemotron");
-    expect(talkerOf({ thinker: "" }, { nvidiaKey: true, claude: true })).toBe("claude");
+    expect(talkerOf({ thinker: "" }, { nvidiaKey: true, geminiKey: true, claude: true })).toBe("nemotron");
+    expect(talkerOf({ thinker: "" }, { nvidiaKey: true, claude: true, cloudflareUrl: CF_URL })).toBe("cloudflare");
+    expect(talkerOf({ thinker: "" }, { geminiKey: true, cloudflareUrl: CF_URL })).toBe("cloudflare");
+    // No free talker: the judge talks too.
+    expect(talkerOf({ thinker: "" }, { geminiKey: true, claude: true })).toBe("gemini");
     expect(talkerOf({ thinker: "" }, { nvidiaKey: false, claude: true })).toBe("claude");
     expect(talkerOf(undefined, { claude: false })).toBe("free");
     // Not read yet: the warm session is tried (the free models answer when it cannot).
     expect(talkerOf(undefined, {})).toBe("claude");
+    // A judge picked by hand also talks when no free talker is there.
+    expect(talkerOf({ thinker: "", judge: "nemotron" }, { claude: true })).toBe("nemotron");
   });
 
-  it("Automatic is cleverest first: Gemini, the paid agent, Cloudflare, Nemotron (owner 2026-12-22)", () => {
-    expect(talkerOf({ thinker: "" }, { nvidiaKey: false, claude: false, cloudflareUrl: CF_URL })).toBe("cloudflare");
-    expect(talkerOf({ thinker: "" }, { nvidiaKey: true, claude: false, cloudflareUrl: CF_URL })).toBe("cloudflare");
-    expect(talkerOf({ thinker: "" }, { nvidiaKey: true, claude: true, cloudflareUrl: CF_URL })).toBe("claude");
-    expect(talkerOf({ thinker: "" }, { nvidiaKey: true, geminiKey: true, claude: true })).toBe("gemini");
-    expect(talkerOf({ thinker: "" }, { geminiKey: true, cloudflareUrl: CF_URL })).toBe("gemini");
-    // A choice made by hand wins over everything.
-    expect(talkerOf({ thinker: "nemotron" }, { geminiKey: true, claude: true })).toBe("nemotron");
-    expect(talkerOf({ thinker: "gemini" }, {})).toBe("gemini");
-    expect(talkerOf({ thinker: "" }, { nvidiaKey: false, claude: true, cloudflareUrl: "" })).toBe("claude");
+  it("a talker picked by hand wins over everything", () => {
+    expect(talkerOf({ thinker: "nemotron" }, { geminiKey: true, claude: true, cloudflareUrl: CF_URL })).toBe("nemotron");
+    expect(talkerOf({ thinker: "gemini" }, { cloudflareUrl: CF_URL })).toBe("gemini");
     expect(talkerOf({ thinker: "cloudflare" }, {})).toBe("cloudflare");
   });
 
-  it("the fallback order is cleverest first: Gemini, the paid agent, Cloudflare, Nemotron, the free models, local", () => {
-    expect(TALK_ORDER).toEqual(["gemini", "claude", "cloudflare", "nemotron", "free", "local"]);
+  it("Automatic judge is the cleverest: Gemini, the paid agent, then the small ones", () => {
+    expect(judgeOf({ judge: "" }, { geminiKey: true, claude: true, cloudflareUrl: CF_URL })).toBe("gemini");
+    expect(judgeOf({ judge: "" }, { nvidiaKey: true, claude: true, cloudflareUrl: CF_URL })).toBe("claude");
+    expect(judgeOf({ judge: "" }, { nvidiaKey: true, claude: false, cloudflareUrl: CF_URL })).toBe("cloudflare");
+    expect(judgeOf({ judge: "" }, { nvidiaKey: true, claude: false })).toBe("nemotron");
+    expect(judgeOf(undefined, { claude: false })).toBe("free");
+    expect(judgeOf(undefined, {})).toBe("claude");
+    // A judge picked by hand wins; local without a model is Automatic without the key.
+    expect(judgeOf({ judge: "nemotron" }, { geminiKey: true, claude: true })).toBe("nemotron");
+    expect(judgeOf({ judge: "local", judge_model: NEMOTRON_LOCAL }, {})).toBe("local");
+    expect(judgeOf({ judge: "local", judge_model: "" }, { claude: false })).toBe("free");
+    // The talker's pick is not the judge's.
+    expect(judgeOf({ thinker: "nemotron", judge: "" } as never, { geminiKey: true })).toBe("gemini");
+  });
+
+  it("until the talker passes actions on, a hand-picked talker leads the turn, else the judge", () => {
+    expect(turnModelOf({ thinker: "nemotron" }, { geminiKey: true })).toBe("nemotron");
+    expect(turnModelOf({ thinker: "" }, { geminiKey: true, nvidiaKey: true, cloudflareUrl: CF_URL })).toBe("gemini");
+    expect(turnModelOf({ thinker: "", judge: "claude" }, { geminiKey: true })).toBe("claude");
+  });
+
+  it("the talkers are free and quick, the judges are Gemini then the paid agent", () => {
+    expect(TALKER_ORDER).toEqual(["cloudflare", "nemotron", "free", "local"]);
+    expect(JUDGE_ORDER).toEqual(["gemini", "claude"]);
   });
 
   it("Cloudflare free is one Workers AI model on This PC's account address, streamed with the voice's wait", () => {

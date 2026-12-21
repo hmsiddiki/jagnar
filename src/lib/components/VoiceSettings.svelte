@@ -20,6 +20,7 @@
     listenerSuggestion,
     localNemotronOffered,
     talkerOf,
+    judgeOf,
     textReader,
     workSettings,
     NEMOTRON_FREE,
@@ -29,7 +30,9 @@
     type VoiceSettings,
     type VoiceThinkers,
     type VoiceKey,
+    type Talker,
   } from "$lib/stores/voice.svelte";
+  import { TALKER_NAMES } from "$lib/voiceFallback";
   import { PERSONALITIES, type Personality } from "$lib/voiceMood";
 
   // Teach it my voice: the user says "Hey Jagnar" five times (close, and from where they sit); how the listener writes
@@ -87,6 +90,14 @@
     if (choice.startsWith("local:")) void set({ thinker: "local", thinker_model: choice.slice(6) });
     else void set({ thinker: choice as VoiceSettings["thinker"], thinker_model: "" });
   }
+  /** PLAN-VOICE-HANDS 13: who decides, as one choice like thinkerOf. */
+  function judgeChoice(v: VoiceSettings): string {
+    return v.judge === "local" && v.judge_model ? `local:${v.judge_model}` : v.judge === "local" ? "" : (v.judge ?? "");
+  }
+  function setJudge(choice: string) {
+    if (choice.startsWith("local:")) void set({ judge: "local", judge_model: choice.slice(6) });
+    else void set({ judge: choice as VoiceSettings["judge"], judge_model: "" });
+  }
   // PLAN-VOICE-HANDS 7: who talks and who works.
   /** The NVIDIA key being typed (Nemotron free), and what saving it said. */
   let nvidiaKeyText = $state("");
@@ -112,24 +123,25 @@
     const r = await voice.tryCloudflare();
     cloudflareTry = { state: r.ok ? "ok" : "failed", text: r.text };
   }
+  /** What This PC has, for Automatic. */
+  let have = $derived(
+    thinkers
+      ? {
+          nvidiaKey: thinkers.nvidiaKey,
+          geminiKey: thinkers.geminiKey,
+          claude: thinkers.claude,
+          cloudflareUrl: thinkers.cloudflareUrl,
+        }
+      : null,
+  );
+  /** A model's name in words; `model` is the one on this computer when "local". */
+  function talkerWords(t: Talker, model: string | undefined): string {
+    return t === "local" ? `${model} on this computer` : t === "free" ? "the free models" : TALKER_NAMES[t];
+  }
   /** Who talks now, in words (Automatic decided). */
-  let talkingNow = $derived.by(() => {
-    if (!s || !thinkers) return "";
-    const t = talkerOf(s, {
-      nvidiaKey: thinkers.nvidiaKey,
-      claude: thinkers.claude,
-      cloudflareUrl: thinkers.cloudflareUrl,
-    });
-    return t === "nemotron"
-      ? "Nemotron free"
-      : t === "cloudflare"
-        ? "Cloudflare free"
-        : t === "local"
-          ? `${s.thinker_model} on this computer`
-          : t === "free"
-            ? "the free models"
-            : "Claude Code";
-  });
+  let talkingNow = $derived.by(() => (s && have ? talkerWords(talkerOf(s, have), s.thinker_model) : ""));
+  /** Who decides now, in words (Automatic decided). */
+  let decidingNow = $derived.by(() => (s && have ? talkerWords(judgeOf(s, have), s.judge_model) : ""));
   let localNemotron = $derived(thinkers?.models.some((m) => m.name.startsWith("nemotron-mini")) ?? false);
   let fetching = $derived(guides.pulling[NEMOTRON_LOCAL]);
   /** Fetches Nemotron 4B into Ollama, then picks it. */
@@ -473,7 +485,8 @@
         <span>
           <strong>Voice talks with</strong>
           <span class="muted">
-            The model you talk with; real jobs go to the worker below.
+            The model you talk with: it answers plain talk; what to do is decided by the model below, real jobs go
+            to the worker.
             {#if thinkers}Now: {talkingNow}.{/if}
             {#if suggested && thinkerOf(s) !== suggested}
               Suggested here: {thinkers?.suggest.why}
@@ -483,8 +496,7 @@
         </span>
         <select value={thinkerOf(s)} onchange={(e) => setThinker(e.currentTarget.value)}>
           <option value=""
-            >Automatic (cleverest first: Gemini free, else the paid agent, else Cloudflare free, else Nemotron free,
-            else free models)</option
+            >Automatic (free and quick: Cloudflare free, else Nemotron free, else who decides below)</option
           >
           <option value="nemotron"
             >Nemotron free (NVIDIA, your own key){thinkers && !thinkers.nvidiaKey ? " (key needed)" : ""}</option
@@ -517,7 +529,43 @@
           >
         </select>
       </div>
-      {#if s.thinker === "nemotron" || (!s.thinker && thinkers?.nvidiaKey && !thinkers?.cloudflareUrl && !thinkers?.geminiKey)}
+      <div class="row">
+        <span>
+          <strong>Decides with</strong>
+          <span class="muted">
+            The model that decides every action (open, click, change, send, read the screen, search, remember) and steps
+            in when there is trouble.
+            {#if thinkers}Now: {decidingNow}.{/if}
+          </span>
+        </span>
+        <select value={judgeChoice(s)} onchange={(e) => setJudge(e.currentTarget.value)}>
+          <option value="">Automatic (cleverest: Gemini free, else the paid agent last)</option>
+          <option value="gemini"
+            >Gemini free (Google AI Studio, your own key){thinkers && !thinkers.geminiKey
+              ? " (key needed)"
+              : ""}</option
+          >
+          <option value="claude"
+            >The paid agent: Claude Code{thinkers && !thinkers.claude ? " (not installed here)" : ""}</option
+          >
+          <option value="cloudflare"
+            >Cloudflare free (Workers AI, your own account){thinkers && !thinkers.cloudflareUrl
+              ? " (account ID and token needed)"
+              : ""}</option
+          >
+          <option value="nemotron"
+            >Nemotron free (NVIDIA, your own key){thinkers && !thinkers.nvidiaKey ? " (key needed)" : ""}</option
+          >
+          {#each thinkers?.models ?? [] as m (m.name)}
+            <option value={`local:${m.name}`}>On this computer: {m.name} ({m.gb} GB)</option>
+          {/each}
+          {#if s.judge === "local" && s.judge_model && !thinkers?.models.some((m) => m.name === s.judge_model)}
+            <option value={`local:${s.judge_model}`}>On this computer: {s.judge_model} (not found in Ollama)</option>
+          {/if}
+          <option value="free">Another free model (OpenRouter free and the others in Settings, Models)</option>
+        </select>
+      </div>
+      {#if s.thinker === "nemotron" || (!s.thinker && thinkers?.nvidiaKey && !thinkers?.cloudflareUrl)}
         <p class="muted">
           Nemotron free runs on NVIDIA's servers under its trial terms: NVIDIA keeps what is said to improve its models.
           When it stops answering, Jagnar falls back to the next model and says so once.

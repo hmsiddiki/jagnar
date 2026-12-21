@@ -16,10 +16,16 @@ import {
 const all = { nemotron: true, cloudflare: true, gemini: true, free: true, local: true, claude: true };
 
 describe("the fallback order", () => {
-  it("cleverest first: Gemini free, the paid agent, Cloudflare free, Nemotron free, the free models, this computer's model", () => {
-    expect(talkChain("cloudflare", all)).toEqual(["cloudflare", "gemini", "claude", "nemotron", "free", "local"]);
-    expect(talkChain("nemotron", all)).toEqual(["nemotron", "gemini", "claude", "cloudflare", "free", "local"]);
+  it("a judge falls to the other judge first, then the talkers", () => {
+    expect(talkChain("gemini", all)).toEqual(["gemini", "claude", "cloudflare", "nemotron", "free", "local"]);
     expect(talkChain("claude", all)).toEqual(["claude", "gemini", "cloudflare", "nemotron", "free", "local"]);
+    expect(talkChain("nemotron", all, "judge")).toEqual(["nemotron", "gemini", "claude", "cloudflare", "free", "local"]);
+  });
+
+  it("a talker falls to the other free talkers first, then the judges", () => {
+    expect(talkChain("cloudflare", all, "talk")).toEqual(["cloudflare", "nemotron", "free", "local", "gemini", "claude"]);
+    expect(talkChain("nemotron", all, "talk")).toEqual(["nemotron", "cloudflare", "free", "local", "gemini", "claude"]);
+    expect(talkChain("gemini", all, "talk")).toEqual(["gemini", "cloudflare", "nemotron", "free", "local", "claude"]);
   });
 
   it("leaves out what is not set up, but always tries the chosen one", () => {
@@ -28,12 +34,10 @@ describe("the fallback order", () => {
       "claude",
       "free",
     ]);
-    // Only the keys given are in the chain: a Gemini key without a Cloudflare one.
-    expect(talkChain("gemini", { ...all, cloudflare: false, local: false })).toEqual([
-      "gemini",
-      "claude",
-      "nemotron",
+    expect(talkChain("cloudflare", { ...all, nemotron: false, local: false, claude: false }, "talk")).toEqual([
+      "cloudflare",
       "free",
+      "gemini",
     ]);
   });
 

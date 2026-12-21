@@ -1,13 +1,20 @@
-// PLAN-VOICE-HANDS 9, when the model that talks fails (a 429, no network, a revoked key, too slow): the next one in a
-// fixed order answers, cleverest first (owner 2026-12-22): Gemini free -> the paid agent -> Cloudflare Workers AI free
-// -> Nemotron free -> the free models (OpenRouter free and the others in Settings, Models) -> the small model on this
-// computer. The switch is said once, not on every turn. A slow or limited one is
+// PLAN-VOICE-HANDS 9 and 13, when a model fails (a 429, no network, a revoked key, too slow): the next one in its
+// role's order answers (owner 2026-12-22). Two roles: the talker (free and quick: Cloudflare Workers AI free ->
+// Nemotron free -> the free models in Settings, Models -> the small model on this computer) talks; the judge
+// (Gemini free -> the paid agent, last) decides every action. When a role's own list has nobody left, the other
+// list answers, so the voice never goes quiet. The switch is said once, not on every turn. A slow or limited one is
 // asked again on the next turn; only one that cannot answer (a refused key) is skipped for a while.
 
 import type { Talker } from "$lib/stores/voice.svelte";
 
-/** The fallback order. */
-export const TALK_ORDER: Talker[] = ["gemini", "claude", "cloudflare", "nemotron", "free", "local"];
+/** The talkers, in order: free and quick. */
+export const TALKER_ORDER: Talker[] = ["cloudflare", "nemotron", "free", "local"];
+
+/** The judges, in order: the cleverest free one, then the paid agent last. */
+export const JUDGE_ORDER: Talker[] = ["gemini", "claude"];
+
+/** A model's role in a voice turn: it talks, or it decides. */
+export type Role = "talk" | "judge";
 
 /** How long a talker that failed is skipped before it is tried again. */
 export const SKIP_MS = 5 * 60_000;
@@ -38,11 +45,12 @@ export const TALKER_SHORT: Record<Talker, string> = {
 };
 
 /**
- * The talkers to try, in order: the chosen one first (always: its failure says why), then the rest of the order,
- * leaving out what is not set up.
+ * The models to try for a role, in order: the chosen one first (always: its failure says why), then the rest of the
+ * role's list, then the other role's list, leaving out what is not set up.
  */
-export function talkChain(chosen: Talker, can: Record<Talker, boolean>): Talker[] {
-  return [chosen, ...TALK_ORDER.filter((t) => t !== chosen && can[t])];
+export function talkChain(chosen: Talker, can: Record<Talker, boolean>, role: Role = "judge"): Talker[] {
+  const order = role === "talk" ? [...TALKER_ORDER, ...JUDGE_ORDER] : [...JUDGE_ORDER, ...TALKER_ORDER];
+  return [chosen, ...order.filter((t) => t !== chosen && can[t])];
 }
 
 /** Why a talker failed, in a few plain words. */
