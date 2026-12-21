@@ -13,6 +13,7 @@
   import {
     voice,
     spellingOf,
+    namesOf,
     VOICE_NAMES,
     SPEAK_LANGS,
     LISTEN_LANGS,
@@ -757,6 +758,20 @@
           </div>
         {/if}
       {/if}
+      <label class="row">
+        <span>
+          <strong>Names and words to listen for</strong>
+          <span class="muted"
+            >Names, sites and words you say that a listener may not know (Dhaka Post, a person's name), one per line or
+            split by commas. Online hearing gets them as hints, so they are written right.</span
+          >
+        </span>
+        <textarea
+          rows="3"
+          value={(s.hear_names ?? []).join("\n")}
+          onchange={(e) => set({ hear_names: namesOf(e.currentTarget.value) })}
+        ></textarea>
+      </label>
       <div class="row">
         <span>
           <strong>While it listens, show</strong>
@@ -1179,6 +1194,11 @@
 
   select {
     max-width: 260px;
+  }
+  textarea {
+    width: 260px;
+    font: inherit;
+    resize: vertical;
   }
   .keyrow {
     display: flex;

@@ -106,6 +106,8 @@ export type VoiceSettings = {
   learn_misheard?: boolean;
   /** The misheard words learned so far (the user sees and deletes them in Settings, Voice). */
   misheard?: Misheard[];
+  /** Names and words the user says that a listener may not know ("Dhaka Post"): hints for online hearing. */
+  hear_names?: string[];
   /** Per microphone + speaker pair ("mic | speaker"): the voice check's settings, numbers and when (V5). */
   profiles?: Record<string, { values?: Record<string, unknown>; numbers?: Record<string, unknown>; checked?: string }>;
 };
@@ -127,6 +129,8 @@ export function loggedSaid(r: VoiceReply): string {
       return `screen job: ${r.goal}${r.skill ? ` (skill: ${r.skill})` : ""}`;
     case "lesson":
       return "lesson started";
+    case "stay_on":
+      return "keep listening on";
     case "note":
       return "lesson note";
     case "lesson_end":
@@ -1682,6 +1686,7 @@ export type VoiceReply =
   | { do: "go_on" }
   | { do: "ignore" }
   | { do: "read_on" }
+  | { do: "stay_on"; say: string }
   | { do: "read_off" }
   | { do: "read"; back: number }
   | { do: "chat"; message: string }
@@ -1736,6 +1741,14 @@ export function yesNoOf(raw: string): boolean | null {
 const ANSWER_ASKED =
   'Nothing of your last answer is left unsaid, and you asked the user a question (below): these words are their answer to it. Judge what they mean in any language and reply {"do":"confirm"} (or {"do":"pick"} for a question with choices); when it is unclear, ask again with {"do":"answer"}.';
 
+/** The names typed in Settings, Voice: one per line or split by commas, each once, at most 50. */
+export function namesOf(text: string): string[] {
+  const out: string[] = [];
+  for (const n of text.split(/[\n,]/).map((x) => x.trim()))
+    if (n && !out.some((o) => o.toLowerCase() === n.toLowerCase()) && out.length < 50) out.push(n);
+  return out;
+}
+
 /** What the voice is told about web search: set up only with a service and its key; else the browser is offered. */
 export function searchLine(service: string | undefined, hasKey: boolean | undefined): string {
   return String(service ?? "").trim() && hasKey
@@ -1756,6 +1769,7 @@ If they cut in with something new, answer that; when something is still not said
 {"do":"end","say":"..."} if they are done talking or ask you to stop listening (stop, stop listening, that's all, bye, thanks that's it); say is a short goodbye. This also ends keep listening. Your name alone ("Jagnar", "hey Jagnar"), also said while you talk, is a call or a cut-in, never a goodbye: answer {"do":"answer","say":"Yes?"} in their language and listen.
 {"do":"ignore"} only while keep listening is on (said below) and the words are not meant for you; nothing is said.
 {"do":"read_on"} only if they ask to have the chat's replies read aloud from now on.
+{"do":"stay_on","say":"..."} when they want you to keep listening from now on (a long talk without saying "Hey Jagnar" each time), by meaning in any language; say is a very short line that you keep listening until they say stop. Not when keep listening is already on (said below): then answer.
 {"do":"read_off"} only if they ask to stop reading the chat's replies aloud.
 {"do":"read","back":1} if they ask you to read the chat, a reply or what the agent said: the app reads that whole reply aloud itself. back is which agent reply counting from the newest (1 = the last one, 2 = the one before). The chat below shows each message shortened with "…"; that is only a preview, the whole reply is in the chat, so never say it was cut off or that you cannot read it.
 {"do":"chat","message":"..."} only if they ask to write or send something into the chat; message is what goes to the chat, in their words.
@@ -1856,6 +1870,7 @@ export function parseReply(raw: string): VoiceReply {
       if (v.do === "go_on") return { do: "go_on" };
       if (v.do === "ignore") return { do: "ignore" };
       if (v.do === "read_on") return { do: "read_on" };
+      if (v.do === "stay_on") return { do: "stay_on", say };
       if (v.do === "read_off") return { do: "read_off" };
       if (v.do === "read")
         return { do: "read", back: Math.max(1, Math.round(typeof v.back === "number" ? v.back : 1)) };

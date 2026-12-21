@@ -800,6 +800,7 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
         "log_days": 30,
         "learn_misheard": false,
         "misheard": [],
+        "hear_names": [],
         // Per microphone + speaker pair: the voice check's settings and numbers (docs/PLAN-VOICE-CHECK.md V5).
         "profiles": {},
     });

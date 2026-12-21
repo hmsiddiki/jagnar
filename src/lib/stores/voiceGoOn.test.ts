@@ -8,7 +8,7 @@ vi.mock("$lib/stores/switcher.svelte", () => ({ switcher: { shown: null } }));
 vi.mock("$lib/stores/runner.svelte", () => ({ runner: { running: false } }));
 
 const { callThisPc } = await import("$lib/remote");
-const { voice, VOICE_SYSTEM, searchLine, yesNoOf } = await import("./voice.svelte");
+const { voice, VOICE_SYSTEM, searchLine, yesNoOf, namesOf } = await import("./voice.svelte");
 
 /** The model's replies in turn; the prompts it was given are kept. */
 function model(replies: string[]): string[] {
@@ -111,5 +111,11 @@ describe("yes/no judge verdict", () => {
     expect(yesNoOf(' {"means": "No"} ')).toBe(false);
     expect(yesNoOf('{"means":"other"}')).toBeNull();
     expect(yesNoOf("sure")).toBeNull();
+  });
+});
+
+describe("names to listen for", () => {
+  it("splits lines and commas, drops blanks and repeats", () => {
+    expect(namesOf("Dhaka Post, Prothom Alo\n\n dhaka post \nRahim")).toEqual(["Dhaka Post", "Prothom Alo", "Rahim"]);
   });
 });

@@ -86,11 +86,23 @@
   }
 
   /** A click on the solid stage itself (not on a panel or a button): the user wants the plan back. */
+  /** When the window last came to the front: the click that brings it there is not a click on the plan too. */
+  let focusedAt = 0;
+  $effect(() => {
+    const on = () => (focusedAt = Date.now());
+    window.addEventListener("focus", on);
+    return () => window.removeEventListener("focus", on);
+  });
+
   function backgroundDown(e: PointerEvent): void {
+    // Owner 2026-12-21: a click on the big face of a window in the back brought it forward and shrank the face too.
+    if (!document.hasFocus() || Date.now() - focusedAt < FRONT_CLICK_MS) return;
     const t = e.target as HTMLElement;
     if (t.closest("button, a, section, .credits, input")) return;
     layer.worked("plan");
   }
+
+  const FRONT_CLICK_MS = 400;
 
   const PICKS: { size: LayerSize; label: string; icon: typeof Maximize2 }[] = [
     { size: "full", label: "Full: the whole right side", icon: Maximize2 },

@@ -72,6 +72,12 @@ pub struct Settings {
     /// Keep listening (a long conversation, owner 2026-12-02): no wake word needed and quiet never ends the talk; it
     /// stays on until the user says stop (the window switches it off).
     pub stay: bool,
+    /// Names and words the user says that a listener may not know ("Dhaka Post"; Settings, Voice): given to the
+    /// online listener as hints, so they are written right.
+    pub hear_names: Vec<String>,
+    /// Words learned as misheard (Settings, Voice); their right forms are hints too while learning is on.
+    pub misheard: Vec<Misheard>,
+    pub learn_misheard: bool,
     /// M2 (docs/PLAN-MOOD.md): hear the user's mood from the sound of their voice (only a mood word goes on).
     pub hear_mood: bool,
     /// "Only my voice": once the user's print is ready (voxlock.rs), speech in other voices (a TV, other people) is
@@ -80,6 +86,36 @@ pub struct Settings {
     /// Only listening (the chat's microphone with the voice off): only the speech finder and the listener are
     /// needed, so nothing that speaks, wakes or tells voices apart is loaded or fetched.
     pub listen_only: bool,
+}
+
+/// One word learned as misheard: how the listener wrote it and what the user meant.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Misheard {
+    pub heard: String,
+    pub meant: String,
+}
+
+/// The hints for the online listener: Jagnar, the user's calling name, their names and words, and (while learning
+/// is on) the right forms of misheard words; each once, at most 50 (Deepgram takes up to 100 key terms).
+pub fn hint_names(s: &Settings) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let learned = s
+        .misheard
+        .iter()
+        .filter(|_| s.learn_misheard)
+        .map(|m| m.meant.clone());
+    for n in ["Jagnar".to_string(), s.wake_name.clone()]
+        .into_iter()
+        .chain(s.hear_names.iter().cloned())
+        .chain(learned)
+    {
+        let n = n.trim().to_string();
+        if !n.is_empty() && !out.iter().any(|o| o.eq_ignore_ascii_case(&n)) && out.len() < 50 {
+            out.push(n);
+        }
+    }
+    out
 }
 
 impl Default for Settings {
@@ -106,6 +142,9 @@ impl Default for Settings {
             end_silence: 0.9,
             debug: false,
             stay: false,
+            hear_names: Vec::new(),
+            misheard: Vec::new(),
+            learn_misheard: false,
             hear_mood: true,
             only_me: false,
             listen_only: false,
@@ -1664,7 +1703,7 @@ impl Hearer {
         Hearer {
             online: s.online.clone(),
             lang: s.listen_lang.clone(),
-            names: vec!["Jagnar".into(), s.wake_name.clone()],
+            names: hint_names(s),
             no_load: false,
         }
     }
@@ -1851,5 +1890,29 @@ mod tests {
         // Greetings, notices and read replies have no turn.
         assert!(!stale_turn("greet", 3));
         assert!(!stale_turn("1733100000", 3));
+    }
+}
+
+#[cfg(test)]
+mod hint_tests {
+    use super::*;
+
+    #[test]
+    fn hints_are_jagnar_the_calling_name_the_users_words_and_learned_ones_once() {
+        let mut s = Settings {
+            wake_name: "jarvis".into(),
+            hear_names: vec!["Dhaka Post".into(), " ".into(), "jagnar".into()],
+            misheard: vec![Misheard {
+                heard: "pay speed".into(),
+                meant: "PageSpeed".into(),
+            }],
+            ..Settings::default()
+        };
+        assert_eq!(hint_names(&s), vec!["Jagnar", "jarvis", "Dhaka Post"]);
+        s.learn_misheard = true;
+        assert_eq!(
+            hint_names(&s),
+            vec!["Jagnar", "jarvis", "Dhaka Post", "PageSpeed"]
+        );
     }
 }
