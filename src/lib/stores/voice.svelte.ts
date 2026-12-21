@@ -1246,6 +1246,7 @@ class Voice {
     prompt: string,
     id: string,
     thenListen: boolean,
+    background = false,
   ): Promise<{ raw: string; spoken: boolean; firstWordsMs?: number; totalMs?: number }> {
     const chosen = talkerOf(this.status?.settings, this.have);
     const chain = talkChain(chosen, this.#can());
@@ -1265,7 +1266,9 @@ class Voice {
         this.#fallbacks.answered(t);
         this.lastBy = tryLine(t, this.#modelOf(t), Date.now() - started, undefined, a.spoken ? a.firstWordsMs : undefined);
         this.lastFell = tries.join("; ");
-        if (t !== chosen && this.#fallbacks.sayOnce(chosen, t))
+        // A job in the background (learning after a talk) never speaks: the user is not talking to it (owner
+        // 2026-12-21 heard "Cloudflare free is not answering" with no talk on).
+        if (!background && t !== chosen && this.#fallbacks.sayOnce(chosen, t))
           void this.speak(fellBackSay(chosen, t, why || "too slow"), false).catch(() => {});
         return a;
       } catch (e) {
@@ -1584,7 +1587,12 @@ The user says now: ${text}${
         : "";
       const prompt = `Already known:\n${input.known.map((k) => `- ${k}`).join("\n") || "(nothing)"}${already}\n\nThe log, oldest first:\n${input.lines}`;
       let raw: string;
-      raw = (await this.#think(system, prompt, `learn-${Date.now()}`, false)).raw;
+      try {
+        raw = (await this.#think(system, prompt, `learn-${Date.now()}`, false, true)).raw;
+      } finally {
+        // A model that failed on the way goes in the log too, so a failure the user heard about can be looked up.
+        if (this.lastFell) this.logTurn("", "learn", "notes about the user after the talk", this.lastBy, this.lastFell);
+      }
       await callThisPc("voice_log_learned", { raw, last: input.last });
     } catch {
       // Nothing learned this time; the same turns are read again after the next talk.

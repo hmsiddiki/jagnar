@@ -213,6 +213,31 @@ describe("fallbacks and quiet asking (fake providers)", () => {
       settings: { on: true, speak_lang: "en", listen_lang: "en", decide_here: false, log: true, ...values },
     }) as never;
 
+  it("learning after a talk never speaks a switch, and its failed tries go in the log", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 80 * 60_000);
+    voice.status = status({ thinker: "nemotron" });
+    voice.have = { nvidiaKey: true, claude: true, models: [] };
+    const spoken: string[] = [];
+    callThisPc.mockReset();
+    callThisPc.mockImplementation(async (cmd: string, a: { text?: string; via?: string }) => {
+      if (cmd === "voice_log_to_learn") return { lines: "user: I like tea", last: 5, known: [] };
+      if (cmd === "voice_answer" && a?.via === "setup") throw new Error("Workers AI: 429 daily allowance used");
+      if (cmd === "voice_answer") return { raw: "[]", spoken: false };
+      if (cmd === "voice_speak" && a.text) spoken.push(a.text);
+      return null;
+    });
+    await voice.learn();
+    vi.useRealTimers();
+    expect(spoken).toEqual([]);
+    const learned = callThisPc.mock.calls.find((c) => c[0] === "voice_log_learned");
+    expect(learned![1]).toMatchObject({ raw: "[]", last: 5 });
+    const logged = callThisPc.mock.calls.filter((c) => c[0] === "voice_log_add").map((c) => c[1].turn);
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toMatchObject({ heard: "", route: "learn" });
+    expect(logged[0].fell).toMatch(/failed after \d+\.\d s: Workers AI: 429/);
+  });
+
   it("Nemotron free gives 429: the next layer answers that turn only, Nemotron is asked again next turn, the switch is said once", async () => {
     // An earlier test failed Nemotron: 40 minutes later it is tried again, and a new switch is said.
     vi.useFakeTimers({ toFake: ["Date"] });
