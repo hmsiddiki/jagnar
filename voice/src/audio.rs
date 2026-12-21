@@ -498,12 +498,19 @@ fn open_mic(
     // dozens a minute: words with holes in them, 2026-12-21). The callback only hands the sound over. The thread ends
     // when the stream (and with it the sender) is dropped.
     let (raw_tx, raw_rx) = std::sync::mpsc::channel::<Vec<f32>>();
+    let mut dump = Dump::start(&name, rate);
     std::thread::spawn(move || {
         for mono in raw_rx {
             // The microphone as it comes, before any cleaning: for the voice check and the live watch.
             meters().raw.feed(&mono, rate);
             meters().watch.feed(&mono, rate);
+            if let Some(d) = dump.as_mut() {
+                d.raw.add(&mono);
+            }
             let piece = clean.take(mono);
+            if let Some(d) = dump.as_mut() {
+                d.clean.add(&piece);
+            }
             if !piece.is_empty() {
                 let _ = out.send(piece);
             }
@@ -552,6 +559,90 @@ fn open_mic(
     .map_err(|e| format!("microphone: {e}"))?;
     stream.play().map_err(|e| format!("microphone: {e}"))?;
     Ok((stream, name))
+}
+
+/// A check only (JAGNAR_VOICE_DUMP=folder): the microphone's sound as it comes and after the cleaning, saved as two
+/// WAV files per opening, to find which step spoils the words (a Bluetooth headset heard "Dhaka" as "Haka",
+/// 2026-12-21). Off unless that variable is set.
+struct Dump {
+    raw: Wav,
+    clean: Wav,
+}
+
+impl Dump {
+    fn start(mic: &str, rate: i32) -> Option<Dump> {
+        let dir = std::path::PathBuf::from(std::env::var_os("JAGNAR_VOICE_DUMP")?);
+        std::fs::create_dir_all(&dir).ok()?;
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let mic: String = mic
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        Some(Dump {
+            raw: Wav::create(&dir.join(format!("{at}-{mic}-raw-{rate}.wav")), rate)?,
+            clean: Wav::create(&dir.join(format!("{at}-{mic}-clean-16000.wav")), 16000)?,
+        })
+    }
+}
+
+/// A mono 16-bit WAV file written as the sound comes; its sizes are brought up to date about once a second.
+struct Wav {
+    file: std::fs::File,
+    rate: u32,
+    samples: u32,
+    since: u32,
+}
+
+impl Wav {
+    fn create(path: &std::path::Path, rate: i32) -> Option<Wav> {
+        let mut w = Wav {
+            file: std::fs::File::create(path).ok()?,
+            rate: rate as u32,
+            samples: 0,
+            since: 0,
+        };
+        w.header();
+        Some(w)
+    }
+
+    fn header(&mut self) {
+        use std::io::{Seek, SeekFrom, Write};
+        let data = self.samples * 2;
+        let mut h = Vec::with_capacity(44);
+        h.extend_from_slice(b"RIFF");
+        h.extend_from_slice(&(36 + data).to_le_bytes());
+        h.extend_from_slice(b"WAVEfmt ");
+        h.extend_from_slice(&16u32.to_le_bytes());
+        h.extend_from_slice(&1u16.to_le_bytes());
+        h.extend_from_slice(&1u16.to_le_bytes());
+        h.extend_from_slice(&self.rate.to_le_bytes());
+        h.extend_from_slice(&(self.rate * 2).to_le_bytes());
+        h.extend_from_slice(&2u16.to_le_bytes());
+        h.extend_from_slice(&16u16.to_le_bytes());
+        h.extend_from_slice(b"data");
+        h.extend_from_slice(&data.to_le_bytes());
+        let _ = self.file.seek(SeekFrom::Start(0));
+        let _ = self.file.write_all(&h);
+        let _ = self.file.seek(SeekFrom::End(0));
+    }
+
+    fn add(&mut self, x: &[f32]) {
+        use std::io::Write;
+        let bytes: Vec<u8> = x
+            .iter()
+            .flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes())
+            .collect();
+        let _ = self.file.write_all(&bytes);
+        self.samples += x.len() as u32;
+        self.since += x.len() as u32;
+        if self.since >= self.rate {
+            self.since = 0;
+            self.header();
+        }
+    }
 }
 
 /// The microphone's sound made ready for listening: raised when quiet (Gain), room noise taken out (RNNoise, the
