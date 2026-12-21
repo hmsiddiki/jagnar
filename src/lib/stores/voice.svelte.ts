@@ -57,7 +57,7 @@ export type VoiceSettings = {
   stay?: boolean;
   /** Who thinks for the voice: "" (Claude Code kept warm when installed, else the free models), "claude", "local"
    * (a model in this computer's Ollama, `thinker_model`) or "free" (the free models in Settings, Models). */
-  thinker?: "" | "claude" | "local" | "free" | "nemotron" | "cloudflare";
+  thinker?: "" | "claude" | "local" | "free" | "nemotron" | "cloudflare" | "gemini";
   thinker_model?: string;
   /** PLAN-VOICE-HANDS 7: the NVIDIA model "nemotron" talks with ("" = NEMOTRON_FREE). */
   talk_model?: string;
@@ -339,6 +339,8 @@ export type VoiceThinkers = {
   freeRamGb?: number;
   /** This PC keeps an NVIDIA key (Nemotron free needs one). */
   nvidiaKey?: boolean;
+  /** This PC keeps a Google AI Studio key (Gemini free talks with it). */
+  geminiKey?: boolean;
   /** PLAN-VOICE-HANDS 11: This PC's Workers AI address (with the account ID) when it keeps a Cloudflare token. */
   cloudflareUrl?: string;
   suggest: { kind: "local" | "claude" | "free"; model: string; why: string };
@@ -347,7 +349,7 @@ export type VoiceThinkers = {
 /** Where the voice's real jobs go (Settings, Voice, "Work goes to"). */
 export type Worker = "auto" | "paid" | "free" | "same";
 /** Who talks, once Automatic is decided. */
-export type Talker = "nemotron" | "cloudflare" | "local" | "free" | "claude";
+export type Talker = "nemotron" | "cloudflare" | "gemini" | "local" | "free" | "claude";
 
 /** Nemotron free (NVIDIA's API, the user's own key) when no other NVIDIA model was picked. */
 export const NEMOTRON_FREE = "nvidia/nemotron-3.5-lightning-30b-a3b";
@@ -359,27 +361,33 @@ export const NEMOTRON_THINK_BUDGET = 256;
  * turns a day free); Llama 3.3 70B 5/5 1.5-2.0 s 71; Llama 4 Scout 5/5 2.0-3.4 s 61; Mistral Small 3/5. */
 export const CLOUDFLARE_TALK = "@cf/openai/gpt-oss-20b";
 
+/** The Gemini model the voice talks with (Google AI Studio free tier, the user's own key): the fast small one, as the
+ * screen reader uses. */
+export const GEMINI_TALK = "models/gemini-3.5-flash-lite";
+
 /** Nemotron 4B on this computer (Ollama). */
 export const NEMOTRON_LOCAL = "nemotron-mini:4b";
 /** Free memory needed before Nemotron 4B on this computer is offered. */
 export const NEMOTRON_LOCAL_GB = 5;
 
 /**
- * Who talks for the voice (owner 2026-12-18, option A): the choice when made; Automatic is Nemotron free when This PC
- * has an NVIDIA key, else Cloudflare Workers AI when it keeps a Cloudflare token (owner 2026-12-21), else Claude Code kept warm when installed (or not known yet), else the free models in Settings,
- * Models.
+ * Who talks for the voice (owner 2026-12-18, option A): the choice when made; Automatic goes by the keys This PC keeps,
+ * quickest first (owner 2026-12-21: Nemotron took 3-25 s a turn, Cloudflare about 1-2 s): Cloudflare Workers AI, else
+ * Gemini free, else Nemotron free, else Claude Code kept warm when installed (or not known yet), else the free models
+ * in Settings, Models.
  */
 export function talkerOf(
   s: Pick<VoiceSettings, "thinker" | "thinker_model"> | undefined,
-  have: { nvidiaKey?: boolean; claude?: boolean; cloudflareUrl?: string },
+  have: { nvidiaKey?: boolean; geminiKey?: boolean; claude?: boolean; cloudflareUrl?: string },
 ): Talker {
   const t = s?.thinker ?? "";
   // Not read yet (undefined): the warm session is tried, and the free models answer when it cannot.
   const claude = have.claude ?? true;
   if (t === "local") return s?.thinker_model ? "local" : claude ? "claude" : "free";
   if (t) return t;
-  if (have.nvidiaKey) return "nemotron";
   if (have.cloudflareUrl) return "cloudflare";
+  if (have.geminiKey) return "gemini";
+  if (have.nvidiaKey) return "nemotron";
   return claude ? "claude" : "free";
 }
 
@@ -417,6 +425,30 @@ export function nemotronSetup(model: string) {
         idleSecs: TALK_TIMEOUT_MS / 1000,
       },
     ],
+  };
+}
+
+/** The computer's date and time for the talker (owner 2026-12-21: asked "what time is it?", Nemotron answered that it
+ *  has no clock when the small picker on this computer missed the question). */
+export function clockLine(now: Date): string {
+  const when = now.toLocaleString("en-GB", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  });
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return `Now on this computer: ${when}${zone ? ` (${zone})` : ""}. Answer questions about the time, the day or the date from this; never say you have no clock.`;
+}
+
+/** The setup for one call to Gemini free: Google AI Studio's OpenAI-compatible address and the small fast model. */
+export function geminiSetup() {
+  return {
+    endpoints: [{ id: "gemini", kind: "openai", url: "https://generativelanguage.googleapis.com/v1beta/openai" }],
+    models: [{ id: `gemini/${GEMINI_TALK}`, local: false, free: true, idleSecs: TALK_TIMEOUT_MS / 1000 }],
   };
 }
 
@@ -1090,6 +1122,7 @@ class Voice {
     return callThisPc<VoiceThinkers>("voice_thinkers", {}).then((t) => {
       this.have = {
         nvidiaKey: !!t.nvidiaKey,
+        geminiKey: !!t.geminiKey,
         claude: t.claude,
         models: t.models.map((m) => m.name),
         cloudflareUrl: t.cloudflareUrl ?? "",
@@ -1099,7 +1132,13 @@ class Voice {
   }
 
   /** What This PC has for talking (an NVIDIA key, Claude Code, Ollama's models), read with thinkers(). */
-  have = $state<{ nvidiaKey?: boolean; claude?: boolean; models?: string[]; cloudflareUrl?: string }>({});
+  have = $state<{
+    nvidiaKey?: boolean;
+    geminiKey?: boolean;
+    claude?: boolean;
+    models?: string[];
+    cloudflareUrl?: string;
+  }>({});
 
   /** PLAN-VOICE-HANDS 9: talkers that failed lately, and the switches said already. */
   #fallbacks = new Fallbacks();
@@ -1115,6 +1154,7 @@ class Voice {
   #modelOf(t: Talker): string {
     if (t === "nemotron") return this.status?.settings.talk_model?.trim() || NEMOTRON_FREE;
     if (t === "cloudflare") return this.status?.settings.cf_model?.trim() || CLOUDFLARE_TALK;
+    if (t === "gemini") return GEMINI_TALK;
     if (t === "local") return this.#localModel();
     if (t === "free") return this.lastFreeModel;
     return "";
@@ -1135,6 +1175,7 @@ class Voice {
       nemotron: this.have.nvidiaKey !== false,
       // Only with a known address: the account ID is in it.
       cloudflare: !!this.have.cloudflareUrl,
+      gemini: !!this.have.geminiKey,
       free: appSettings.value.brain.models.length > 0,
       local: !!this.#localModel(),
       claude: this.have.claude !== false,
@@ -1150,9 +1191,15 @@ class Voice {
     thenListen: boolean,
   ): Promise<{ raw: string; spoken: boolean; firstWordsMs?: number; totalMs?: number }> {
     const started = Date.now();
-    if (t === "nemotron" || t === "cloudflare") {
+    if (t === "nemotron" || t === "cloudflare" || t === "gemini") {
       const setup =
-        t === "cloudflare" ? this.#cloudflareSetup() : nemotronSetup(this.status?.settings.talk_model ?? "");
+        t === "cloudflare"
+          ? this.#cloudflareSetup()
+          : t === "gemini"
+            ? this.have.geminiKey
+              ? geminiSetup()
+              : null
+            : nemotronSetup(this.status?.settings.talk_model ?? "");
       if (!setup) throw new Error("not set up here");
       // Spoken sentence by sentence while it is written (owner 2026-12-21), by This PC's core like the warm session;
       // only a reply that starts the answer is read early, so leaked thinking is never spoken.
@@ -1216,7 +1263,7 @@ class Voice {
       try {
         const a = await this.#thinkWith(t, system, prompt, id, thenListen);
         this.#fallbacks.answered(t);
-        this.lastBy = tryLine(t, this.#modelOf(t), Date.now() - started);
+        this.lastBy = tryLine(t, this.#modelOf(t), Date.now() - started, undefined, a.spoken ? a.firstWordsMs : undefined);
         this.lastFell = tries.join("; ");
         if (t !== chosen && this.#fallbacks.sayOnce(chosen, t))
           void this.speak(fellBackSay(chosen, t, why || "too slow"), false).catch(() => {});
@@ -1367,7 +1414,7 @@ class Voice {
     // PLAN-VOICE-HANDS 9: hard questions may go quietly to the paid model (on in Settings, Voice; not when it talks).
     const asking = this.#canAskPaid();
     const strong = asking ? `\nA stronger model can be asked: ${asking.name}.` : "";
-    const prompt = `${manner}${mood}${stay}${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said):\n${chat}\n` : ""}\nThe user's language: ${language}.${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
+    const prompt = `${manner}${mood}${stay}${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said; bring it up only when the user asks about it or about that work):\n${chat}\n` : ""}\nThe user's language: ${language}.\n${clockLine(new Date())}${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
 What you can open in the app (id: what it opens):
 ${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? (this.pending.act === "question" ? `\nYou asked the user a question with choices (${(this.pending.options ?? []).join("; ") || "their own words"}): ${this.pending.question}` : `\nYou asked the user (yes/no): ${this.pending.question}`) : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${this.status?.settings.search && !facts ? "\nWeb search: set up (ask for one when fresh facts are needed)." : ""}${this.have.cloudflareUrl ? "\nPictures: set up (free through Cloudflare, saved in the project's pictures folder)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe ? `\nAbout the user (their memory):\n${aboutMe}` : ""}${misheardForVoice(this.status?.settings)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}${strong}
 The user says now: ${text}${
@@ -1613,7 +1660,7 @@ const TELL_MORE =
 export const VOICE_SYSTEM = `You are Jagnar, a voice assistant on the user's computer. The user just spoke to you.
 ${JAGNAR_IDENTITY}
 Reply with one JSON object only:
-{"do":"answer","tone":"...","say":"..."} to answer them out loud: short, plain spoken words, no markdown, no lists, no code. Always in the user's language given below, whatever language or script the words came in, unless they clearly ask you to use another language. This is the usual reply.
+{"do":"answer","tone":"...","say":"..."} to answer them out loud: short, plain spoken words, no markdown, no lists, no code. Answer what they asked first and directly (asked the time, say the time); no small talk they did not ask for, no topics they did not bring up. Always in the user's language given below, whatever language or script the words came in, unless they clearly ask you to use another language. This is the usual reply.
 "tone" is how the answer is said, always written before "say": "cheerful" for good news, jokes and when they sound happy; "warm" for everyday friendly talk; "calm" when they sound angry, stressed or in a hurry; "serious" for problems, errors, money, health or anything important; "gentle" when they sound sad, tired or low. Pick it from what they say first, then from how they sound (their mood, when given), then from the subject. A goodbye ({"do":"end"}) may carry a tone too.
 The words come from a speech listener that can mishear: speech may arrive in a wrong script or as words that make no sense. Then say, in the user's language, that you did not catch it and ask them to say it again; never answer in that wrong language.
 {"do":"go_on"} only if you were cut off ("not said yet" below) and they want you to carry on with it (go on, continue, sorry carry on, or yes when you offered to go on).

@@ -43,7 +43,7 @@ const MOODS: Record<string, string> = {
 export function moodLine(mood: unknown): string {
   const desc = typeof mood === "string" ? MOODS[mood] : undefined;
   if (!desc) return "";
-  return `How their voice sounded just now (from its sound, not their words): ${desc}. Use it lightly: react to it at most once in this talk and only if it fits (be glad with them when happy or laughing; a short, gentle question when sad, upset, tired or crying); never as a diagnosis; their words win when they say otherwise; if you already reacted to their mood in the talk so far, do not again.\n`;
+  return `How their voice sounded just now (from its sound, not their words): ${desc}. It only shapes your tone, quietly: never say how their voice sounds and never name a mood (not "you sound happy"). It is often wrong: their words always win, and angry, rude or upset words mean they are not happy, whatever it says. At most once in a talk, and only when their words agree, you may be glad with them or ask one short, gentle question when they seem sad or tired.\n`;
 }
 
 /** The lines put at the top of a turn's prompt. Plain: only the care rule (the voice as it was before M1 otherwise). */

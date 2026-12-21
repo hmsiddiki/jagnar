@@ -2634,6 +2634,8 @@ impl Master {
                     // needs the user's NVIDIA key.
                     "freeRamGb": crate::machine::room().map(|r| r.free_ram_gb).unwrap_or(0.0),
                     "nvidiaKey": crate::model_keys::has("nvidia"),
+                    // Gemini free (Google AI Studio) talks too when its key is kept (owner 2026-12-21).
+                    "geminiKey": crate::model_keys::has("gemini"),
                     // PLAN-VOICE-HANDS 11: the Workers AI address (it carries the account ID) when a token is kept.
                     "cloudflareUrl": if crate::model_keys::has("cloudflare") {
                         crate::llm::cloudflare_saved_url(

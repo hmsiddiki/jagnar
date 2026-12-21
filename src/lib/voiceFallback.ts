@@ -1,12 +1,12 @@
 // PLAN-VOICE-HANDS 9, when the model that talks fails (a 429, no network, a revoked key, too slow): the next one in a
-// fixed order answers, Nemotron free -> Cloudflare Workers AI free (owner 2026-12-21) -> the free models (OpenRouter free and the others in Settings, Models) -> the
+// fixed order answers, quickest first (owner 2026-12-21): Cloudflare Workers AI free -> Gemini free -> Nemotron free -> the free models (OpenRouter free and the others in Settings, Models) -> the
 // small model on this computer -> the paid agent. The switch is said once, not on every turn. A slow or limited one is
 // asked again on the next turn; only one that cannot answer (a refused key) is skipped for a while.
 
 import type { Talker } from "$lib/stores/voice.svelte";
 
 /** The fallback order. */
-export const TALK_ORDER: Talker[] = ["nemotron", "cloudflare", "free", "local", "claude"];
+export const TALK_ORDER: Talker[] = ["cloudflare", "gemini", "nemotron", "free", "local", "claude"];
 
 /** How long a talker that failed is skipped before it is tried again. */
 export const SKIP_MS = 5 * 60_000;
@@ -20,6 +20,7 @@ export const TALK_TIMEOUT_MS = 20_000;
 export const TALKER_NAMES: Record<Talker, string> = {
   nemotron: "Nemotron free",
   cloudflare: "Cloudflare free",
+  gemini: "Gemini free",
   free: "the free models",
   local: "the model on this computer",
   claude: "Claude Code",
@@ -51,11 +52,14 @@ export function cannotAnswer(err: string): boolean {
   return w === "its key was refused" || w === "it has no key here" || w === "it is not set up here";
 }
 
-/** One try for the voice log: who and which model, how long, and why it failed. */
-export function tryLine(t: Talker, model: string, ms: number, err?: string): string {
+/** One try for the voice log: who and which model, how long, why it failed, and (when it spoke while writing)
+ *  when its first words were spoken. */
+export function tryLine(t: Talker, model: string, ms: number, err?: string, firstWordsMs?: number): string {
   const who = model ? `${TALKER_NAMES[t]} (${model})` : TALKER_NAMES[t];
   const secs = (ms / 1000).toFixed(1);
-  return err === undefined ? `${who} in ${secs} s` : `${who} failed after ${secs} s: ${err}`;
+  if (err !== undefined) return `${who} failed after ${secs} s: ${err}`;
+  const first = firstWordsMs ? `, first words after ${(firstWordsMs / 1000).toFixed(1)} s` : "";
+  return `${who} in ${secs} s${first}`;
 }
 
 /** The line said once when the voice switches. */

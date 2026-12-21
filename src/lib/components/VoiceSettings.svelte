@@ -24,6 +24,7 @@
     NEMOTRON_FREE,
     NEMOTRON_LOCAL,
     CLOUDFLARE_TALK,
+    GEMINI_TALK,
     type VoiceSettings,
     type VoiceThinkers,
     type VoiceKey,
@@ -481,7 +482,7 @@
         </span>
         <select value={thinkerOf(s)} onchange={(e) => setThinker(e.currentTarget.value)}>
           <option value=""
-            >Automatic (Nemotron free with an NVIDIA key, else Cloudflare free, else Claude Code, else free models)</option
+            >Automatic (by the keys you gave, quickest first: Cloudflare free, Gemini free, Nemotron free, else Claude Code, else free models)</option
           >
           <option value="nemotron"
             >Nemotron free (NVIDIA, your own key){thinkers && !thinkers.nvidiaKey ? " (key needed)" : ""}</option
@@ -490,6 +491,9 @@
             >Cloudflare free (Workers AI, your own account){thinkers && !thinkers.cloudflareUrl
               ? " (account ID and token needed)"
               : ""}</option
+          >
+          <option value="gemini"
+            >Gemini free (Google AI Studio, your own key){thinkers && !thinkers.geminiKey ? " (key needed)" : ""}</option
           >
           {#if localNemotron || localNemotronOffered(thinkers?.freeRamGb ?? 0, thinkers?.models ?? [])}
             <option value={`local:${NEMOTRON_LOCAL}`}
@@ -509,7 +513,7 @@
           >
         </select>
       </div>
-      {#if s.thinker === "nemotron" || (!s.thinker && thinkers?.nvidiaKey)}
+      {#if s.thinker === "nemotron" || (!s.thinker && thinkers?.nvidiaKey && !thinkers?.cloudflareUrl && !thinkers?.geminiKey)}
         <p class="muted">
           Nemotron free runs on NVIDIA's servers under its trial terms: NVIDIA keeps what is said to improve its models.
           When it stops answering, Jagnar falls back to the next model and says so once.
@@ -529,9 +533,9 @@
           </div>
         {/if}
       {/if}
-      {#if s.thinker === "cloudflare" || (!s.thinker && !thinkers?.nvidiaKey && thinkers?.cloudflareUrl)}
+      {#if s.thinker === "cloudflare" || (!s.thinker && thinkers?.cloudflareUrl)}
         <p class="muted">
-          Cloudflare free runs on Cloudflare's servers: 10,000 neurons a day (about 350-700 voice turns, shared with
+          Cloudflare free runs on Cloudflare's servers: 10,000 neurons a day (about 200 voice turns, shared with
           pictures), reset at 00:00 UTC. When they are used up, Jagnar falls back to the next model and says so once.
         </p>
         {#if thinkers?.cloudflareUrl}
@@ -553,6 +557,14 @@
             step shows where to find both).
           </p>
         {/if}
+      {/if}
+      {#if s.thinker === "gemini" || (!s.thinker && !thinkers?.cloudflareUrl && thinkers?.geminiKey)}
+        <p class="muted">
+          Gemini free runs on Google's servers with your AI Studio key ({GEMINI_TALK.replace("models/", "")}), under its
+          free-tier daily limit; on the free tier Google may use what is said to improve its models. When the limit is
+          used up, Jagnar falls back to the next model and says so once.
+          {#if thinkers && !thinkers.geminiKey}Add the key in Settings, Models, Google Gemini (AI Studio).{/if}
+        </p>
       {/if}
       {#if s.thinker === "cloudflare"}
         <div class="row">

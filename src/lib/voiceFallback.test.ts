@@ -10,16 +10,22 @@ import {
   withTimeout,
 } from "./voiceFallback";
 
-const all = { nemotron: true, cloudflare: true, free: true, local: true, claude: true };
+const all = { nemotron: true, cloudflare: true, gemini: true, free: true, local: true, claude: true };
 
 describe("the fallback order", () => {
-  it("Nemotron free, Cloudflare free, the free models, this computer's model, then the paid agent", () => {
-    expect(talkChain("nemotron", all)).toEqual(["nemotron", "cloudflare", "free", "local", "claude"]);
-    expect(talkChain("claude", all)).toEqual(["claude", "nemotron", "cloudflare", "free", "local"]);
+  it("quickest first: Cloudflare free, Gemini free, Nemotron free, the free models, this computer's model, the paid agent", () => {
+    expect(talkChain("cloudflare", all)).toEqual(["cloudflare", "gemini", "nemotron", "free", "local", "claude"]);
+    expect(talkChain("nemotron", all)).toEqual(["nemotron", "cloudflare", "gemini", "free", "local", "claude"]);
+    expect(talkChain("claude", all)).toEqual(["claude", "cloudflare", "gemini", "nemotron", "free", "local"]);
   });
 
   it("leaves out what is not set up, but always tries the chosen one", () => {
-    expect(talkChain("nemotron", { ...all, nemotron: false, cloudflare: false, local: false })).toEqual([
+    expect(
+      talkChain("nemotron", { ...all, nemotron: false, cloudflare: false, gemini: false, local: false }),
+    ).toEqual(["nemotron", "free", "claude"]);
+    // Only the keys given are in the chain: a Gemini key without a Cloudflare one.
+    expect(talkChain("gemini", { ...all, cloudflare: false, local: false })).toEqual([
+      "gemini",
       "nemotron",
       "free",
       "claude",
@@ -43,6 +49,9 @@ describe("every try in the log", () => {
       "Nemotron free (nvidia/nemotron-x) failed after 20.0 s: too slow",
     );
     expect(tryLine("claude", "", 3_140)).toBe("Claude Code in 3.1 s");
+    expect(tryLine("cloudflare", "@cf/openai/gpt-oss-20b", 2_400, undefined, 1_150)).toBe(
+      "Cloudflare free (@cf/openai/gpt-oss-20b) in 2.4 s, first words after 1.1 s",
+    );
   });
 });
 

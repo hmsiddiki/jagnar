@@ -12,6 +12,7 @@ vi.mock("$lib/stores/runner.svelte", () => ({ runner: { running: false } }));
 
 const {
   talkerOf,
+  clockLine,
   localNemotronOffered,
   nemotronSetup,
   cloudflareSetup,
@@ -34,15 +35,18 @@ describe("who talks for the voice", () => {
     expect(talkerOf(undefined, {})).toBe("claude");
   });
 
-  it("Automatic is Cloudflare free without an NVIDIA key but with a Cloudflare account (owner 2026-12-21)", () => {
+  it("Automatic goes by the keys given, quickest first: Cloudflare, Gemini, Nemotron (owner 2026-12-21)", () => {
     expect(talkerOf({ thinker: "" }, { nvidiaKey: false, claude: true, cloudflareUrl: CF_URL })).toBe("cloudflare");
-    expect(talkerOf({ thinker: "" }, { nvidiaKey: true, claude: true, cloudflareUrl: CF_URL })).toBe("nemotron");
+    expect(talkerOf({ thinker: "" }, { nvidiaKey: true, claude: true, cloudflareUrl: CF_URL })).toBe("cloudflare");
+    expect(talkerOf({ thinker: "" }, { nvidiaKey: true, geminiKey: true, claude: true })).toBe("gemini");
+    expect(talkerOf({ thinker: "" }, { geminiKey: true, cloudflareUrl: CF_URL })).toBe("cloudflare");
+    expect(talkerOf({ thinker: "gemini" }, {})).toBe("gemini");
     expect(talkerOf({ thinker: "" }, { nvidiaKey: false, claude: true, cloudflareUrl: "" })).toBe("claude");
     expect(talkerOf({ thinker: "cloudflare" }, {})).toBe("cloudflare");
   });
 
-  it("the fallback order is Nemotron, Cloudflare, the free models, local, paid", () => {
-    expect(TALK_ORDER).toEqual(["nemotron", "cloudflare", "free", "local", "claude"]);
+  it("the fallback order is quickest first: Cloudflare, Gemini, Nemotron, the free models, local, paid", () => {
+    expect(TALK_ORDER).toEqual(["cloudflare", "gemini", "nemotron", "free", "local", "claude"]);
   });
 
   it("Cloudflare free is one Workers AI model on This PC's account address, streamed with the voice's wait", () => {
@@ -408,5 +412,15 @@ describe("Try Cloudflare (Settings, Voice)", () => {
     expect(r.ok).toBe(false);
     expect(r.text).toMatch(/Settings, Models, Cloudflare Workers AI/);
     expect(callThisPc.mock.calls.some((c) => c[0] === "core_decide")).toBe(false);
+  });
+});
+
+describe("the talker knows the time", () => {
+  it("gets the computer's date and time every turn", () => {
+    const line = clockLine(new Date(2026, 11, 21, 7, 53));
+    expect(line).toContain("Monday");
+    expect(line).toContain("21 December 2026");
+    expect(line).toMatch(/7:53\s?am/i);
+    expect(line).toContain("never say you have no clock");
   });
 });

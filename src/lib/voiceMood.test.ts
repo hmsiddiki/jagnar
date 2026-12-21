@@ -24,9 +24,11 @@ describe("voice personality (M1)", () => {
   it("puts a heard mood to the model lightly, and nothing when unsure", () => {
     expect(moodLine("happy")).toContain("sounded just now (from its sound, not their words): happy.");
     expect(moodLine("low")).toContain("maybe tired (not sure)");
-    expect(moodLine("sad")).toContain("at most once in this talk");
-    expect(moodLine("sad")).toContain("never as a diagnosis");
-    expect(moodLine("sad")).toContain("their words win");
+    expect(moodLine("sad")).toContain("At most once in a talk");
+    // Owner 2026-12-21: sworn at, the voice said "your voice sounds super happy, so I'm rolling with that".
+    expect(moodLine("happy")).toContain("never say how their voice sounds");
+    expect(moodLine("happy")).toContain("angry, rude or upset words mean they are not happy");
+    expect(moodLine("sad")).toContain("their words always win");
     for (const none of [null, undefined, "", "neutral", 3]) expect(moodLine(none)).toBe("");
   });
 
