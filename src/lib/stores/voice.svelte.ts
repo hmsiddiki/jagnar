@@ -111,6 +111,9 @@ export type VoiceSettings = {
   learn_misheard?: boolean;
   /** The misheard words learned so far (the user sees and deletes them in Settings, Voice). */
   misheard?: Misheard[];
+  /** PLAN-VOICE-HANDS 16: short notes the judge wrote when it fixed a turn, newest first (hints, never rules; the user
+   * sees and deletes them in Settings, Voice). */
+  notes?: JudgeNote[];
   /** Names and words the user says that a listener may not know ("Dhaka Post"): hints for online hearing. */
   hear_names?: string[];
   /** Per microphone + speaker pair ("mic | speaker"): the voice check's settings, numbers and when (V5). */
@@ -198,6 +201,51 @@ export const LEARN_SYSTEM = learnSystem(false);
  * The words the listener mishears for the user, for the voice's prompt: only while "Learn the words I'm misheard on"
  * is on. A hint read by meaning, never a word swap: the words may be meant as they were heard.
  */
+/** A note the judge wrote: the words, and when (ms since 1970). */
+export type JudgeNote = { text: string; at: number };
+
+/** How many judge notes are kept, and how long one may be. */
+export const NOTES_KEPT = 12;
+export const NOTE_MAX = 160;
+
+/**
+ * The notes with a new one first (PLAN-VOICE-HANDS 16): cleaned and cut short; a note about the same thing (most of its
+ * words in common with one kept) takes that one's place instead of adding one; at most NOTES_KEPT, newest first.
+ */
+export function withNote(notes: JudgeNote[] | undefined, text: string, at: number): JudgeNote[] {
+  let t = text.replace(/\s+/g, " ").trim();
+  if (t.length > NOTE_MAX) t = `${t.slice(0, NOTE_MAX - 1).trimEnd()}…`;
+  const kept = notes ?? [];
+  if (!t) return kept;
+  return [{ text: t, at }, ...kept.filter((n) => !sameNote(n.text, t))].slice(0, NOTES_KEPT);
+}
+
+/** Two notes about the same thing: at least 60% of the shorter one's words are in the other. */
+function sameNote(a: string, b: string): boolean {
+  const words = (t: string) => new Set(t.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
+  const x = words(a);
+  const y = words(b);
+  const small = Math.min(x.size, y.size);
+  if (small === 0) return false;
+  let common = 0;
+  for (const w of x) if (y.has(w)) common++;
+  return common / small >= 0.6;
+}
+
+/** The judge's notes for the talker and the judge, every turn: newest first, short, hints only. */
+export function notesForVoice(notes: JudgeNote[] | undefined): string {
+  const list = (notes ?? []).slice(0, NOTES_KEPT);
+  return list.length
+    ? `\nNotes from earlier fixes (newest first; hints to go by, not rules):\n${list.map((n) => `- ${n.text}`).join("\n")}`
+    : "";
+}
+
+/** The note a judge's reply carries ("note"), or "". */
+export function noteOf(raw: string): string {
+  const v = replyObject(raw);
+  return v && typeof v.note === "string" ? v.note.trim() : "";
+}
+
 export function misheardForVoice(s: Pick<VoiceSettings, "learn_misheard" | "misheard"> | undefined): string {
   const list = s?.learn_misheard ? (s.misheard ?? []) : [];
   if (!list.length) return "";
@@ -811,6 +859,12 @@ class Voice {
     } catch (e) {
       this.error = plainGate(String(e));
     }
+  }
+
+  /** PLAN-VOICE-HANDS 16: forgets one judge note (by when it was written), or all of them with no time given. */
+  forgetNote(at?: number): Promise<void> {
+    const notes = this.status?.settings.notes ?? [];
+    return this.set({ notes: at === undefined ? [] : notes.filter((n) => n.at !== at) });
   }
 
   #lastOnlineNote = 0;
@@ -1536,7 +1590,7 @@ class Voice {
     const strong = asking ? `\nA stronger model can be asked: ${asking.name}.` : "";
     const prompt = `${manner}${mood}${stay}${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said; bring it up only when the user asks about it or about that work):\n${chat}\n` : ""}\nThe user's language: ${language}.\n${clockLine(new Date())}${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
 What you can open in the app (id: what it opens):
-${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? (this.pending.act === "question" ? `\nYou asked the user a question with choices (${(this.pending.options ?? []).join("; ") || "their own words"}): ${this.pending.question}` : `\nYou asked the user (yes/no): ${this.pending.question}`) : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${facts ? "" : searchLine(this.status?.settings.search, this.have.searchKey)}${this.have.cloudflareUrl ? "\nPictures: set up (free through Cloudflare, saved in the project's pictures folder)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe ? `\nAbout the user (their memory):\n${aboutMe}` : ""}${misheardForVoice(this.status?.settings)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}${strong}
+${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? (this.pending.act === "question" ? `\nYou asked the user a question with choices (${(this.pending.options ?? []).join("; ") || "their own words"}): ${this.pending.question}` : `\nYou asked the user (yes/no): ${this.pending.question}`) : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${facts ? "" : searchLine(this.status?.settings.search, this.have.searchKey)}${this.have.cloudflareUrl ? "\nPictures: set up (free through Cloudflare, saved in the project's pictures folder)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe ? `\nAbout the user (their memory):\n${aboutMe}` : ""}${misheardForVoice(this.status?.settings)}${notesForVoice(this.status?.settings.notes)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}${strong}
 The user says now: ${text}${
       recalled
         ? `
@@ -1647,13 +1701,16 @@ The user says now: ${text}${
     const [talkBy, talkFell] = [this.lastBy, this.lastFell];
     const j = await this.#think(
       VOICE_SYSTEM,
-      `${prompt}\n${note}`,
+      `${prompt}\n${note}\n${TEACH}`,
       `t${turn}-${Date.now()}`,
       true,
       false,
       true,
       "judge",
     );
+    // PLAN-VOICE-HANDS 16: what the judge wrote down for next time is kept (a failure to keep it is never in the way).
+    const learned = noteOf(j.raw);
+    if (learned) void this.set({ notes: withNote(this.status?.settings.notes, learned, Date.now()) }).catch(() => {});
     this.lastBy = talkerDid && talkBy ? `${this.lastBy} decided (${talkBy} ${talkerDid})` : `${this.lastBy} decided`;
     this.lastFell = [talkerDid ? talkFell : "", this.lastFell].filter(Boolean).join("; ");
     return j;
@@ -2126,6 +2183,9 @@ export function troubleOf(raw: string): string {
 export function stepInNote(why: string, talkerSaid: string): string {
   return `(The judge steps in on this turn: ${why}. Read the last turns, work out what the user wants and reply yourself with the right "do"; your reply replaces the quick talker's${talkerSaid ? `, which said: "${talkerSaid}"` : ""}. Never reply with "pass".)`;
 }
+
+/** Told to the judge with every turn it takes: what to write down so the talker does better next time. */
+export const TEACH = `(When the quick talker got this wrong or did not know something worth keeping, add "note":"..." to your reply: one short line for next time, like "when the user says X they mean Y" or "Dhaka Post is a news site", in English, with no private details such as passwords or numbers. No note when there is nothing to learn.)`;
 
 /** Told to the judge with a turn the talker passed on. */
 export function judgeNote(line: string): string {

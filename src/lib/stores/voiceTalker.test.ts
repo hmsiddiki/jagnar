@@ -44,7 +44,9 @@ describe("who talks for the voice", () => {
   });
 
   it("a talker picked by hand wins over everything", () => {
-    expect(talkerOf({ thinker: "nemotron" }, { geminiKey: true, claude: true, cloudflareUrl: CF_URL })).toBe("nemotron");
+    expect(talkerOf({ thinker: "nemotron" }, { geminiKey: true, claude: true, cloudflareUrl: CF_URL })).toBe(
+      "nemotron",
+    );
     expect(talkerOf({ thinker: "gemini" }, { cloudflareUrl: CF_URL })).toBe("gemini");
     expect(talkerOf({ thinker: "cloudflare" }, {})).toBe("cloudflare");
   });
@@ -590,6 +592,56 @@ describe("the talker passes every action to the judge (PLAN-VOICE-HANDS 14)", ()
     expect(nearlySame("open dhaka post", "close the window now")).toBe(false);
     expect(nearlySame("stop", "stop")).toBe(false);
     expect(nearlySame("ঢাকা পোস্ট খোলো", "ঢাকা পোস্ট খোলো")).toBe(true);
+  });
+
+  it("the judge's note for next time is kept, and every turn after carries the notes to the talker and the judge", async () => {
+    const saved: unknown[] = [];
+    const { calls } = fakes(
+      () => '{"do":"pc","act":"open_url","target":"https://dhaka.example","say":"Opening."}',
+      () =>
+        '{"do":"pc","act":"open_url","target":"https://www.dhakapost.com","say":"Opening Dhaka Post.","note":"Dhaka Post is a news site: www.dhakapost.com"}',
+    );
+    const answer = callThisPc.getMockImplementation()!;
+    callThisPc.mockImplementation(async (cmd: string, a: { values?: { notes?: unknown } }) => {
+      if (cmd === "voice_set") {
+        saved.push(a.values!.notes);
+        const st = voice.status as unknown as { settings: Record<string, unknown> };
+        return { ...st, settings: { ...st.settings, ...a.values } };
+      }
+      return answer(cmd, a);
+    });
+    await voice.respond("open Dhaka Post", "");
+    await Promise.resolve();
+    expect(calls[1].prompt).toContain('add "note"');
+    expect(saved).toHaveLength(1);
+    expect((saved[0] as { text: string }[])[0].text).toBe("Dhaka Post is a news site: www.dhakapost.com");
+    await voice.respond("what is the news today", "");
+    expect(calls.at(-1)!.prompt).toContain("Notes from earlier fixes");
+    expect(calls.at(-1)!.prompt).toContain("- Dhaka Post is a news site: www.dhakapost.com");
+    // Forgotten from Settings, Voice: gone from what is saved.
+    await voice.forgetNote((saved[0] as { at: number }[])[0].at);
+    expect(saved.at(-1)).toEqual([]);
+  });
+
+  it("notes: newest first, a fix about the same thing takes its place, cut short, at most NOTES_KEPT", async () => {
+    const { withNote, notesForVoice, NOTES_KEPT, NOTE_MAX } = await import("./voice.svelte");
+    let notes = withNote([], "Dhaka Post is a news site", 1);
+    notes = withNote(notes, "when the user says keep going they mean keep listening", 2);
+    expect(notes.map((n) => n.text)).toEqual([
+      "when the user says keep going they mean keep listening",
+      "Dhaka Post is a news site",
+    ]);
+    // The same fix again updates its note (moved first) instead of adding one.
+    notes = withNote(notes, "Dhaka Post is a news site, www.dhakapost.com", 3);
+    expect(notes.map((n) => n.at)).toEqual([3, 2]);
+    expect(withNote(notes, "   ", 4)).toBe(notes);
+    expect(withNote([], "x ".repeat(200), 5)[0].text.length).toBe(NOTE_MAX);
+    let many = notes;
+    for (let i = 0; i < 30; i++) many = withNote(many, `topic${i} means thing${i}`, 10 + i);
+    expect(many).toHaveLength(NOTES_KEPT);
+    expect(many[0].at).toBe(39);
+    expect(notesForVoice([])).toBe("");
+    expect(notesForVoice(many).split("\n").length).toBe(NOTES_KEPT + 2);
   });
 
   it("one model in both roles answers the turn as before (no pass, no second call)", async () => {

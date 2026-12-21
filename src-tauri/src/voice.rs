@@ -808,6 +808,8 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
     // on this computer when "local". Set here: one more key in the literal above passes json!'s recursion limit.
     v["judge"] = json!("");
     v["judge_model"] = json!("");
+    // PLAN-VOICE-HANDS 16: the judge's notes for the talker, newest first.
+    v["notes"] = json!([]);
     if let Some(Value::Object(saved)) = all.get(SETTINGS_KEY) {
         for (k, val) in saved {
             v[k] = val.clone();
@@ -1500,6 +1502,7 @@ mod tests {
         assert_eq!(v["thinker"], "", "Automatic");
         assert_eq!(v["judge"], "", "Automatic");
         assert_eq!(v["judge_model"], "");
+        assert_eq!(v["notes"], json!([]));
         assert_eq!(v["worker"], "auto");
         assert_eq!(v["ask_paid"], true);
         assert_eq!(v["talk_model"], "");

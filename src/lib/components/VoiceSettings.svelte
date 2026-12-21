@@ -485,8 +485,8 @@
         <span>
           <strong>Voice talks with</strong>
           <span class="muted">
-            The model you talk with: it answers plain talk; what to do is decided by the model below, real jobs go
-            to the worker.
+            The model you talk with: it answers plain talk; what to do is decided by the model below, real jobs go to
+            the worker.
             {#if thinkers}Now: {talkingNow}.{/if}
             {#if suggested && thinkerOf(s) !== suggested}
               Suggested here: {thinkers?.suggest.why}
@@ -808,6 +808,25 @@
             <button type="button" class="link" onclick={() => set({ misheard: [] })}>Forget them all</button>
           </div>
         {/if}
+      {/if}
+      {#if s.notes?.length}
+        <div class="misheard">
+          <span class="muted small"
+            >Notes the deciding model wrote when it fixed a turn (newest first; hints for the voice, never rules):</span
+          >
+          {#each s.notes as n (n.at)}
+            <span class="pair"
+              >{n.text}
+              <button
+                type="button"
+                class="link"
+                aria-label={`Forget the note "${n.text}"`}
+                onclick={() => voice.forgetNote(n.at)}>Forget</button
+              ></span
+            >
+          {/each}
+          <button type="button" class="link" onclick={() => voice.forgetNote()}>Forget all notes</button>
+        </div>
       {/if}
       <label class="row">
         <span>
