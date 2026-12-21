@@ -1311,11 +1311,22 @@ pub fn run(opts: Options) -> Result<(), String> {
 
 /// The speaker in use: the chosen one, or the system's default.
 fn speaker_name(s: &Settings) -> String {
-    if s.speaker.is_empty() {
+    let wanted = speaker_of(s);
+    if wanted.is_empty() {
         audio::default_names().1
     } else {
-        s.speaker.clone()
+        wanted
     }
+}
+
+/// The speaker to open: the one chosen in Settings; with none chosen and no microphone chosen either, the call output
+/// of the headset whose microphone is followed (`audio::following_speaker`), else "" (the system's default).
+fn speaker_of(s: &Settings) -> String {
+    if !s.speaker.is_empty() || !s.mic.is_empty() {
+        return s.speaker.clone();
+    }
+    let (din, dout) = audio::default_names();
+    audio::following_speaker(&audio::input_names(), &audio::output_names(), &din, &dout)
 }
 
 /// How often the live watch looks at the last minute, and how soon an issue may be told again.
@@ -1461,7 +1472,7 @@ fn new_out(s: &Settings, no_speaker: bool, rate: i32) -> Out {
             until: Instant::now(),
         };
     }
-    match Playing::start(&s.speaker, rate) {
+    match Playing::start(&speaker_of(s), rate) {
         Ok(p) => Out::Real(p),
         Err(e) => {
             emit(json!({"ev": "error", "msg": e}));
@@ -1768,7 +1779,7 @@ pub fn say(models: &Path, text: &str, s: &Settings, to_file: Option<&Path>) -> R
             return Err("cannot write the sound file".into());
         }
     } else {
-        let mut p = Playing::start(&s.speaker, mouth.rate())?;
+        let mut p = Playing::start(&speaker_of(s), mouth.rate())?;
         p.push(&all);
         while !p.done() {
             std::thread::sleep(Duration::from_millis(50));

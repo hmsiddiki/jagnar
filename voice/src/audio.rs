@@ -93,6 +93,31 @@ pub fn following_mic(inputs: &[String], default_in: &str, default_out: &str) -> 
         .unwrap_or_else(|| default_in.to_string())
 }
 
+/// With no speaker chosen in Settings, while the headset's own microphone is followed (`following_mic`): that
+/// headset's call output ("Headset (AWEI T80 Hands-Free)"). A Bluetooth headset whose microphone is open switches to
+/// its call mode, and its stereo output ("Headphones (AWEI T80)", Windows' default) goes silent: the voice answered
+/// and nothing was heard (owner 2026-12-21). "" = the system's default, as before.
+pub fn following_speaker(
+    inputs: &[String],
+    outputs: &[String],
+    default_in: &str,
+    default_out: &str,
+) -> String {
+    if following_mic(inputs, default_in, default_out) == default_in {
+        return String::new();
+    }
+    let out = product_of(default_out);
+    let same: Vec<&String> = outputs
+        .iter()
+        .filter(|o| o.as_str() != default_out && product_of(o) == out)
+        .collect();
+    same.iter()
+        .find(|o| o.to_lowercase().contains("hands-free"))
+        .or_else(|| same.iter().find(|o| o.to_lowercase().starts_with("headset")))
+        .map(|o| o.to_string())
+        .unwrap_or_default()
+}
+
 pub fn input_names() -> Vec<String> {
     let host = cpal::default_host();
     host.input_devices()
@@ -894,6 +919,29 @@ impl Playing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_headsets_call_output_is_used_while_its_microphone_is() {
+        let inputs = vec![
+            "Microphone Array (AMD Audio Device)".to_string(),
+            "Headset (AWEI T80)".to_string(),
+        ];
+        let outputs = vec![
+            "Speaker (Realtek(R) Audio)".to_string(),
+            "Headphones (AWEI T80)".to_string(),
+            "Headset (AWEI T80 Hands-Free)".to_string(),
+            "G27FC (NVIDIA High Definition Audio)".to_string(),
+        ];
+        let din = "Microphone Array (AMD Audio Device)";
+        assert_eq!(
+            following_speaker(&inputs, &outputs, din, "Headphones (AWEI T80)"),
+            "Headset (AWEI T80 Hands-Free)"
+        );
+        // The laptop's own speaker: its microphone is the default, the speaker stays the default.
+        assert_eq!(following_speaker(&inputs, &outputs, din, "Speaker (Realtek(R) Audio)"), "");
+        // Already on the call output: stays as it is.
+        assert_eq!(following_speaker(&inputs, &outputs, din, "Headset (AWEI T80 Hands-Free)"), "");
+    }
 
     #[test]
     fn mic_health_counts_only_real_sound() {

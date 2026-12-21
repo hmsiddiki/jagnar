@@ -401,7 +401,9 @@ export function cloudflareSetup(url: string, model: string) {
   const name = model.trim() || CLOUDFLARE_TALK;
   return {
     endpoints: [{ id: "cloudflare", kind: "openai", url }],
-    models: [{ id: `cloudflare/${name}`, local: false, free: true, idleSecs: TALK_TIMEOUT_MS / 1000 }],
+    // Brief thinking with room for the answer: Cloudflare's default cap (256 tokens) was used up by gpt-oss's thinking
+    // on a voice turn, leaving an empty answer (measured 2026-12-21: low effort answered right in 0.9-1.1 s).
+    models: [{ id: `cloudflare/${name}`, local: false, free: true, thinkLow: true, idleSecs: TALK_TIMEOUT_MS / 1000 }],
   };
 }
 

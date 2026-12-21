@@ -33,6 +33,10 @@ pub struct Candidate {
     /// included, is waited for; one that went quiet is left for the next talker).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_secs: Option<u32>,
+    /// `true`: think briefly, with room for the answer after the thinking (the voice's Cloudflare gpt-oss: its default
+    /// cap of 256 tokens was used up by the thinking on a voice turn, leaving an empty answer; 2026-12-21).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub think_low: Option<bool>,
 }
 
 impl Candidate {
@@ -41,6 +45,7 @@ impl Candidate {
         match (self.think, self.think_budget) {
             (Some(false), _) => crate::llm::Think::Off,
             (_, Some(n)) if n > 0 => crate::llm::Think::Budget(n),
+            _ if self.think_low == Some(true) => crate::llm::Think::Low,
             _ => crate::llm::Think::Default,
         }
     }
@@ -426,6 +431,7 @@ mod tests {
             think: None,
             think_budget: None,
             idle_secs: None,
+            think_low: None,
         };
         Setup {
             endpoints: vec![
@@ -509,6 +515,7 @@ mod tests {
             think: None,
             think_budget: None,
             idle_secs: None,
+            think_low: None,
         });
         assert!(s.check().is_err());
         assert!(Setup::default().check().is_err());
@@ -546,5 +553,11 @@ mod tests {
         crate::llm::thinking_fields(&mut body, crate::llm::Think::Budget(1024));
         assert_eq!(body["chat_template_kwargs"]["enable_thinking"], true);
         assert_eq!(body["reasoning_budget"], 1024);
+        let low: Candidate = serde_json::from_str(r#"{"id":"cloudflare/x","thinkLow":true}"#).unwrap();
+        assert_eq!(low.thinking(), crate::llm::Think::Low);
+        let mut body = serde_json::json!({"model": "x"});
+        crate::llm::thinking_fields(&mut body, crate::llm::Think::Low);
+        assert_eq!(body["reasoning_effort"], "low");
+        assert_eq!(body["max_tokens"], 2048);
     }
 }

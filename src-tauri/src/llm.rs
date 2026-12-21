@@ -671,6 +671,9 @@ pub enum Think {
     Off,
     /// Thinking on, cut off after this many tokens (NVIDIA's `reasoning_budget`), so a voice turn stays quick.
     Budget(u32),
+    /// Brief thinking ("reasoning_effort": "low") and room for the answer after it (Cloudflare's gpt-oss stops at 256
+    /// tokens by default, thinking included).
+    Low,
 }
 
 /// The request fields for `think`; servers that refuse them are asked again without them.
@@ -682,6 +685,10 @@ pub fn thinking_fields(body: &mut Value, think: Think) {
             body["chat_template_kwargs"] =
                 json!({ "enable_thinking": true, "reasoning_budget": n });
             body["reasoning_budget"] = json!(n);
+        }
+        Think::Low => {
+            body["reasoning_effort"] = json!("low");
+            body["max_tokens"] = json!(2048);
         }
     }
 }
