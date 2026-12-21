@@ -619,18 +619,21 @@
     if (r.do === "search") {
       // S6: fresh facts with the user's own search key, then the same question again with them (one search only).
       if (facts) return void voice.speak("I could not find that in the search results.", true).catch(() => {});
-      // No search service set: asked first, then opened in the user's own browser on their yes.
-      const inBrowser = browserSearch(String(voice.status?.settings.search ?? ""), r.query);
-      if (inBrowser) {
+      // The voice cannot search itself (no service set, no key, refused, no network): asked first, then opened in the
+      // user's own browser on their yes.
+      const askBrowser = () => {
+        const inBrowser = browserSearch(r.query);
+        if (!inBrowser) return void voice.speak("What shall I search for?", true).catch(() => {});
         voice.pending = { act: "open_url", target: inBrowser.url, question: inBrowser.question };
         return void voice.speak(inBrowser.question, true).catch(() => {});
-      }
+      };
+      if (!String(voice.status?.settings.search ?? "").trim()) return askBrowser();
       try {
         const res = await voice.search(r.query);
         if (!res.count) return void voice.speak(`The search found nothing for ${r.query}.`, true).catch(() => {});
         return spoken(text, res.text);
-      } catch (e) {
-        return void voice.speak(e instanceof Error ? e.message : String(e), true).catch(() => {});
+      } catch {
+        return askBrowser();
       }
     }
     if (r.do === "picture") {
