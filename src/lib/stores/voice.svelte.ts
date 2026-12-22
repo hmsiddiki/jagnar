@@ -34,6 +34,7 @@ import {
   withTimeout,
   type Role,
 } from "$lib/voiceFallback";
+import { SUMMARY_SYSTEM, summaryChain, summaryOf, summaryPrompt, thinForVoice, type VoiceThin } from "$lib/voiceThin";
 import {
   WORK_WHYS,
   handOffSay,
@@ -1683,7 +1684,8 @@ class Voice {
     this.lastBy = "";
     this.lastFell = "";
     this.lastJudge = "";
-    if (r.do === "end") void this.learn();
+    // After a talk: learning, then About me summarised again when it changed (never during a turn, PLAN-VOICE-HANDS 22).
+    if (r.do === "end") void this.learn().then(() => this.summarise());
     return r;
   }
 
@@ -1729,7 +1731,7 @@ class Voice {
     const strong = asking ? `\nA stronger model can be asked: ${asking.name}.` : "";
     const prompt = `${manner}${mood}${stay}${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said; bring it up only when the user asks about it or about that work):\n${chat}\n` : ""}\nThe user's language: ${language}.\n${clockLine(new Date())}${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
 What you can open in the app (id: what it opens):
-${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? (this.pending.act === "question" ? `\nYou asked the user a question with choices (${(this.pending.options ?? []).join("; ") || "their own words"}): ${this.pending.question}` : `\nYou asked the user (yes/no): ${this.pending.question}`) : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${facts ? "" : searchLine(this.status?.settings.search, this.have.searchKey)}${this.have.cloudflareUrl ? "\nPictures: set up (free through Cloudflare, saved in the project's pictures folder)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe ? `\nAbout the user (their memory):\n${aboutMe}` : ""}${misheardForVoice(this.status?.settings)}${notesForVoice(this.status?.settings.notes)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}${strong}
+${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? (this.pending.act === "question" ? `\nYou asked the user a question with choices (${(this.pending.options ?? []).join("; ") || "their own words"}): ${this.pending.question}` : `\nYou asked the user (yes/no): ${this.pending.question}`) : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${facts ? "" : searchLine(this.status?.settings.search, this.have.searchKey)}${this.have.cloudflareUrl ? "\nPictures: set up (free through Cloudflare, saved in the project's pictures folder)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe}${misheardForVoice(this.status?.settings)}${notesForVoice(this.status?.settings.notes)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}${strong}
 The user says now: ${text}${
       recalled
         ? `
@@ -1963,18 +1965,90 @@ The user says now: ${text}${
     }
   }
 
-  #aboutMe = { at: 0, text: "" };
+  #thin: { at: number; value: VoiceThin | null } = { at: 0, value: null };
 
-  /** What About me says, as lines (fetched at most once a minute). */
-  async aboutMe(): Promise<string> {
-    if (Date.now() - this.#aboutMe.at < 60_000) return this.#aboutMe.text;
+  /**
+   * The thin layer (PLAN-VOICE-HANDS 22, owner 2026-12-22): About me summarised (the raw lines, trimmed, until a
+   * summary is made) and the user's regular things, from This PC's core, fetched at most once a minute unless `fresh`.
+   */
+  async thin(fresh = false): Promise<VoiceThin | null> {
+    if (!fresh && this.#thin.at && Date.now() - this.#thin.at < 60_000) return this.#thin.value;
     try {
-      const lines = await callThisPc<string[]>("voice_about_me", {});
-      this.#aboutMe = { at: Date.now(), text: lines.map((l) => `- ${l}`).join("\n") };
+      this.#thin = { at: Date.now(), value: (await callThisPc<VoiceThin | null>("voice_thin", {})) ?? null };
     } catch {
-      this.#aboutMe = { at: Date.now(), text: "" };
+      this.#thin = { at: Date.now(), value: null };
     }
-    return this.#aboutMe.text;
+    return this.#thin.value;
+  }
+
+  /** What every turn carries about the user: the thin layer as prompt lines (never the whole memory). */
+  async aboutMe(): Promise<string> {
+    return thinForVoice(await this.thin());
+  }
+
+  /** A summary of About me is being made now. */
+  summarising = $state(false);
+
+  /**
+   * Makes the About me summary when About me changed since the last one (or none was made yet), in the background:
+   * after a talk, or when the thin layer is shown. Free and local models first, the paid agent last; quiet (never
+   * spoken). Nothing is kept when every model failed: the raw lines go on being used and it is tried again next time.
+   * True when a new summary was kept.
+   */
+  async summarise(): Promise<boolean> {
+    if (this.summarising) return false;
+    this.summarising = true;
+    try {
+      const now = await this.thin(true);
+      if (!now?.stale) return false;
+      const about = await callThisPc<{ fp: string; lines: string[] } | null>("voice_about_me", {});
+      if (!about?.lines.length) return false;
+      const can = this.#can("judge");
+      const chain = summaryChain(can);
+      const order = [
+        ...chain.filter((t) => !this.#fallbacks.skipped(t)),
+        ...chain.filter((t) => this.#fallbacks.skipped(t)),
+      ];
+      const tries: string[] = [];
+      for (const t of order) {
+        const started = Date.now();
+        try {
+          const a = await this.#thinkWith(
+            t,
+            SUMMARY_SYSTEM,
+            summaryPrompt(about.lines),
+            `summary-${started}`,
+            false,
+            "judge",
+            true,
+          );
+          const summary = summaryOf(a.raw);
+          if (!summary) throw new Error("no summary in its reply");
+          await callThisPc("voice_about_me_summary", { summary, fp: about.fp });
+          if (tries.length)
+            this.logTurn(
+              "",
+              "summary",
+              "About me summarised",
+              tryLine(t, this.#modelOf(t, "judge"), Date.now() - started),
+              tries.join("; "),
+            );
+          await this.thin(true);
+          return true;
+        } catch (e) {
+          tries.push(
+            tryLine(t, this.#modelOf(t, "judge"), Date.now() - started, e instanceof Error ? e.message : String(e)),
+          );
+        }
+      }
+      // A failure goes in the log too, so it can be looked up.
+      if (tries.length) this.logTurn("", "summary", "About me not summarised", "", tries.join("; "));
+      return false;
+    } catch {
+      return false;
+    } finally {
+      this.summarising = false;
+    }
   }
 
   #learning = false;

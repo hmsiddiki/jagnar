@@ -115,6 +115,7 @@ pub mod voice;
 pub mod voice_log;
 pub mod voice_pc;
 pub mod voice_search;
+pub mod voice_thin;
 pub mod voice_think;
 pub mod window_cover;
 

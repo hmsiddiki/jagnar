@@ -2784,16 +2784,23 @@ impl Master {
                 crate::voice_log::mark_learned(&self.dir, args["last"].as_i64().unwrap_or_else(crate::store::now))?;
                 Ok(json!({"added": added, "misheard": misheard}))
             }
-            // What About me says (kept entries only), as short lines for the voice.
+            // The voice's thin layer (PLAN-VOICE-HANDS 22, owner 2026-12-22): About me summarised (the raw lines,
+            // trimmed, until a summary is made) and the regular things, in place of 40 raw About me lines a turn.
+            "voice_thin" => crate::voice_thin::state(
+                &self.dir,
+                &self.db,
+                crate::tasks::now_ms(),
+                &jiff::tz::TimeZone::system(),
+            ),
+            // The About me lines a summary is to be made from, with their fingerprint (made in the window, in the
+            // background, never during a turn).
             "voice_about_me" => {
-                let lines: Vec<String> = crate::memory::list(&self.db, None, false)?
-                    .into_iter()
-                    .filter(|e| e.part() == "me" && e.kind != "skill")
-                    .map(|e| if e.body.is_empty() { e.title } else { format!("{}: {}", e.title, e.body) })
-                    .map(|l| l.chars().take(300).collect())
-                    .take(40)
-                    .collect();
-                Ok(json!(lines))
+                let lines = crate::voice_thin::about_lines(&crate::memory::list(&self.db, None, false)?);
+                Ok(json!({"fp": crate::voice_thin::fingerprint(&lines), "lines": lines}))
+            }
+            "voice_about_me_summary" => {
+                let kept = crate::voice_thin::save_summary(&self.dir, &s(args, "summary"), &s(args, "fp"))?;
+                Ok(json!({"summary": kept}))
             }
             _ => Err(format!("This master does not know the command {cmd}.")),
         }

@@ -8,6 +8,7 @@
   import { settings } from "$lib/stores/settings.svelte";
   import { onMount } from "svelte";
   import VoiceCheck from "./VoiceCheck.svelte";
+  import VoiceKnows from "./VoiceKnows.svelte";
   import { brain } from "$lib/stores/brain.svelte";
   import { guides } from "$lib/stores/guides.svelte";
   import {
@@ -865,6 +866,7 @@
           <button type="button" class="link" onclick={() => voice.forgetNote()}>Forget all notes</button>
         </div>
       {/if}
+      <VoiceKnows />
       <label class="row">
         <span>
           <strong>Names and words to listen for</strong>

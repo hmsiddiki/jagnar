@@ -21,6 +21,7 @@
   import { shownMachine } from "$lib/remote";
   import IconButton from "./IconButton.svelte";
   import MemoryDiskPanel from "./MemoryDiskPanel.svelte";
+  import VoiceKnows from "./VoiceKnows.svelte";
 
   const KINDS: { id: MemoryEntry["kind"]; label: string; hint: string }[] = [
     { id: "rule", label: "Rule", hint: "Always followed (sent with every request)" },
@@ -285,6 +286,8 @@
 
   {#each groups as g (g.id)}
     <h3 class="group">{g.label} <span class="muted">({g.entries.length})</span></h3>
+    <!-- PLAN-VOICE-HANDS 22: beside About me, what the voice takes from it every turn (the voice is This PC's). -->
+    {#if g.id === "me" && shownMachine() === null}<VoiceKnows watch={entries} />{/if}
     {#each g.entries as e (e.id)}
       <div class="entry">
         <div class="head">
@@ -307,6 +310,8 @@
           : "No entries yet. Add things about you and how you work, and your tools and models. Open a project to add entries for it."}
     </p>
   {/each}
+
+  {#if shownMachine() === null && !groups.some((g) => g.id === "me")}<VoiceKnows watch={entries} />{/if}
 
   <h3>Try it</h3>
   <p class="muted">Write a request to see exactly what an agent would get from your memory with it.</p>
