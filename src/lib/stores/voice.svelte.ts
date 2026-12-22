@@ -95,6 +95,7 @@ import {
   WORK_WHYS,
   handOffSay,
   paidLimited,
+  projectSeat,
   screenHandOff,
   sentLine,
   workerBrief,
@@ -1202,32 +1203,35 @@ class Voice {
 
   /**
    * PLAN-VOICE-HANDS 26: "write a plan for X in project Y" goes to the worker as a job in the found project (or the
-   * open one), as other work does; the voice never writes plans itself. The project's folder and kept summary go with
-   * it only when that worker may get project details (PLAN-VOICE-HANDS 25: the paid agent by default, not the free
-   * models). Gives the project, the brief and the seat, or the words to say when it cannot be handed over.
+   * open one), as other work does; the voice never writes plans itself. The worker starts inside the project, so only a
+   * worker allowed project details takes it (PLAN-VOICE-HANDS 25: the paid agent by default, not the free models): the
+   * other seat when the chosen one is not allowed, else it is said. The folder and kept summary go with it. Gives the project, the brief and the seat, or the words to say when it cannot be handed over.
    */
   planHandOff(
     r: Extract<AddReply, { do: "plan" }>,
     open: { id: string; name: string } | null,
-    seat: WorkerSeat | { none: string } = this.seat(),
+    chosen: WorkerSeat | { none: string } = this.seat(),
+    have: WorkHave = this.workHave(),
   ): { projectId: string; brief: string; seat: WorkerSeat } | { say: string } {
     const { item, missing } = aboutOf(r.about, this.known);
     if (missing)
       return { say: `I have not found ${missing} in this talk yet. Name it once more and I will look it up.` };
     const projectId = projectIdOf(item) ?? open?.id ?? "";
     if (!projectId) return { say: "Which project is the plan for? Name it and I will look it up." };
-    if (!("kind" in seat)) return { say: `I cannot hand this over: ${seat.none}` };
+    if (!("kind" in chosen)) return { say: `I cannot hand this over: ${chosen.none}` };
+    // The worker starts inside the project folder, so only a worker allowed project details may take it.
+    const seat = projectSeat(chosen, projectModelsOf(this.status?.settings), have);
+    if (!("kind" in seat)) {
+      this.logTurn(r.job, "plan", `not handed over: ${seat.none}`);
+      return { say: `I cannot hand this over: ${seat.none}` };
+    }
     const found = this.known.find((k) => k.kind === "project" && k.id === projectId);
     const name = found?.name ?? item?.name ?? (open?.id === projectId ? open.name : projectId);
-    const allowed = projectModelsOf(this.status?.settings).includes(seat.kind === "paid" ? "claude" : "free");
-    const job = planJob(r.job, { name, folder: found?.folder ?? found?.detail, summary: found?.summary }, allowed);
-    const brief = workerBrief({ job, why: "plan", talk: allowed ? this.history : [], windows: this.lastWindows });
-    const carried = !allowed
-      ? `no project details: ${seat.name} is not allowed them`
-      : found?.summary
-        ? "with its folder and summary"
-        : "with its folder";
-    this.logTurn(r.job, "plan", `${sentLine(seat, "plan")}: project ${name} (id ${projectId}), ${carried}`);
+    const job = planJob(r.job, { name, folder: found?.folder ?? found?.detail, summary: found?.summary }, true);
+    const brief = workerBrief({ job, why: "plan", talk: this.history, windows: this.lastWindows });
+    const carried = found?.summary ? "with its folder and summary" : "with its folder";
+    const swapped = seat.kind === chosen.kind ? "" : ` (${chosen.name} is not allowed project details)`;
+    this.logTurn(r.job, "plan", `${sentLine(seat, "plan")}: project ${name} (id ${projectId}), ${carried}${swapped}`);
     return { projectId, brief, seat };
   }
 

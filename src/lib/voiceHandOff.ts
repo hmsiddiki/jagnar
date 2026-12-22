@@ -94,6 +94,28 @@ export function workerBrief(a: {
     .join("\n\n");
 }
 
+/**
+ * A job that starts inside a project (a plan for it) goes only to a worker allowed project details (Settings, Voice;
+ * PLAN-VOICE-HANDS 25): a worker starting in the folder can read every file there, so leaving the folder and summary
+ * out of the brief is not enough. The chosen seat when allowed, else the other seat when it is allowed and free to
+ * work, else why nobody can.
+ */
+export function projectSeat(
+  seat: WorkerSeat,
+  allowed: readonly Talker[],
+  have: WorkHave,
+): WorkerSeat | { none: string } {
+  const ok = (k: WorkerSeat["kind"]) => allowed.includes(k === "paid" ? "claude" : "free");
+  if (ok(seat.kind)) return seat;
+  if (seat.kind === "free" && ok("paid") && have.paid && !have.paidLimited)
+    return { kind: "paid", agentId: have.paid.id, name: have.paid.name };
+  if (seat.kind === "paid" && ok("free") && have.free)
+    return { kind: "free", agentId: "jagnar", name: "the free models" };
+  return {
+    none: `${seat.name} is not allowed project details (Settings, Voice), and no allowed worker is free for it.`,
+  };
+}
+
 /** The spoken line when a job is handed over. */
 export function handOffSay(why: HandOffWhy, seat: WorkerSeat): string {
   const to = seat.kind === "paid" ? seat.name : "the free models";

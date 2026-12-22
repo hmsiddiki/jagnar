@@ -296,17 +296,26 @@ describe("a plan request goes to the worker with the found project (PLAN-VOICE-H
     expect(f.log.at(-1)?.said).toContain("with its folder and summary");
   });
 
-  it("a worker not allowed project details gets the job without the folder or summary", () => {
+  it("a worker not allowed project details never starts in the project: an allowed worker takes it, or it is said", () => {
     const f = pc();
-    const h = voice.planHandOff(plan, null, free);
+    const both = { paid: { id: "claude-code", name: "Claude Code" }, paidLimited: false, free: true };
+    // The free models are not allowed by default: the paid agent (allowed) takes the plan, with the details.
+    const h = voice.planHandOff(plan, null, free, both);
     if ("say" in h) throw new Error(h.say);
+    expect(h.seat).toEqual(paid);
     expect(h.projectId).toBe("p1");
-    expect(h.brief).not.toContain("A voice-first editor.");
-    expect(h.brief).not.toContain("/p/jagnar");
-    expect(f.log.at(-1)?.said).toContain("not allowed");
-    // Allowed in Settings, Voice: it gets them.
+    expect(h.brief).toContain("A voice-first editor.");
+    // No allowed worker (no paid agent, or it is at its limit): nothing starts in the project folder, it is said.
+    const none = voice.planHandOff(plan, null, free, { paidLimited: false, free: true });
+    expect(none).toMatchObject({ say: expect.stringContaining("not allowed project details") });
+    expect(voice.planHandOff(plan, null, free, { ...both, paidLimited: true })).toMatchObject({
+      say: expect.stringContaining("not allowed project details"),
+    });
+    expect(f.log.at(-1)?.said ?? "").not.toContain("sent to the free models");
+    // Allowed in Settings, Voice: the free models get it, with the details.
     voice.status = { running: true, settings: { on: true, project_models: ["claude", "free"] } } as never;
-    const g = voice.planHandOff(plan, null, free);
+    const g = voice.planHandOff(plan, null, free, both);
+    expect("seat" in g && g.seat).toEqual(free);
     expect("brief" in g && g.brief).toContain("A voice-first editor.");
   });
 
