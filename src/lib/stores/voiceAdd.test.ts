@@ -183,6 +183,21 @@ describe("the voice's adding replies (PLAN-VOICE-HANDS 26)", () => {
     );
   });
 
+  it("a reminder for the project the user is working in goes with it, found or not (Windows log 2026-12-22)", async () => {
+    const f = pc();
+    voice.known = [];
+    voice.openProject = { id: "p9", name: "fbadds" };
+    expect(VOICE_SYSTEM).toContain('"this project" or "that project" means the project the user is working in');
+    const a = await voice.add(
+      { do: "remind", about: "fbadds", text: "Ad up", at: "2026-12-23 00:00", repeat: "", say: "" },
+      "create a reminder for that project",
+      NOW,
+    );
+    voice.openProject = null;
+    expect(f.tasks).toEqual([expect.objectContaining({ title: "Ad up", projectId: "p9" })]);
+    expect(a.say).toContain("with fbadds");
+  });
+
   it("a reminder with no time readable asks when, adding nothing", async () => {
     const f = pc();
     const a = await voice.add({ do: "remind", about: "", text: "call", at: "later", repeat: "", say: "" }, "", NOW);

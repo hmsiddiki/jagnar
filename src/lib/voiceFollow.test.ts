@@ -56,6 +56,23 @@ describe("the voice follows the chat it started (PLAN-VOICE-HANDS J)", () => {
     expect(s.endsWith("The full answer is in the chat.")).toBe(true);
   });
 
+  it("tables are read as plain lines and a whole answer is read with no cut", () => {
+    const t = "Fewer than half:\n\n| Start | Chats |\n|---|---:|\n| Photo | 5 |\n| Text | 12 |";
+    expect(spokenAnswer(t)).toBe("Fewer than half:\n\nStart: Chats.\nPhoto: 5.\nText: 12.");
+    const long = `${"First part. ".repeat(20)}\n\n${"Second part. ".repeat(60)}`;
+    const all = spokenAnswer(long, Infinity);
+    expect(all).toContain("Second part.");
+    expect(all).not.toContain("The full answer is in the chat.");
+  });
+
+  it("the full answer after a short read is read, and a box only described is not changed (Windows log 2026-12-22)", () => {
+    const f: Follow = { window: "main", read: true, voiceOf: "no" };
+    expect(followLine(f, "")).toContain('the full answer or the rest, reply {"do":"read","back":1}');
+    const yes = followLine({ ...f, voiceOf: "yes" }, "Full answer.");
+    expect(yes).toContain('the full answer or the rest, reply {"do":"read","back":1}');
+    expect(yes).toContain("only say what the box holds or describe it");
+  });
+
   it("the models are told the mode and the box", () => {
     expect(followLine(null, "")).toBe("");
     expect(followLine({ window: "main", read: true, voiceOf: "no" }, "")).toMatch(/read_off/);

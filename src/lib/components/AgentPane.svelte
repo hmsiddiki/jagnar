@@ -662,6 +662,8 @@
     const turn = voice.turn;
     // K4: during a lesson every word is a note for its steps (the model only decides whether it ends).
     if (voice.lesson && !facts) void voice.noteLesson(text).catch(() => {});
+    // The project the user works in counts as found: "this project" puts a reminder or task with it.
+    voice.openProject = project && !project.missing ? { id: project.id, name: project.name } : null;
     const r = await voice.respond(
       text,
       project && !project.missing ? project.name : "",
@@ -884,9 +886,12 @@
       return;
     }
     if (r.do === "read") {
-      // The whole reply, read by the app (the model sees only a shortened preview of the chat).
+      // The whole reply, read by the app (the model sees only a shortened preview of the chat): code left out, marks
+      // and table pipes dropped, nothing cut (Windows log 2026-12-22: a table was read raw).
       const reply = agentReplies().at(-r.back);
-      void voice.speak(reply ?? "There is no reply in the chat to read.", false).catch(() => {});
+      void voice
+        .speak(reply ? spokenAnswer(reply, Infinity) : "There is no reply in the chat to read.", false)
+        .catch(() => {});
       return;
     }
     // PLAN-VOICE-HANDS 30: the answer to "with the project, or on its own": the held reminder or task is added there.

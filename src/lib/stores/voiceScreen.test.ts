@@ -64,6 +64,17 @@ describe("who the voice is", () => {
     expect(VOICE_SYSTEM.split("\n")[1]).toBe(JAGNAR_IDENTITY);
     expect(VOICE_SYSTEM.toLowerCase()).not.toContain("anthropic");
   });
+
+  it("never opens an answer by saying who it is when nobody asked (Windows log 2026-12-22)", async () => {
+    const { JAGNAR_IDENTITY } = await import("./voice.svelte");
+    expect(JAGNAR_IDENTITY).toContain("Never start an answer by saying who you are or who made you unless asked");
+  });
+
+  it("the quick talker passes words meant for the chat and answers that say something is being done now", async () => {
+    const { TALKER_RULE } = await import("./voice.svelte");
+    expect(TALKER_RULE).toContain("anything meant for the chat or the agent in it");
+    expect(TALKER_RULE).toContain("was done or is being done now");
+  });
 });
 
 describe("the voice knows what is open", () => {

@@ -1234,7 +1234,7 @@ class Voice {
     if (r.do === "take_back") return this.#takeBack(heard);
     if (r.do === "place") return this.#place(r.about, heard);
     this.#addTried = true;
-    const found = aboutOf(r.about, this.known);
+    const found = aboutOf(r.about, this.#knownAll());
     const missing = found.missing;
     let item = found.item;
     // PLAN-VOICE-HANDS 30: it could go either way: the user's learned answer for this kind decides, else they are
@@ -1473,7 +1473,7 @@ class Voice {
           : "There is no reminder or task I added just now to move.",
         false,
       );
-    const { item, missing } = aboutOf(about, this.known);
+    const { item, missing } = aboutOf(about, this.#knownAll());
     if (missing)
       return this.#addSays(
         heard,
@@ -1539,7 +1539,7 @@ class Voice {
     chosen: WorkerSeat | { none: string } = this.seat(),
     have: WorkHave = this.workHave(),
   ): { projectId: string; brief: string; seat: WorkerSeat } | { say: string } {
-    const { item, missing } = aboutOf(r.about, this.known);
+    const { item, missing } = aboutOf(r.about, this.#knownAll());
     if (missing)
       return { say: `I have not found ${missing} in this talk yet. Name it once more and I will look it up.` };
     const projectId = projectIdOf(item) ?? open?.id ?? "";
@@ -1690,6 +1690,15 @@ class Voice {
   /** PLAN-VOICE-HANDS 23: projects, plans, tasks, reminders and notes found in this talk, with the heard form each was
    * found by: not looked up again, and a short line each in the following turns' prompts. Cleared when the talk ends. */
   known: (FoundItem & { key: string })[] = [];
+  /** The project the user works in (set by the chat before each turn): counts as found for adding (Windows log 2026-12-22). */
+  openProject: { id: string; name: string } | null = null;
+
+  /** What was found in this talk, with the open project when it is not among it. */
+  #knownAll(): (FoundItem & { key?: string })[] {
+    const o = this.openProject;
+    if (!o || this.known.some((k) => k.kind === "project" && k.id === o.id)) return this.known;
+    return [...this.known, { kind: "project", id: o.id, name: o.name }];
+  }
   /** The "which one did you mean" question asked now: the heard form, the user's words then, and the choices. */
   findAsk: { key: string; words: string; items: FoundItem[]; labels: string[] } | null = null;
   /** A2: a change the voice asked the user about (yes/no in words); done only on their yes. */
@@ -3118,7 +3127,7 @@ export type PcAct = (typeof PC_ACTS)[number];
  * Who the voice is (owner 2026-12-04: asked "who built you", the voice named the company behind its model). The model
  * that thinks for it is the user's choice and never speaks as itself.
  */
-export const JAGNAR_IDENTITY = `Who you are: you are Jagnar, made by the Jagnar Team (jagnar.com). When asked who made you, who built you, who you are or what you are, say that first, in the user's language. Only when asked deeper (which person, who is behind the Jagnar Team, who founded it), say HM Siddiki. Never name a company, model or AI product as your maker or as what you are built on or with, and never say you are any other assistant. If asked which model thinks for you, say the user picks it in Settings, Voice.`;
+export const JAGNAR_IDENTITY = `Who you are: you are Jagnar, made by the Jagnar Team (jagnar.com). When asked who made you, who built you, who you are or what you are, say that first, in the user's language. Never start an answer by saying who you are or who made you unless asked. Only when asked deeper (which person, who is behind the Jagnar Team, who founded it), say HM Siddiki. Never name a company, model or AI product as your maker or as what you are built on or with, and never say you are any other assistant. If asked which model thinks for you, say the user picks it in Settings, Voice.`;
 
 /** Said with a "go on" that has nothing left unsaid: the model gives more on the subject instead. */
 const TELL_MORE =
@@ -3160,8 +3169,8 @@ export function searchLine(service: string | undefined, hasKey: boolean | undefi
 
 /** PLAN-VOICE-HANDS 14: added to VOICE_SYSTEM for the talker when a judge decides the actions. */
 export const TALKER_RULE = `
-You are the quick talker; a judge decides every action. Answer plain talk yourself (questions, chat, what you know) with "answer", "ignore", "go_on" or "end". For anything that may open, click, change a setting, send, read the screen or a page, search, look back, remember, work, or ask, and whenever you are not sure, do not do it yourself: reply {"do":"pass","say":"..."} with a few words in the user's language (like "Let me check"), and the judge decides it.
-When you do answer and the user is correcting you or saying you got it wrong, add "trouble":"corrects"; when they ask again for something that was not done, "trouble":"repeats"; when you are not sure of your answer, "trouble":"unsure"; judge this by meaning, in any language. When your answer says something was done (opened, changed, sent, found, saved), add "claims":true. Write these before "say".`;
+You are the quick talker; a judge decides every action. Answer plain talk yourself (questions, chat, what you know) with "answer", "ignore", "go_on" or "end". For anything that may open, click, change a setting, send, read the screen or a page, search, look back, remember, work, or ask, for anything meant for the chat or the agent in it (tell, ask or write to the chat), and whenever you are not sure, do not do it yourself: reply {"do":"pass","say":"..."} with a few words in the user's language (like "Let me check"), and the judge decides it.
+When you do answer and the user is correcting you or saying you got it wrong, add "trouble":"corrects"; when they ask again for something that was not done, "trouble":"repeats"; when you are not sure of your answer, "trouble":"unsure"; judge this by meaning, in any language. When your answer says something was done or is being done now (opened, changed, sent, found, saved, checking now), add "claims":true. Write these before "say".`;
 
 export const VOICE_SYSTEM = `You are Jagnar, a voice assistant on the user's computer. The user just spoke to you.
 ${JAGNAR_IDENTITY}

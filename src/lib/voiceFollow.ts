@@ -63,9 +63,23 @@ export function draftSaid(box: string): string {
     : "It is in the chat box. Say send when it is right, or tell me what to change.";
 }
 
-/** A chat answer as it is read aloud: code left out, marks dropped; a long one gives its start and points to the chat. */
+/** A table row as said aloud: its cells joined ("Photo: 5."); a separator row ("|---|") is dropped. */
+function tableRow(line: string): string | null {
+  const cells = line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+  if (cells.every((c) => /^:?-{2,}:?$/.test(c) || !c)) return null;
+  return `${cells.filter(Boolean).join(": ")}.`;
+}
+
+/**
+ * A chat answer as it is read aloud: code left out, marks dropped, tables said row by row; a long one gives its start
+ * and points to the chat (`max` Infinity reads it whole, as when the user asks for the full answer).
+ */
 export function spokenAnswer(text: string, max = 600): string {
   const plain = text
+    .split("\n")
+    .map((l) => (/^\s*\|.*\|\s*$/.test(l) ? tableRow(l) : l))
+    .filter((l): l is string => l !== null)
+    .join("\n")
     .replace(/```[\s\S]*?```/g, " (code in the chat) ")
     .replace(/`([^`]*)`/g, "$1")
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
@@ -85,13 +99,16 @@ export function spokenAnswer(text: string, max = 600): string {
   return `${out}\n\nThe full answer is in the chat.`;
 }
 
+/** A long answer is read in short; asking for the rest reads it whole (Windows log 2026-12-22: "full answer" was sent). */
+const FULL_ANSWER = ` A long answer is read in short and ends "The full answer is in the chat."; when the user then asks for the full answer or the rest, reply {"do":"read","back":1}, never send those words to the chat.`;
+
 /** Told to the voice's models about the followed chat (nothing when none is followed). */
 export function followLine(f: Follow | null, box: string): string {
   if (!f) return "";
   if (f.voiceOf !== "yes")
     return f.read
-      ? `\nYou follow the chat in this window: its answers are read aloud by themselves when it finishes; {"do":"read_off"} when the user asks to stop that.`
+      ? `\nYou follow the chat in this window: its answers are read aloud by themselves when it finishes; {"do":"read_off"} when the user asks to stop that.${FULL_ANSWER}`
       : "";
-  return `\nYou act as the chat's voice now (the user said yes). Words the user means for the chat are NOT sent: reply {"do":"draft","text":"..."} where text is the whole chat box after the change: what it holds plus their new words, or with the change they ask for (change, add, remove), in their words, never your own wording. {"do":"draft_read"} when they ask to hear what the box holds. {"do":"draft_send"} only when they clearly say to send it. {"do":"voice_off"} when they say to stop being the chat's voice.${f.read ? ` The chat's answers are read aloud by themselves; {"do":"read_off"} when they ask to stop that.` : ""} Words meant for you yourself (a question to you, the time, "Hey Jagnar ...") are answered as usual. Decide by meaning, in any language.
+  return `\nYou act as the chat's voice now (the user said yes). Words the user means for the chat are NOT sent: reply {"do":"draft","text":"..."} where text is the whole chat box after the change: what it holds plus their new words, or with the change they ask for (change, add, remove), in their words, never your own wording. {"do":"draft_read"} when they ask to hear what the box holds. {"do":"draft_send"} only when they clearly say to send it. {"do":"voice_off"} when they say to stop being the chat's voice. When they only say what the box holds or describe it (it is empty, it has X), they are not asking for a change: never draft, answer from what the box holds below.${f.read ? ` The chat's answers are read aloud by themselves; {"do":"read_off"} when they ask to stop that.${FULL_ANSWER}` : ""} Words meant for you yourself (a question to you, the time, "Hey Jagnar ...") are answered as usual. Decide by meaning, in any language.
 The chat box holds now (not sent): ${box.trim() ? `"${box.trim()}"` : "nothing"}`;
 }
