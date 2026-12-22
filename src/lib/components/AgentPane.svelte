@@ -19,9 +19,11 @@
   import {
     CHAT_VOICE_ASK,
     CHAT_VOICE_QUESTION,
+    chatSendQuestion,
     chatWordsGo,
     draftSaid,
     followAfterSend,
+    fromHeard,
     readOff,
     spokenAnswer,
     voiceOff,
@@ -749,8 +751,16 @@
         return void voice.speak("That chat is no longer open.", false).catch(() => {});
       voice.chatFollow = { ...f, voiceOf: r.yes ? "yes" : "declined" };
       voice.logTurn(text, "chat voice", r.yes ? "acting as the chat's voice" : "declined: straight sends");
+      // An answer to a question asked with the yes (Windows log 2026-12-23: "yes, but why ...?" was left unanswered).
+      if (r.say) void voice.speak(r.say, false).catch(() => {});
       if (r.yes) return void voice.speak(draftSaid(agent.draft), true).catch(() => {});
       return sendBox("Sent to the chat.");
+    }
+    // A message read back before it went to the chat: on the yes it goes on as the user's words, on the no it is dropped.
+    if (r.do === "confirm" && asked?.act === "chat_send") {
+      if (r.say) void voice.speak(r.say, false).catch(() => {});
+      if (!r.yes) return void voice.speak("OK, not sent. Tell me again what to write.", true).catch(() => {});
+      return chatWords(asked.target);
     }
     // PLAN-VOICE-HANDS 26: a task that runs by itself was asked about once; it is added on the yes.
     if (r.do === "confirm" && asked?.act === "add")
@@ -941,17 +951,30 @@
     }
     // PLAN-VOICE-HANDS J: the first words for a chat go straight in; the next time the voice asks once whether it may act
     // as the chat's voice (the words wait in the box meanwhile); as its voice, words only fill the box.
+    // Windows log 2026-12-23: words not plainly the user's own (the voice's wording, or made from a half-heard fragment)
+    // are read back and go on only on a yes.
+    if (!fromHeard(r.message, text)) {
+      const question = chatSendQuestion(r.message);
+      voice.pending = { act: "chat_send", target: r.message, question };
+      voice.logTurn(text, "chat held", `read back before sending: ${r.message}`);
+      return void voice.speak(question, true).catch(() => {});
+    }
+    return chatWords(r.message);
+  }
+
+  /** Words for the chat in this window: sent, asked about first, or written as a draft (by the follow state). */
+  async function chatWords(message: string) {
     const go = chatWordsGo(voice.chatFollow, followKey());
     if (go === "draft") {
-      agent.draft = withDraft(agent.draft, r.message);
+      agent.draft = withDraft(agent.draft, message);
       return void voice.speak(draftSaid(agent.draft), true).catch(() => {});
     }
     if (go === "ask") {
-      agent.draft = withDraft(agent.draft, r.message);
+      agent.draft = withDraft(agent.draft, message);
       voice.pending = { act: "chat_voice", target: CHAT_VOICE_ASK, question: CHAT_VOICE_QUESTION };
       return void voice.speak(CHAT_VOICE_QUESTION, true).catch(() => {});
     }
-    agent.draft = r.message;
+    agent.draft = message;
     await sendBox("Sent to the chat.");
   }
 

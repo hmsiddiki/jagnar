@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  chatSendQuestion,
+  fromHeard,
   chatWordsGo,
   draftSaid,
   followAfterSend,
@@ -81,5 +83,38 @@ describe("the voice follows the chat it started (PLAN-VOICE-HANDS J)", () => {
     expect(yes).toMatch(/draft_send/);
     expect(yes).toContain('"check sofa photos"');
     expect(yes).not.toMatch(/read_off/);
+  });
+});
+
+describe("fromHeard: words for the chat come from what the user said (Windows log 2026-12-23)", () => {
+  it("passes the user's words, lightly reworded", () => {
+    expect(
+      fromHeard(
+        "What can be done to improve the ads.",
+        "I would say clear the text box and write there what I say. Tell the chat what can be done to improve the acts.",
+      ),
+    ).toBe(true);
+    expect(fromHeard("Add a test for the cart", "tell the chat to add a test for the cart")).toBe(true);
+  });
+  it("holds the voice's own wording sent as the user's", () => {
+    const ideas =
+      "Here are a few quick ideas to improve the chat:\n1. Add a timestamp next to each message so you know when updates were sent.";
+    expect(fromHeard(ideas, "Tell the chat what can be done to improve that.")).toBe(false);
+    expect(fromHeard(ideas, "Send in chap. that what can be done to improve it.")).toBe(false);
+  });
+  it("holds a message made up from a half-heard fragment", () => {
+    expect(
+      fromHeard(
+        "Here is the status: your ad is live and running well. Yesterday it spent 1,137 taka for 21 chats.",
+        "Send in chap.",
+      ),
+    ).toBe(false);
+    expect(fromHeard("", "send it")).toBe(false);
+  });
+  it("works in any script", () => {
+    expect(fromHeard("বিজ্ঞাপন কেমন চলছে", "চ্যাটকে বলো বিজ্ঞাপন কেমন চলছে")).toBe(true);
+  });
+  it("reads the held message back as a yes/no question", () => {
+    expect(chatSendQuestion("Check the ads")).toBe('I would send this to the chat: "Check the ads". Shall I send it?');
   });
 });

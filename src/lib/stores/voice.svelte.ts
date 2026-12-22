@@ -1703,7 +1703,7 @@ class Voice {
   findAsk: { key: string; words: string; items: FoundItem[]; labels: string[] } | null = null;
   /** A2: a change the voice asked the user about (yes/no in words); done only on their yes. */
   pending: {
-    act: PcAct | "screen" | "approval" | "question" | "add" | "chat_voice";
+    act: PcAct | "screen" | "approval" | "question" | "add" | "chat_voice" | "chat_send";
     target: string;
     question: string;
     /** A chat's ask read aloud (voiceAsks.ts): the chat, a second yes still needed, a card's choices. */
@@ -3109,7 +3109,7 @@ export type VoiceReply =
   | { do: "note" }
   | { do: "lesson_end"; name: string; say: string }
   | { do: "lesson_cancel"; say: string }
-  | { do: "confirm"; yes: boolean }
+  | { do: "confirm"; yes: boolean; say?: string }
   | { do: "pick"; answer: string }
   | { do: "search"; query: string }
   | { do: "picture"; prompt: string }
@@ -3204,7 +3204,7 @@ While a job on the screen is running (below), "stop" or the like is {"do":"end"}
 When one of "Skills the user taught you" (below) is the way to do what they ask, add "skill":"<its exact name>" to the screen reply; the goal still carries every detail they gave this time.
 {"do":"lesson","say":"..."} when the user wants to show you how they do something so that you learn it (watch me, let me show you how I do this, learn this); say is a short line that you are watching and they can talk you through it.
 While a lesson is on (below), the user's words are notes for it: reply {"do":"note"}; when they say they have finished showing you, {"do":"lesson_end","name":"a short name for the job if they gave one, else empty","say":"..."}; to drop the lesson, {"do":"lesson_cancel","say":"..."}.
-{"do":"confirm","yes":true} or {"do":"confirm","yes":false} only when you asked the user a yes/no question (below) and this is their answer, by its meaning in any language.
+{"do":"confirm","yes":true} or {"do":"confirm","yes":false} only when you asked the user a yes/no question (below) and this is their answer, by its meaning in any language. When they also ask you something with their answer, add "say" with your short answer to it.
 {"do":"pick","answer":"..."} only when you asked the user a question with choices (below) and this is their answer: answer is the exact text of the choice they mean, by its meaning in any language, or their own words when they answer with something else; when it is unclear which they mean, ask again with {"do":"answer"}.
 For "what is running", answer from "Running now" below.
 {"do":"search","query":"..."} when the question needs fresh facts you cannot know (news, weather, prices, scores, today's events, anything recent); query is a short web search. Never when "Fresh facts" are given below: answer from those, naming the source in a few words.
@@ -3388,7 +3388,7 @@ export function stepInNote(why: string, talkerSaid: string): string {
 }
 
 /** Told to the judge with every turn it takes: what to write down so the talker does better next time. */
-export const TEACH = `(When the quick talker got this wrong or did not know something worth keeping, add "note":"..." to your reply: one short line for next time, like "when the user says X they mean Y" or "Dhaka Post is a news site", in English, with no private details such as passwords or numbers. No note when there is nothing to learn.)`;
+export const TEACH = `(When the quick talker got this wrong or did not know something worth keeping, add "note":"..." to your reply: one short line for next time, like "when the user says X they mean Y" or "Dhaka Post is a news site", in English, with no private details such as passwords or numbers. When the user tells you how to behave from now on (a standing wish), the note is that wish in their words; never say you will do it from now on without the note. No note when there is nothing to learn.)`;
 
 /** Told to the judge with a turn the talker passed on. */
 export function judgeNote(line: string): string {
@@ -3457,7 +3457,7 @@ export function parseReply(raw: string): VoiceReply {
       if (v.do === "lesson_end")
         return { do: "lesson_end", name: typeof v.name === "string" ? v.name.trim() : "", say };
       if (v.do === "lesson_cancel") return { do: "lesson_cancel", say };
-      if (v.do === "confirm" && typeof v.yes === "boolean") return { do: "confirm", yes: v.yes };
+      if (v.do === "confirm" && typeof v.yes === "boolean") return say ? { do: "confirm", yes: v.yes, say } : { do: "confirm", yes: v.yes };
       if (v.do === "pick" && typeof v.answer === "string" && v.answer.trim())
         return { do: "pick", answer: v.answer.trim() };
       const query = typeof v.query === "string" ? v.query.trim() : "";

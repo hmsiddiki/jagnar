@@ -21,6 +21,30 @@ export const CHAT_VOICE_ASK = "chat-voice";
 export const CHAT_VOICE_QUESTION =
   "Shall I be the chat's voice from now on? Then I write what you say into the chat box and send it only when you tell me to.";
 
+/** The words of a text, lower case, any script (letters and digits only). */
+function wordsOf(text: string): string[] {
+  return text.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+}
+
+/**
+ * Whether a message for the chat comes from what the user said: most of its words were heard (Windows log 2026-12-23:
+ * the voice sent its own list of ideas and a made-up status report as the user's words, and the chat's agent acted on
+ * them). A light rewording passes; the voice's own wording, a translation or a message made from a half-heard fragment
+ * does not, and is read back and sent only on a yes.
+ */
+export function fromHeard(message: string, heard: string): boolean {
+  const said = new Set(wordsOf(heard));
+  const words = wordsOf(message);
+  if (!words.length) return false;
+  const found = words.filter((w) => said.has(w)).length;
+  return found / words.length >= 0.6;
+}
+
+/** The read-back asked before such a message goes to the chat. */
+export function chatSendQuestion(message: string): string {
+  return `I would send this to the chat: "${message}". Shall I send it?`;
+}
+
 /** A draft this long gets a suggestion to hear it before sending. */
 const LONG_DRAFT = 280;
 
