@@ -10,6 +10,8 @@
   import { tasks, clockText, whenText } from "$lib/stores/tasks.svelte";
   import type { FaceState } from "$lib/assistant/faceEngine";
   import type { RunGlance } from "$lib/assistant/window.svelte";
+  import { stageChips, stageFit } from "$lib/assistant/layer";
+  import type { OrganiserTab } from "$lib/stores/ui.svelte";
   import AssistantFace from "./AssistantFace.svelte";
 
   let {
@@ -27,6 +29,7 @@
     corners = false,
     empty,
     talker = "",
+    onopen,
   }: {
     face: FaceState;
     level?: number;
@@ -50,7 +53,20 @@
     empty?: Snippet;
     /** Who talks for the voice now, shortly ("Cloudflare"): a small tag at the face's top right; none when "". */
     talker?: string;
+    /** A chip in the small-space row was clicked: show the plan or the Organiser on that tab (none: plain chips). */
+    onopen?: (what: "plan" | OrganiserTab) => void;
   } = $props();
+
+  // Owner 2026-12-22: in small spaces the cards covered the face and the talk. The stage measures itself and lays out
+  // so nothing overlaps (rules in stageFit): big spaces as before, small ones a row of chips, the face and the talk.
+  let w = $state(0);
+  let h = $state(0);
+  let fit = $derived(stageFit(w, h, compact));
+  let slim = $derived(fit !== "wide");
+  let chips = $derived(stageChips(fit, w, h, compact));
+  let upcoming = $derived(tasks.reminders.filter((t) => t.state === "on" && t.nextAt).length);
+  let openJobs = $derived(tasks.tasks.filter((t) => t.state !== "done").length);
+  let planChip = $derived(run ? `${run.done}/${run.total} · ${run.running ? "running" : run.status}` : "none");
 
   let reminders = $derived(
     tasks.reminders
@@ -87,14 +103,40 @@
   let day = $derived(new Date(now).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }));
 </script>
 
-<div class="stage" class:compact class:busy class:glass class:corners>
+<div
+  class="stage fit-{fit}"
+  class:compact
+  class:busy
+  class:glass
+  class:corners
+  class:slim
+  bind:clientWidth={w}
+  bind:clientHeight={h}
+  style:--talk-max="{Math.round(h * 0.34)}px"
+>
   <div class="gap" aria-hidden="true"></div>
   {#if !compact}
     <header class="strip">
-      <span class="live"></span> JAGNAR <span class="sep">//</span> ONLINE
-      <span class="sep">·</span>
-      {day} <span class="clock">{clock}</span>
+      <span class="live"></span>
+      <span class="strip-text"
+        >JAGNAR <span class="sep">//</span> ONLINE <span class="sep">·</span>
+        {day} <span class="clock">{clock}</span></span
+      >
     </header>
+  {/if}
+  {#if chips}
+    <nav class="chips" aria-label="Plan run, reminders and tasks">
+      {#each [{ what: "plan", label: "Plan", value: planChip }, { what: "reminders", label: "Reminders", value: upcoming }, { what: "tasks", label: "Tasks", value: openJobs }] as c (c.what)}
+        {#if onopen}
+          <button type="button" class="chip" onclick={() => onopen(c.what as "plan" | OrganiserTab)}>
+            <b>{c.label}</b>
+            {c.value}
+          </button>
+        {:else}
+          <span class="chip"><b>{c.label}</b> {c.value}</span>
+        {/if}
+      {/each}
+    </nav>
   {/if}
   <aside class="widgets">
     <section>
@@ -151,7 +193,7 @@
       <!-- Owner 2026-12-21: which model talks now (the one that answered last, else the one chosen). -->
       {#if talker}<div class="talker" title="The model talking for the voice now">{talker}</div>{/if}
     </div>
-    {#if !compact}<div class="status">{status}</div>{/if}
+    {#if !compact || slim}<div class="status">{status}</div>{/if}
   </main>
 
   <div class="credits" bind:this={roll} onscroll={onScroll} role="log" aria-label="Conversation with Jagnar">
@@ -364,6 +406,8 @@
 
   .face {
     position: relative;
+    /* the rings take the shorter side of this box (container units), so they never spill out of a narrow one */
+    container-type: size;
     width: 100%;
     height: 86%;
     filter: grayscale(0); /* the same filter shape as when dimmed, so it blends back on every WebKit */
@@ -397,8 +441,8 @@
     position: absolute;
     top: 50%;
     left: 50%;
-    height: 100%;
-    aspect-ratio: 1;
+    width: min(100cqw, 100cqh);
+    height: min(100cqw, 100cqh);
     transform: translate(-50%, -50%);
   }
 
@@ -485,6 +529,9 @@
     position: absolute;
     top: 12px;
     left: 18px;
+    /* stops before the layer's buttons (they give their width), the text ends with "…" when short of room */
+    right: var(--strip-end, 18px);
+    overflow: hidden;
     z-index: 2;
     display: flex;
     gap: 8px;
@@ -498,6 +545,13 @@
     letter-spacing: 0.14em;
   }
 
+  .strip-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .strip .sep {
     color: #3c5866;
   }
@@ -507,6 +561,7 @@
   }
 
   .live {
+    flex: none;
     width: 7px;
     height: 7px;
     border-radius: 50%;
@@ -639,14 +694,106 @@
     }
   }
 
-  /* Narrow: the face and the credits only. */
-  @media (max-width: 700px) {
-    .stage {
-      grid-template-columns: 0 minmax(0, 1fr) minmax(160px, 40%);
-    }
+  /* Small spaces (owner 2026-12-22): no cards over the face; a thin row of chips, the face in its own area, the talk
+     beside it ("side") or below it ("stack"). Nothing overlaps. */
+  .stage.slim {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    grid-template-areas: "chips" "face" "credits";
+    gap: 10px;
+    padding: 42px 16px 14px;
+  }
 
-    .widgets {
-      display: none;
-    }
+  .stage.slim.fit-side {
+    grid-template-columns: minmax(0, 1fr) minmax(160px, 40%);
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-areas: "chips chips" "face credits";
+  }
+
+  .stage.slim.compact {
+    gap: 8px;
+    padding: 8px 14px 8px;
+  }
+
+  .slim .gap,
+  .slim .widgets {
+    display: none;
+  }
+
+  .slim .centre {
+    position: relative;
+    inset: auto;
+    grid-area: face;
+    min-height: 0;
+  }
+
+  .slim.compact .face {
+    height: 84%;
+  }
+
+  .slim .credits {
+    max-height: var(--talk-max, 34%);
+  }
+
+  .slim.fit-side .credits {
+    max-height: 100%;
+  }
+
+  .slim .status {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 10.5px;
+    letter-spacing: 0.12em;
+  }
+
+  .chips {
+    z-index: 1;
+    grid-area: chips;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+    /* docked: the chips share the top line with the layer's buttons */
+    padding-right: 0;
+  }
+
+  .compact .chips {
+    padding-right: var(--strip-end, 0px);
+  }
+
+  .chip {
+    display: inline-flex;
+    gap: 5px;
+    align-items: baseline;
+    max-width: 100%;
+    padding: 2px 9px;
+    overflow: hidden;
+    border: 1px solid rgba(95, 212, 255, 0.22);
+    border-radius: 999px;
+    background: rgba(6, 14, 20, 0.75);
+    color: #d8e6ee;
+    font:
+      11px system-ui,
+      sans-serif;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .chip b {
+    color: #e9c58a;
+    font-weight: 600;
+  }
+
+  button.chip {
+    cursor: pointer;
+  }
+
+  button.chip:hover {
+    border-color: rgba(240, 168, 64, 0.7);
+  }
+
+  .stage.glass .chip {
+    pointer-events: auto;
   }
 </style>

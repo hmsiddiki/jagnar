@@ -33,6 +33,7 @@
   import ListTree from "@lucide/svelte/icons/list-tree";
   import AssistantLayer from "./AssistantLayer.svelte";
   import { assistantLayer } from "$lib/assistant/layer.svelte";
+  import { showsContent } from "$lib/assistant/layer";
   import { lsp } from "$lib/stores/lsp.svelte";
   import { layout } from "$lib/layout/layout.svelte";
   import { platform } from "$lib/platform.svelte";
@@ -92,6 +93,14 @@
     ui.view = "editor";
     if (key !== atStart) untrack(() => layout.state.terminalMaximized && layout.toggleTerminalMaximized());
     atStart = null;
+  });
+
+  // Owner 2026-12-22: a file, picture or page opened here is not covered by the face (it steps aside to Mini unless
+  // its size was picked by hand, and comes back when the plan shows again).
+  $effect(() => {
+    void editor.activeKey;
+    const on = showsContent(ui.view, shown.length > 0);
+    untrack(() => assistantLayer.seeing(on));
   });
 </script>
 

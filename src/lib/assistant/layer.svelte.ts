@@ -8,11 +8,13 @@ import { availableMonitors, getCurrentWindow } from "@tauri-apps/api/window";
 import { settings } from "$lib/stores/settings.svelte";
 import { runner } from "$lib/stores/runner.svelte";
 import { voice } from "$lib/stores/voice.svelte";
+import { layout } from "$lib/layout/layout.svelte";
 import { ASSISTANT_WINDOW, moveToNextScreen, openAssistantWindow } from "./window.svelte";
 import {
   AUTO_FLOAT_AFTER_MS,
   AUTO_FLOAT_COVERED,
   bigFaceShown,
+  columnFloatStep,
   frontClick,
   layerSize,
   mayAutoFloat,
@@ -52,6 +54,8 @@ class AssistantLayerState {
   now = $state(Date.now());
   /** The console (terminal panel) is shown: set by the layer, which knows the work pane. */
   consoleShown = $state(true);
+  /** A file, picture or page is shown in the work area (set by the work pane): the face steps aside to Mini. */
+  viewing = $state(false);
   /** Something happened while the layer was hidden: a dot on the title-bar icon. */
   dot = $state(false);
   monitors = $state(1);
@@ -61,6 +65,9 @@ class AssistantLayerState {
   #autoFloated = false;
   /** The size picked by hand before it floated by itself (given back when it comes back). */
   #pickBefore: LayerSize | null = null;
+  /** The face floated because the work column was turned off; the size picked by hand before that. */
+  #columnFloated = false;
+  #columnPick: LayerSize | null = null;
   #coverTimer: ReturnType<typeof setInterval> | null = null;
   #hiddenSince = 0;
   #started = false;
@@ -78,6 +85,7 @@ class AssistantLayerState {
       grown: this.grown,
       busy: this.busy,
       consoleShown: this.consoleShown,
+      viewing: this.viewing,
       used: this.used,
       now: this.now,
     });
@@ -86,6 +94,18 @@ class AssistantLayerState {
   /** A big face shows somewhere (window, own window, flying): the sidebar's face is plain meanwhile. */
   get bigFaceShown(): boolean {
     return bigFaceShown(this.size, this.ownOpen, this.floatOpen);
+  }
+
+  /** The work column shows (as the main page decides: it shows anyway when the agent column is off). */
+  get workShown(): boolean {
+    return layout.state.workVisible || !(layout.state.agentVisible && settings.value.ai);
+  }
+
+  /** The work pane shows a file, picture or page, or the plan again. Something new opened ends a Mini grown by hand,
+   * so each file opened gets the face out of its way. */
+  seeing(on: boolean): void {
+    this.viewing = on;
+    if (on && this.grown) this.grown = false;
   }
 
   get spot(): "low" | "high" {
@@ -231,7 +251,33 @@ class AssistantLayerState {
     this.#autoFloated = false;
     if (!this.floatOpen) return;
     const pick = this.#pickBefore;
+    // the work column was turned off meanwhile: it stays floating until the column comes back
+    if (!this.workShown) {
+      this.#columnFloated = true;
+      this.#columnPick = pick;
+      return;
+    }
     void this.unfloat().then(() => (this.handPick = pick));
+  }
+
+  #columnChanged(shown: boolean, wasShown: boolean): void {
+    const step = columnFloatStep({
+      workShown: shown,
+      wasShown,
+      size: this.size,
+      ownOpen: this.ownOpen,
+      floatOpen: this.floatOpen,
+      columnFloated: this.#columnFloated,
+    });
+    if (step === "float") {
+      this.#columnPick = this.handPick;
+      this.#columnFloated = true;
+      void this.float().catch(() => (this.#columnFloated = false));
+    } else if (step === "back") {
+      const pick = this.#columnPick;
+      this.#columnFloated = false;
+      void this.unfloat().then(() => (this.handPick = pick));
+    } else if (shown) this.#columnFloated = false;
   }
 
   /** Main window, once: the clock for "a while ago", the dot, an own window left open, the monitors, the voice. */
@@ -291,6 +337,13 @@ class AssistantLayerState {
       });
       $effect(() => {
         if (this.size !== "hidden" || this.ownOpen) this.dot = false;
+      });
+      // owner 2026-12-22: the work column turned off takes the face out as the floating head; on again, it comes back
+      let wasShown = untrack(() => this.workShown);
+      $effect(() => {
+        const shown = this.workShown;
+        untrack(() => this.#columnChanged(shown, wasShown));
+        wasShown = shown;
       });
       // the voice asked to show, hide, float or bring back the assistant ("show yourself", "hide", "float", "come back")
       $effect(() => {

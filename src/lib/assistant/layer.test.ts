@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { bigFaceShown, frontClick, layerSize, mayAutoFloat, miniSpot, RECENT_MS, type LayerInput } from "./layer";
+import {
+  bigFaceShown,
+  columnFloatStep,
+  frontClick,
+  layerSize,
+  mayAutoFloat,
+  miniSpot,
+  RECENT_MS,
+  showsContent,
+  stageChips,
+  stageFit,
+  type LayerInput,
+} from "./layer";
 
 const NOW = 10_000_000;
 const base: LayerInput = {
@@ -9,6 +21,7 @@ const base: LayerInput = {
   grown: false,
   busy: false,
   consoleShown: true,
+  viewing: false,
   used: { plan: 0, console: 0 },
   now: NOW,
 };
@@ -110,5 +123,81 @@ describe("mayAutoFloat (owner 2026-12-22)", () => {
     expect(mayAutoFloat({ ...base, ownOpen: true })).toBe(false);
     expect(mayAutoFloat({ ...base, floatOpen: true })).toBe(false);
     expect(mayAutoFloat({ ...base, setting: "off" })).toBe(false);
+  });
+});
+
+describe("a file or picture opened in the work area (owner 2026-12-22)", () => {
+  it("counts files, pictures and pages, not the plan or an empty editor", () => {
+    expect(showsContent("editor", true)).toBe(true);
+    expect(showsContent("editor", false)).toBe(false);
+    expect(showsContent("plan", true)).toBe(false);
+    expect(showsContent("diff", false)).toBe(true);
+    expect(showsContent("preview", false)).toBe(true);
+    expect(showsContent("organiser", false)).toBe(true);
+  });
+
+  it("steps the face aside to Mini from Full or Docked, and gives the size back when it closes", () => {
+    expect(layerSize(at({ viewing: true }))).toBe("mini");
+    expect(layerSize(at({ viewing: true, busy: true }))).toBe("mini");
+    expect(layerSize(at({ viewing: true, used: { plan: NOW - 1000, console: 0 } }))).toBe("mini");
+    expect(layerSize(at({ viewing: false }))).toBe("full");
+    expect(layerSize(at({ viewing: false, busy: true }))).toBe("docked");
+  });
+
+  it("a hand pick always wins, and a Mini grown by hand stays grown", () => {
+    expect(layerSize(at({ viewing: true, handPick: "full" }))).toBe("full");
+    expect(layerSize(at({ viewing: true, handPick: "docked" }))).toBe("docked");
+    expect(layerSize(at({ viewing: true, grown: true }))).toBe("full");
+  });
+});
+
+describe("the work column turned off floats the face (owner 2026-12-22)", () => {
+  const base = {
+    workShown: false,
+    wasShown: true,
+    size: "full" as const,
+    ownOpen: false,
+    floatOpen: false,
+    columnFloated: false,
+  };
+  it("floats out a face that would show, whatever its size", () => {
+    expect(columnFloatStep(base)).toBe("float");
+    expect(columnFloatStep({ ...base, size: "mini" })).toBe("float");
+    expect(columnFloatStep({ ...base, size: "docked" })).toBe("float");
+  });
+  it("not when hidden by hand or switched off, in its own window, or already floating", () => {
+    expect(columnFloatStep({ ...base, size: "hidden" })).toBeNull();
+    expect(columnFloatStep({ ...base, ownOpen: true })).toBeNull();
+    expect(columnFloatStep({ ...base, floatOpen: true })).toBeNull();
+  });
+  it("comes back when the column is on again, only if it floated for that reason", () => {
+    const on = { ...base, workShown: true, wasShown: false, size: "hidden" as const, floatOpen: true };
+    expect(columnFloatStep({ ...on, columnFloated: true })).toBe("back");
+    expect(columnFloatStep({ ...on, columnFloated: false })).toBeNull();
+    expect(columnFloatStep({ ...on, columnFloated: true, floatOpen: false })).toBeNull();
+  });
+  it("does nothing while the column does not change", () => {
+    expect(columnFloatStep({ ...base, wasShown: false })).toBeNull();
+    expect(columnFloatStep({ ...base, workShown: true })).toBeNull();
+  });
+});
+
+describe("stage layout at its size (owner 2026-12-22)", () => {
+  it("big spaces keep the cards, face and talk side by side", () => {
+    expect(stageFit(1400, 800, false)).toBe("wide");
+    expect(stageFit(1100, 800, false)).toBe("wide");
+    expect(stageFit(0, 0, false)).toBe("wide");
+  });
+  it("narrow windows stack chips, face and talk; low wide ones put the talk beside the face", () => {
+    expect(stageFit(600, 800, false)).toBe("stack");
+    expect(stageFit(900, 800, false)).toBe("stack");
+    expect(stageFit(1200, 400, false)).toBe("side");
+  });
+  it("docked never puts the cards over the face", () => {
+    expect(stageFit(560, 256, true)).toBe("side");
+    expect(stageChips("side", 560, 256, true)).toBe(true);
+    expect(stageChips("side", 340, 170, true)).toBe(false);
+    expect(stageChips("stack", 600, 800, false)).toBe(true);
+    expect(stageChips("wide", 1400, 800, false)).toBe(false);
   });
 });

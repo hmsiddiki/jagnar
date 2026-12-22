@@ -30,6 +30,8 @@ export interface LayerInput {
   busy: boolean;
   /** The console (terminal panel) is shown. */
   consoleShown: boolean;
+  /** A file, picture or page is shown in the work area (not the plan): the face steps aside to Mini (owner 2026-12-22). */
+  viewing: boolean;
   /** When the user last clicked or typed in the plan and in the console (ms; 0 = not yet). */
   used: Record<WorkPlace, number>;
   now: number;
@@ -41,6 +43,7 @@ export function layerSize(i: LayerInput): LayerSize {
   if (!i.enabled || i.ownWindowOpen) return "hidden";
   if (i.handPick) return i.handPick;
   if (i.grown) return "full";
+  if (i.viewing) return "mini";
   const plan = recent(i.used.plan, i.now),
     cons = i.consoleShown && recent(i.used.console, i.now);
   if (cons && (!plan || i.used.console >= i.used.plan || Math.abs(i.used.plan - i.used.console) < BOTH_MS))
@@ -102,4 +105,58 @@ export function frontClick(now: number, blurredAt: number, focusedAt: number, fo
   if (!focused) return true;
   if (blurredAt === 0) return false;
   return focusedAt < blurredAt || now - focusedAt < FRONT_CLICK_MS;
+}
+
+/**
+ * Owner 2026-12-22: whether the work area shows something to look at (a file or picture in the editor, a diff, the
+ * preview, the Organiser, search results, the inbox), so the face must not cover it. The plan and an empty editor are
+ * not: the face may fill them.
+ */
+export function showsContent(view: string, editorHasTabs: boolean): boolean {
+  if (view === "plan") return false;
+  if (view === "editor") return editorHasTabs;
+  return true;
+}
+
+/**
+ * Owner 2026-12-22: the work column (the third column) was turned off or on. Off: a face that would show in the
+ * window floats out instead of disappearing with the column (not when hidden by hand or switched off, in its own
+ * window, or already floating). On: a face that floated for that reason comes back into the window.
+ */
+export function columnFloatStep(i: {
+  workShown: boolean;
+  wasShown: boolean;
+  size: LayerSize;
+  ownOpen: boolean;
+  floatOpen: boolean;
+  /** The face floated out because the column was turned off. */
+  columnFloated: boolean;
+}): "float" | "back" | null {
+  if (i.workShown === i.wasShown) return null;
+  if (!i.workShown) return !i.ownOpen && !i.floatOpen && i.size !== "hidden" ? "float" : null;
+  return i.columnFloated && i.floatOpen ? "back" : null;
+}
+
+/**
+ * How the stage lays out at its measured size (owner 2026-12-22: in small spaces the cards covered the face and the
+ * talk). "wide": cards on the left, face in the middle, talk on the right (big spaces, as before); "side": a row of
+ * small chips on top, the face with the talk beside it (wide but low, as when docked); "stack": chips, face, then the
+ * talk below it (narrow). The face fills about 0.7 of its box's height; the side columns take 304 px each side
+ * (246 px when compact), so "wide" needs both to fit beside the face, and room in height for the three cards.
+ */
+export type StageFit = "wide" | "side" | "stack";
+
+export function stageFit(width: number, height: number, compact: boolean): StageFit {
+  if (width <= 0 || height <= 0) return "wide"; // not measured yet
+  const faceBox = compact ? height - 8 : 0.86 * (height - 32);
+  const side = compact ? 246 : 304;
+  const tallEnough = compact || height >= 440;
+  if (tallEnough && width >= 0.7 * faceBox + 2 * side) return "wide";
+  return width >= height * 1.3 ? "side" : "stack";
+}
+
+/** Whether the chips row has room (always outside docked; docked only when it is not too small). */
+export function stageChips(fit: StageFit, width: number, height: number, compact: boolean): boolean {
+  if (fit === "wide") return false;
+  return !compact || (width >= 360 && height >= 190);
 }

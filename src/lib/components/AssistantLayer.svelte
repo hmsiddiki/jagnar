@@ -20,10 +20,12 @@
   import Float from "@lucide/svelte/icons/picture-in-picture-2";
   import Expand from "@lucide/svelte/icons/expand";
   import Shrink from "@lucide/svelte/icons/shrink";
+  import ChevronDown from "@lucide/svelte/icons/chevron-down";
+  import Check from "@lucide/svelte/icons/check";
   import { voice } from "$lib/stores/voice.svelte";
   import { runner } from "$lib/stores/runner.svelte";
   import { tasks } from "$lib/stores/tasks.svelte";
-  import { ui } from "$lib/stores/ui.svelte";
+  import { ui, type OrganiserTab } from "$lib/stores/ui.svelte";
   import { settings } from "$lib/stores/settings.svelte";
   import { faceStateFor } from "$lib/assistant/faceEngine";
   import { runGlance } from "$lib/assistant/window.svelte";
@@ -88,12 +90,48 @@
     if (yes) own(true);
   }
 
-  const PICKS: { size: LayerSize; label: string; icon: typeof Maximize2 }[] = [
+  /** Owner 2026-12-22: the sizes sit in one menu behind a single button (too many buttons covered the header). */
+  const SIZES: { size: LayerSize; label: string; icon: typeof Maximize2 }[] = [
     { size: "full", label: "Full: the whole right side", icon: Maximize2 },
     { size: "docked", label: "Docked: over the console", icon: PanelBottom },
     { size: "mini", label: "Mini: a small corner card", icon: Minimize2 },
-    { size: "hidden", label: "Hide (the face icon in the title bar brings it back)", icon: EyeOff },
   ];
+  let menuOpen = $state(false);
+  let menuEl: HTMLDivElement | undefined = $state();
+  let sizeIcon = $derived(SIZES.find((p) => p.size === size)?.icon ?? Maximize2);
+  let sizeTitle = $derived(
+    `Size: ${layer.screenFull ? "full screen" : size}${layer.handPick ? "" : " (auto)"}. Click for Full, Docked, Mini, Auto or Full screen`,
+  );
+
+  function pickSize(p: LayerSize | null): void {
+    menuOpen = false;
+    if (layer.screenFull) void layer.fullScreen(false).catch(() => {});
+    layer.pick(p);
+  }
+
+  function toggleScreen(): void {
+    menuOpen = false;
+    void layer
+      .fullScreen(!layer.screenFull)
+      .catch((e) => (error = `Could not change full screen: ${e instanceof Error ? e.message : String(e)}`));
+  }
+
+  /** A click outside the menu or Esc closes it. */
+  function outside(e: PointerEvent): void {
+    if (menuOpen && menuEl && !menuEl.contains(e.target as Node)) menuOpen = false;
+  }
+
+  // The bar never covers the header line: narrow, "Own window" shows only its icon, and the header stops before the
+  // bar (its width goes to the stage as --strip-end).
+  let layerW = $state(0);
+  let toolsW = $state(0);
+  let iconOnly = $derived(layerW > 0 && layerW < 600);
+
+  /** A chip in the stage's small-space row: the plan, or the Organiser on that tab. */
+  function openPlace(what: "plan" | OrganiserTab): void {
+    if (what === "plan") ui.show("plan");
+    else ui.openOrganiser(what);
+  }
 
   /** PLAN-ASSISTANT 7: the face floats on top of everything (the layer hides until it comes back). */
   function floatOut(): void {
@@ -102,6 +140,13 @@
   }
 </script>
 
+<svelte:window
+  onpointerdown={outside}
+  onkeydown={(e) => {
+    if (e.key === "Escape" && menuOpen) menuOpen = false;
+  }}
+/>
+
 {#if size !== "hidden"}
   <div
     class="layer {size}"
@@ -109,6 +154,8 @@
     class:glass
     class:screen={layer.screenFull}
     style:--dock-h="{dockH}px"
+    style:--strip-end="{toolsW ? toolsW + 22 : 18}px"
+    bind:clientWidth={layerW}
     style:--console-h="{consoleHeight >= 9999 ? 0 : consoleHeight}px"
     transition:fade={{ duration: 220 }}
     role="complementary"
@@ -157,6 +204,7 @@
         compact={size === "docked"}
         {glass}
         corners
+        onopen={openPlace}
       >
         {#snippet empty()}
           {#if mode === "off"}
@@ -167,42 +215,67 @@
           {/if}
         {/snippet}
       </AssistantStage>
-      <div class="tools">
-        {#each PICKS as p (p.size)}
+      <div class="tools" bind:offsetWidth={toolsW}>
+        <div class="size-menu" bind:this={menuEl}>
           <button
             type="button"
             class="icon"
-            class:on={size === p.size}
-            title={p.label}
-            aria-label={p.label}
-            onclick={() => layer.pick(p.size)}
+            class:on={menuOpen}
+            title={sizeTitle}
+            aria-label="Size"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            onclick={() => (menuOpen = !menuOpen)}
           >
-            <p.icon size={13} />
+            {#if layer.screenFull}<Expand size={13} />{:else}{@const Icon = sizeIcon}<Icon size={13} />{/if}
+            <ChevronDown size={11} />
           </button>
-        {/each}
-        {#if layer.handPick}
-          <button
-            type="button"
-            class="icon"
-            title="Auto: the size follows what goes on again"
-            aria-label="Auto size"
-            onclick={() => layer.pick(null)}
-          >
-            <Wand size={13} />
-          </button>
-        {/if}
+          {#if menuOpen}
+            <div class="menu" role="menu" transition:fade={{ duration: 100 }}>
+              {#each SIZES as p (p.size)}
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={!layer.screenFull && layer.handPick === p.size}
+                  onclick={() => pickSize(p.size)}
+                >
+                  <span class="mark"
+                    >{#if !layer.screenFull && layer.handPick === p.size}<Check size={12} />{/if}</span
+                  >
+                  <p.icon size={13} />
+                  {p.label}
+                </button>
+              {/each}
+              <button
+                type="button"
+                role="menuitemradio"
+                aria-checked={!layer.screenFull && !layer.handPick}
+                onclick={() => pickSize(null)}
+              >
+                <span class="mark"
+                  >{#if !layer.screenFull && !layer.handPick}<Check size={12} />{/if}</span
+                >
+                <Wand size={13} />
+                Auto: follows what goes on
+              </button>
+              <button type="button" role="menuitemcheckbox" aria-checked={layer.screenFull} onclick={toggleScreen}>
+                <span class="mark"
+                  >{#if layer.screenFull}<Check size={12} />{/if}</span
+                >
+                {#if layer.screenFull}<Shrink size={13} />{:else}<Expand size={13} />{/if}
+                Full screen <span class="note">(Esc leaves it)</span>
+              </button>
+            </div>
+          {/if}
+        </div>
         <button
           type="button"
           class="icon"
-          class:on={layer.screenFull}
-          title={layer.screenFull ? "Leave full screen (Esc)" : "Full screen: the face fills the whole screen"}
-          aria-label={layer.screenFull ? "Leave full screen" : "Full screen"}
-          onclick={() =>
-            void layer
-              .fullScreen(!layer.screenFull)
-              .catch((e) => (error = `Could not change full screen: ${e instanceof Error ? e.message : String(e)}`))}
+          title="Hide (the face icon in the title bar brings it back)"
+          aria-label="Hide"
+          onclick={() => layer.hide()}
         >
-          {#if layer.screenFull}<Shrink size={13} />{:else}<Expand size={13} />{/if}
+          <EyeOff size={13} />
         </button>
         <button
           type="button"
@@ -215,11 +288,12 @@
         </button>
         <button
           type="button"
-          class="text"
+          class={iconOnly ? "icon" : "text"}
           title="Open in its own window (full screen, any monitor)"
+          aria-label="Own window"
           onclick={() => own()}
         >
-          <ExternalLink size={13} /> Own window
+          <ExternalLink size={13} />{#if !iconOnly}Own window{/if}
         </button>
       </div>
     {/if}
@@ -391,6 +465,56 @@
     background: rgba(20, 30, 38, 0.7);
     color: #e9c58a;
     cursor: pointer;
+  }
+
+  .size-menu {
+    position: relative;
+  }
+
+  .menu {
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 0;
+    z-index: 3;
+    display: grid;
+    min-width: 220px;
+    padding: 4px;
+    border: 1px solid rgba(240, 170, 70, 0.35);
+    border-radius: 8px;
+    background: #071016;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  }
+
+  .menu button {
+    display: flex;
+    gap: 7px;
+    align-items: center;
+    padding: 5px 8px;
+    border: 0;
+    border-radius: 5px;
+    background: none;
+    color: #d8e6ee;
+    font:
+      12px system-ui,
+      sans-serif;
+    text-align: left;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .menu button:hover {
+    background: rgba(240, 170, 70, 0.12);
+    color: #e9c58a;
+  }
+
+  .menu .mark {
+    display: inline-flex;
+    width: 12px;
+    color: #f0a840;
+  }
+
+  .menu .note {
+    color: #8fa6b3;
   }
 
   .error {
