@@ -3,6 +3,7 @@ import {
   bigFaceShown,
   columnFloatStep,
   frontClick,
+  keepPeek,
   layerSize,
   mayAutoFloat,
   miniSpot,
@@ -199,5 +200,28 @@ describe("stage layout at its size (owner 2026-12-22)", () => {
     expect(stageChips("side", 340, 170, true)).toBe(false);
     expect(stageChips("stack", 600, 800, false)).toBe(true);
     expect(stageChips("wide", 1400, 800, false)).toBe(false);
+  });
+});
+
+describe("a card or chip opens a view and the face steps aside (owner 2026-12-22)", () => {
+  it("keeps the peek while that view shows, ends it when another shows", () => {
+    expect(keepPeek("plan", "plan")).toBe("plan");
+    expect(keepPeek("organiser", "organiser")).toBe("organiser");
+    expect(keepPeek("plan", "editor")).toBeNull();
+    expect(keepPeek(null, "plan")).toBeNull();
+  });
+  it("the plan opened from a card counts as looking at something: Mini, unless picked by hand", () => {
+    expect(layerSize(at({ viewing: true }))).toBe("mini");
+    expect(layerSize(at({ viewing: true, handPick: "full" }))).toBe("full");
+  });
+});
+
+describe("the app starting with the work column off (owner 2026-12-22)", () => {
+  it("counts as turning it off: the face floats, unless hidden, in its own window or already floating", () => {
+    const start = { workShown: false, wasShown: true, ownOpen: false, floatOpen: false, columnFloated: false };
+    expect(columnFloatStep({ ...start, size: "full" })).toBe("float");
+    expect(columnFloatStep({ ...start, size: "hidden" })).toBeNull();
+    expect(columnFloatStep({ ...start, size: "hidden", ownOpen: true })).toBeNull();
+    expect(columnFloatStep({ ...start, size: "hidden", floatOpen: true })).toBeNull();
   });
 });

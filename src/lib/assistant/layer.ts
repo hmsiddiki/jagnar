@@ -119,6 +119,14 @@ export function showsContent(view: string, editorHasTabs: boolean): boolean {
 }
 
 /**
+ * Owner 2026-12-22: a card or chip on the stage opened a view (`peekView`, the plan too), so the face steps aside to
+ * Mini while that view shows. Another view showing ends it (null); the same view keeps it.
+ */
+export function keepPeek(peekView: string | null, view: string): string | null {
+  return peekView !== null && view === peekView ? peekView : null;
+}
+
+/**
  * Owner 2026-12-22: the work column (the third column) was turned off or on. Off: a face that would show in the
  * window floats out instead of disappearing with the column (not when hidden by hand or switched off, in its own
  * window, or already floating). On: a face that floated for that reason comes back into the window.

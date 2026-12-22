@@ -13,6 +13,7 @@
   import { stageChips, stageFit } from "$lib/assistant/layer";
   import type { OrganiserTab } from "$lib/stores/ui.svelte";
   import AssistantFace from "./AssistantFace.svelte";
+  import AssistantRings from "./AssistantRings.svelte";
 
   let {
     face,
@@ -140,6 +141,13 @@
   {/if}
   <aside class="widgets">
     <section>
+      {#if onopen}<button
+          type="button"
+          class="card-link"
+          aria-label="Open the plan"
+          title="Open the plan"
+          onclick={() => onopen("plan")}
+        ></button>{/if}
       <h2>Plan run <span class="when">{run ? run.file : ""}</span></h2>
       {#if run}
         <div class="bar"><span style:width="{run.total ? (run.done / run.total) * 100 : 0}%"></span></div>
@@ -151,6 +159,13 @@
       {/if}
     </section>
     <section>
+      {#if onopen}<button
+          type="button"
+          class="card-link"
+          aria-label="Open the reminders"
+          title="Open the reminders"
+          onclick={() => onopen("reminders")}
+        ></button>{/if}
       <h2>Reminders</h2>
       {#each reminders as r (r.id)}
         <p><span class="when">{clockText(r.nextAt ?? 0)}</span> {r.title}</p>
@@ -160,6 +175,13 @@
     </section>
     {#if showTasks}
       <section>
+        {#if onopen}<button
+            type="button"
+            class="card-link"
+            aria-label="Open the tasks"
+            title="Open the tasks"
+            onclick={() => onopen("tasks")}
+          ></button>{/if}
         <h2>Tasks</h2>
         {#each jobs as t (t.id)}
           <p>
@@ -177,18 +199,7 @@
 
   <main class="centre">
     <div class="face" class:dim>
-      <div class="rings" aria-hidden="true">
-        <svg viewBox="0 0 100 100">
-          <circle class="r0" cx="50" cy="50" r="49" />
-          <circle class="ticks" cx="50" cy="50" r="47" />
-        </svg>
-        <svg class="spin a" viewBox="0 0 100 100"><circle class="arc" cx="50" cy="50" r="44.5" /></svg>
-        <svg class="spin b" viewBox="0 0 100 100"><circle class="arc2" cx="50" cy="50" r="41.5" /></svg>
-        <svg class="spin c" viewBox="0 0 100 100">
-          <circle class="dot-c" cx="50" cy="1" r="0.7" />
-          <circle class="dot-c" cx="50" cy="99" r="0.7" />
-        </svg>
-      </div>
+      <AssistantRings {busy} />
       <AssistantFace state={face} {level} {heard} {thinking} />
       <!-- Owner 2026-12-21: which model talks now (the one that answered last, else the one chosen). -->
       {#if talker}<div class="talker" title="The model talking for the voice now">{talker}</div>{/if}
@@ -294,6 +305,21 @@
       linear-gradient(#f0a840, #f0a840) bottom right / 1.5px 12px no-repeat,
       linear-gradient(135deg, rgba(14, 28, 38, 0.8), rgba(6, 12, 16, 0.65));
     clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
+  }
+
+  /* A card opens its page (the plan, or the Organiser's tab): the whole card is the button. */
+  .card-link {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    padding: 0;
+    border: 0;
+    background: none;
+    cursor: pointer;
+  }
+
+  section:has(.card-link):hover {
+    border-color: rgba(240, 168, 64, 0.45);
   }
 
   .compact section {
@@ -436,93 +462,11 @@
     pointer-events: none;
   }
 
-  /* Thin rings round the face, square at the face's height; they turn slowly, faster while busy. */
-  .rings {
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    width: min(100cqw, 100cqh);
-    height: min(100cqw, 100cqh);
-    transform: translate(-50%, -50%);
-  }
-
-  .rings svg {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    fill: none;
-    overflow: visible;
-  }
-
-  .r0 {
-    stroke: rgba(95, 212, 255, 0.14);
-    stroke-width: 0.15;
-  }
-
-  .ticks {
-    stroke: rgba(240, 168, 64, 0.35);
-    stroke-width: 0.9;
-    stroke-dasharray: 0.12 1.83;
-  }
-
-  .arc {
-    stroke: rgba(240, 168, 64, 0.55);
-    stroke-width: 0.35;
-    stroke-dasharray: 38 12 6 12 18 54;
-    stroke-linecap: round;
-  }
-
-  .arc2 {
-    stroke: rgba(95, 212, 255, 0.35);
-    stroke-width: 0.25;
-    stroke-dasharray: 20 40 50 20;
-  }
-
-  .dot-c {
-    fill: #5fd4ff;
-    opacity: 0.8;
-  }
-
-  /* Each turning ring is its own layer, turned whole by the graphics card: smooth at every speed and lighter than
-     redrawing the picture (Windows test 2026-12-21: 12.7 % of one core against 15.7 % in steps, 15.8 % redrawn). */
-  .spin {
-    will-change: transform;
-    animation: turn 60s linear infinite;
-  }
-
-  .spin.b {
-    animation-duration: 90s;
-    animation-direction: reverse;
-  }
-
-  .spin.c {
-    animation-duration: 40s;
-  }
-
-  .busy .spin {
-    animation-duration: 9s;
-  }
-
-  .busy .spin.b {
-    animation-duration: 14s;
-  }
-
-  .busy .arc {
-    stroke: rgba(240, 168, 64, 0.85);
-  }
-
   /* Idle (owner 2026-12-21: little CPU while it rests): the live dot and the cursor stop where they are; the rings go
      on turning slowly and smoothly on their own layers. */
   .stage:not(.busy) .live,
   .stage:not(.busy) .status::after {
     animation-play-state: paused;
-  }
-
-  @keyframes turn {
-    to {
-      transform: rotate(360deg);
-    }
   }
 
   .strip {
@@ -687,7 +631,6 @@
 
   @media (prefers-reduced-motion: reduce) {
     .credit,
-    .spin,
     .live,
     .status::after {
       animation: none;

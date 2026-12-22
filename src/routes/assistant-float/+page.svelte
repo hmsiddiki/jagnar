@@ -17,7 +17,9 @@
   import { faceStateFor } from "$lib/assistant/faceEngine";
   import { followMainWindow } from "$lib/assistant/window.svelte";
   import { FLOAT_POS_KEY, onFace, windowFraction } from "$lib/assistant/float";
+  import { fade } from "svelte/transition";
   import AssistantFace from "$lib/components/AssistantFace.svelte";
+  import AssistantRings from "$lib/components/AssistantRings.svelte";
 
   let running = $state(false);
   /** The mouse is on the face (or its buttons): they show, and the window takes clicks. */
@@ -29,6 +31,10 @@
   let heard = $derived(mode === "listening" ? Math.min(1, voice.level * 1.6) : 0);
   let thinking = $derived(mode === "waiting");
   let dim = $derived(mode === "off" || mode === "muted");
+  /** Owner 2026-12-22: while it listens, thinks, talks or works (or a plan runs) the HUD circle shows round the head,
+   * touching it and the window's edge, as on the website; resting, the head floats plain. */
+  let active = $derived(running || ["listening", "waiting", "speaking", "working"].includes(mode));
+  let busy = $derived(face === "talk" || face === "listen" || face === "task");
 
   const win = getCurrentWindow();
 
@@ -132,6 +138,9 @@
   onpointerup={release}
 >
   <!-- small: the same fewer, bigger digits as the sidebar's face, so the two look alike and read clearly (owner 2026-12-21) -->
+  {#if active}
+    <div class="ring" transition:fade={{ duration: 250 }}><AssistantRings {busy} strong /></div>
+  {/if}
   <AssistantFace state={face} {level} {heard} {thinking} small />
   {#if over}
     <div class="buttons">
@@ -162,6 +171,18 @@
     -webkit-user-select: none;
     outline: none;
     transition: opacity 0.4s;
+  }
+
+  /* The circle is square on the window's shorter side, centred, under the face. */
+  .ring {
+    position: absolute;
+    inset: 0;
+    container-type: size;
+    pointer-events: none;
+  }
+
+  .float :global(canvas) {
+    position: relative;
   }
 
   .float.dim {

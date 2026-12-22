@@ -16,6 +16,7 @@ import {
   bigFaceShown,
   columnFloatStep,
   frontClick,
+  keepPeek,
   layerSize,
   mayAutoFloat,
   miniSpot,
@@ -56,6 +57,8 @@ class AssistantLayerState {
   consoleShown = $state(true);
   /** A file, picture or page is shown in the work area (set by the work pane): the face steps aside to Mini. */
   viewing = $state(false);
+  /** Owner 2026-12-22: a card or chip on the stage opened this view (the plan too): Mini until another view shows. */
+  peekView = $state<string | null>(null);
   /** Something happened while the layer was hidden: a dot on the title-bar icon. */
   dot = $state(false);
   monitors = $state(1);
@@ -71,6 +74,8 @@ class AssistantLayerState {
   #coverTimer: ReturnType<typeof setInterval> | null = null;
   #hiddenSince = 0;
   #started = false;
+  /** An own window or a floating face left open (the main window reloaded) is known: see start(). */
+  #windowsKnown = $state(false);
 
   /** A plan run or a voice job ("looking into it") is going on. */
   get busy(): boolean {
@@ -85,7 +90,7 @@ class AssistantLayerState {
       grown: this.grown,
       busy: this.busy,
       consoleShown: this.consoleShown,
-      viewing: this.viewing,
+      viewing: this.viewing || this.peekView !== null,
       used: this.used,
       now: this.now,
     });
@@ -103,9 +108,18 @@ class AssistantLayerState {
 
   /** The work pane shows a file, picture or page, or the plan again. Something new opened ends a Mini grown by hand,
    * so each file opened gets the face out of its way. */
-  seeing(on: boolean): void {
+  seeing(on: boolean, view: string): void {
     this.viewing = on;
     if (on && this.grown) this.grown = false;
+    const peek = keepPeek(this.peekView, view);
+    if (peek !== this.peekView) this.peekView = peek;
+  }
+
+  /** A card or chip on the stage opened `view` (the plan or the Organiser): the face steps aside to Mini while it
+   * shows, as for a file; a size picked, the Mini grown or another view ends it. */
+  peek(view: string): void {
+    this.peekView = view;
+    this.grown = false;
   }
 
   get spot(): "low" | "high" {
@@ -142,6 +156,7 @@ class AssistantLayerState {
   /** A size picked in the layer's own buttons; null gives the choice back to what goes on. */
   pick(size: LayerSize | null): void {
     this.handPick = size;
+    this.peekView = null;
     if (size && size !== "hidden" && settings.value.assistantLayer === false) this.shownByHand = true;
   }
 
@@ -185,6 +200,7 @@ class AssistantLayerState {
 
   grow(): void {
     this.grown = true;
+    this.peekView = null;
   }
 
   /** Opens the own window (the layer hides while it is open); `nextScreen` puts it on the other monitor. */
@@ -304,7 +320,7 @@ class AssistantLayerState {
         })
         .catch(() => {});
     });
-    void WebviewWindow.getByLabel(ASSISTANT_WINDOW)
+    const ownLook = WebviewWindow.getByLabel(ASSISTANT_WINDOW)
       .then((w) => w && this.#follow(w))
       .catch(() => {});
     // the floating face asks too (its Hide button)
@@ -312,13 +328,15 @@ class AssistantLayerState {
       voice.viewAsk = { view: viewAskOf({ view: e.payload }), at: Date.now() };
     }).catch(() => {});
     // a face left floating (the main window was reloaded): the layer stays hidden until it comes back
-    void WebviewWindow.getByLabel(FLOAT_WINDOW)
+    const floatLook = WebviewWindow.getByLabel(FLOAT_WINDOW)
       .then((w) => {
         if (!w) return;
         this.floatOpen = true;
         void w.once("tauri://destroyed", () => (this.floatOpen = false));
       })
       .catch(() => {});
+    // the work column's check waits until an own window or a floating face left open is known
+    void Promise.all([ownLook, floatLook]).then(() => (this.#windowsKnown = true));
     void availableMonitors()
       .then((m) => (this.monitors = m.length))
       .catch(() => {});
@@ -339,9 +357,11 @@ class AssistantLayerState {
         if (this.size !== "hidden" || this.ownOpen) this.dot = false;
       });
       // owner 2026-12-22: the work column turned off takes the face out as the floating head; on again, it comes back
-      let wasShown = untrack(() => this.workShown);
+      // the app started with the column off counts as turning it off (owner 2026-12-22)
+      let wasShown = true;
       $effect(() => {
         const shown = this.workShown;
+        if (!this.#windowsKnown) return;
         untrack(() => this.#columnChanged(shown, wasShown));
         wasShown = shown;
       });

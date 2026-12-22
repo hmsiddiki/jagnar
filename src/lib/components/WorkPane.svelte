@@ -100,7 +100,8 @@
   $effect(() => {
     void editor.activeKey;
     const on = showsContent(ui.view, shown.length > 0);
-    untrack(() => assistantLayer.seeing(on));
+    const view = ui.view;
+    untrack(() => assistantLayer.seeing(on, view));
   });
 </script>
 

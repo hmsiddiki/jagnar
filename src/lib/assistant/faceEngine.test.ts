@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { CALM_FRAME_MS, drawFrame, FaceEngine, FINISH_SECONDS, breath, faceStateFor, PLAIN_FRAME_MS, type FaceShape } from "./faceEngine";
+import {
+  CALM_FRAME_MS,
+  drawFrame,
+  FaceEngine,
+  FINISH_SECONDS,
+  breath,
+  faceStateFor,
+  PLAIN_FRAME_MS,
+  type FaceShape,
+} from "./faceEngine";
 
 /** A small round head: opaque, mid-bright pixels inside a circle, transparent outside. */
 function headShape(n = 40): FaceShape {
@@ -243,7 +252,12 @@ describe("the face costs nothing while it rests (owner 2026-12-21)", () => {
     const sizes = new Set<string>();
     for (let i = 0; i < 120; i++) {
       t = run(e, t, 1 / 30, 0.6);
-      sizes.add(e.body(t).map((v) => v.toFixed(4)).join());
+      sizes.add(
+        e
+          .body(t)
+          .map((v) => v.toFixed(4))
+          .join(),
+      );
     }
     expect([...sizes]).toEqual(["1.0000,1.0000,0.0000"]); // no breath
     expect(e.voice).toBeGreaterThan(0.5); // the jaw still moves with the voice
