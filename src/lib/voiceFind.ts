@@ -139,7 +139,7 @@ export function withFoundName(list: FoundName[] | undefined, pair: FoundName): F
 export function knownForVoice(known: FoundItem[], foundNow: string): string {
   const lines = known.map(foundLine).filter((l) => !foundNow.includes(l));
   return lines.length
-    ? `\nKnown in this talk (found in Jagnar's lists earlier; never find these again):\n${lines.map((l) => `- ${l}`).join("\n")}`
+    ? `\nKnown in this talk (found in Jagnar's lists earlier; never find these again; one with nothing in brackets is known by its name only: never describe it or guess what it is from its name, say you have not looked into it yet):\n${lines.map((l) => `- ${l}`).join("\n")}`
     : "";
 }
 

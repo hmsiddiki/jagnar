@@ -1081,9 +1081,16 @@ class Voice {
     );
   }
 
-  /** A project the voice opened in this talk counts as found (by name only: no folder or summary goes with it). */
+  /**
+   * A project the voice opened in this talk counts as found, and is studied quietly at once (a kept summary that still
+   * holds costs no model call), so "tell me about it" is answered from what Jagnar knows, never from the name alone
+   * (live check 2026-12-22: an opened project was described from its name by a talker that had nothing else).
+   */
   knowOpened(id: string, name: string): void {
-    this.#know({ kind: "project", id, name }, findKey(name));
+    const item: FoundItem = { kind: "project", id, name };
+    const key = findKey(name);
+    this.#know(item, key);
+    void this.#studied(item, key, `opened ${name}`, true).catch(() => {});
   }
   /** A task that runs by itself (or on another machine), held until the user's clear yes, and when it was asked. */
   #held: { task: NewTask; at: number; where: string; placeKind?: string } | null = null;
@@ -2320,7 +2327,9 @@ class Voice {
         this.lastJudge,
       );
       this.#clearLast();
-      return this.respond(text, place, chat, now, "", "", foundLine(kept));
+      // A project known by name only (opened, or its study not done yet) is studied before the turn is answered.
+      const known = kept.kind === "project" && !kept.summary ? await this.#studied(kept, kept.key ?? key, text) : kept;
+      return this.respond(text, place, chat, now, "", "", foundLine(known));
     }
     // The talker already said its line when it passed the turn on.
     if (this.lastJudge !== "decided") void this.speak(r.say || "Give me a moment.", false).catch(() => {});
@@ -2370,10 +2379,11 @@ class Voice {
    * summary as its detail and stays known for the talk, so words the user went on with are answered with it too.
    * Anything else found, or a study that fails, comes back as it was.
    */
-  async #studied(item: FoundItem, key: string, words: string): Promise<FoundItem> {
+  async #studied(item: FoundItem, key: string, words: string, quiet = false): Promise<FoundItem> {
     if (item.kind !== "project") return item;
     const started = Date.now();
-    let said = false;
+    // quiet: a study started by itself (a project the voice opened) says nothing while it works.
+    let said = quiet;
     const moments = () => {
       if (said) return;
       said = true;

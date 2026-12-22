@@ -167,6 +167,27 @@ describe("a found project is studied, its summary kept and checked against stamp
     expect(g.studies).toEqual([]);
   });
 
+  it("a project the voice opened is studied quietly at once, so a question about it gets its summary", async () => {
+    const f = pc([ANSWER], study({ state: "new", summary: "", built: true, material: "Folder ~/p/fb: 3 files" }));
+    voice.knowOpened("p1", "Jagnar");
+    await vi.waitFor(() => expect(voice.known[0]?.summary).toBe("New summary."));
+    expect(f.studies).toEqual(["p1"]);
+    // Started by itself: nothing said while it works, even when an index was built.
+    expect(f.spoken).not.toContain(STUDY_MOMENTS);
+    await voice.respond("tell me about that project", "");
+    expect(f.turns.at(-1)).toContain("New summary.");
+  });
+
+  it("a project known by name only is studied when the talk looks it up; the talker is told not to guess", async () => {
+    const f = pc([FIND, ANSWER], study());
+    voice.known = [{ kind: "project", id: "p1", name: "Jagnar", key: "jagnar" }];
+    await voice.respond("what about jagnar", "");
+    expect(f.studies).toEqual(["p1"]);
+    expect(f.turns.at(-1)).toContain(KEPT);
+    const { knownForVoice } = await import("$lib/voiceFind");
+    expect(knownForVoice([{ kind: "project", id: "p2", name: "Shop" }], "")).toContain("never describe it or guess");
+  });
+
   it("a core answer of another shape is no study; the log lines and caps", () => {
     expect(studyOf([])).toBeNull();
     expect(studyOf({ state: "odd" })).toBeNull();

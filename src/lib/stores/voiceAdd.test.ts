@@ -311,7 +311,7 @@ describe("live check 2026-12-22: the reminder said to be set was never added", (
     await voice.add({ do: "note_add", about: "fbadds", title: "t", body: "test note", say: "" }, "", NOW);
     expect(f.memory).toHaveLength(1);
     expect(f.memory[0]).toMatchObject({ part: "project", scope: "p7" });
-    // Opened only by name: no folder or summary goes to the talker with it.
+    // Opened: known by name until its study (voiceStudy.test.ts) comes back with a summary.
     expect(voice.known[0]).toEqual({ kind: "project", id: "p7", name: "fbadds", key: "fbadds" });
   });
 
