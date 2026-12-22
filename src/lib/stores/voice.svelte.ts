@@ -70,6 +70,28 @@ import {
   studyPrompt,
 } from "$lib/voiceStudy";
 import {
+  ADD_DOS,
+  ADD_RULES,
+  ADD_YES_MS,
+  aboutOf,
+  addLogged,
+  addReplyOf,
+  addedSay,
+  noteEntry,
+  planJob,
+  projectIdOf,
+  reminderTask,
+  repeatWords,
+  runsByItself,
+  scheduleOf,
+  taskQuestion,
+  voiceTask,
+  whenWords,
+  type AddReply,
+  type Added,
+} from "$lib/voiceAdd";
+import type { NewTask, Task } from "./tasks.svelte";
+import {
   WORK_WHYS,
   handOffSay,
   paidLimited,
@@ -220,7 +242,7 @@ export function loggedSaid(r: VoiceReply): string {
     case "read":
       return `read reply ${r.back}`;
     default:
-      return "";
+      return (ADD_DOS as readonly string[]).includes(r.do) ? addLogged(r as AddReply) : "";
   }
 }
 
@@ -997,10 +1019,216 @@ class Voice {
   /** The talk ended: what was found in it is forgotten, and a "which one" question left unanswered is dropped. */
   endFinds(): void {
     this.known = [];
+    this.lastAdded = null;
+    this.#held = null;
     this.#projectSaid.clear();
     this.findAsk = null;
     if (this.pending?.act === "question" && this.pending.target === FIND_ASK && !this.pending.session)
       this.pending = null;
+  }
+
+  /** PLAN-VOICE-HANDS 26: the last note, reminder or task the voice added in this talk ("no, remove it" takes it
+   * back); forgotten when the talk ends. */
+  lastAdded: Added | null = null;
+  /** A task that runs by itself (or on another machine), held until the user's clear yes, and when it was asked. */
+  #held: { task: NewTask; at: number } | null = null;
+
+  /** An adding turn's own words to the user: logged with what was done (and its id), kept in the talk, and said. */
+  #addSays(
+    heard: string,
+    route: string,
+    logged: string,
+    say: string,
+    listen: boolean,
+  ): { say: string; listen: boolean } {
+    this.logTurn(heard, route, logged);
+    const last = this.history.at(-1);
+    if (last && last.user === heard) last.said = say;
+    else this.history = [...this.history, { user: heard, said: say }].slice(-TALK_KEPT);
+    return { say, listen };
+  }
+
+  /**
+   * PLAN-VOICE-HANDS 26 (owner 2026-12-22): a note suggestion, a reminder or a task the voice was asked for, added on
+   * This PC with the same calls as the Memory and Tasks pages; or the last one taken back. Low risk: no yes, the voice
+   * says what it added. A task that runs by itself or on another machine is asked about once first (step 4 level 1),
+   * and added on the yes (addAnswer). A name this talk has not found is never guessed: nothing is added and it says so.
+   * Gives the words to say and whether an answer is awaited.
+   */
+  async add(
+    r: Exclude<AddReply, { do: "plan" }>,
+    heard = "",
+    now = Date.now(),
+  ): Promise<{ say: string; listen: boolean }> {
+    if (r.do === "take_back") return this.#takeBack(heard);
+    const { item, missing } = aboutOf(r.about, this.known);
+    if (missing)
+      return this.#addSays(
+        heard,
+        r.do,
+        `"${missing}" is not found in this talk: nothing added`,
+        `I have not found ${missing} in this talk yet. Name it once more and I will look it up.`,
+        true,
+      );
+    const projectId = projectIdOf(item);
+    const of = item ? `, about ${item.kind} ${item.name}` : "";
+    try {
+      if (r.do === "note_add") {
+        const e = await callThisPc<{ id: string; title: string }>("memory_save", {
+          entry: noteEntry(r.title, r.body, projectId),
+        });
+        this.lastAdded = { kind: "note", id: e.id, title: e.title };
+        return this.#addSays(
+          heard,
+          r.do,
+          `added note suggestion "${e.title}" (id ${e.id})${of}, waiting for Keep`,
+          addedSay("note", e.title, "", ""),
+          false,
+        );
+      }
+      const schedule = scheduleOf(r.at, r.repeat, now);
+      if (r.do === "remind") {
+        if (!schedule || schedule.kind === "manual")
+          return this.#addSays(
+            heard,
+            r.do,
+            `no time read from "${r.at}": asked when`,
+            `When shall I remind you about ${r.text}?`,
+            true,
+          );
+        return this.#addTask(heard, "remind", reminderTask(r.text, schedule, projectId), of, now);
+      }
+      if (!schedule)
+        return this.#addSays(
+          heard,
+          r.do,
+          `no time read from "${r.at}" "${r.repeat}": asked when`,
+          `When shall the task ${r.title} run?`,
+          true,
+        );
+      const task = voiceTask(r.title, r.what, schedule, projectId);
+      if (runsByItself(schedule) || r.elsewhere) {
+        const first = schedule.kind === "once" ? schedule.at : schedule.kind === "every" ? schedule.from : null;
+        const question = taskQuestion(r.title, whenWords(first, now), repeatWords(schedule), r.elsewhere);
+        this.#held = { task, at: now };
+        this.pending = { act: "add", target: r.title, question };
+        return this.#addSays(heard, r.do, `asked first${of}: ${question}`, question, true);
+      }
+      return this.#addTask(heard, "task_add", task, of, now);
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      return this.#addSays(heard, r.do, `not added: ${why}`, `I could not add that: ${why}`, false);
+    }
+  }
+
+  /** The user's answer to "Shall I add the task ...": added on a yes within ADD_YES_MS (step 5); the words to say. */
+  async addAnswer(yes: boolean, heard = "", now = Date.now()): Promise<string> {
+    const held = this.#held;
+    this.#held = null;
+    if (!held) return "That question has gone, so nothing was added.";
+    const title = held.task.title ?? "";
+    if (now - held.at > ADD_YES_MS)
+      return this.#addSays(
+        heard,
+        "task_add",
+        `yes came too late: "${title}" not added`,
+        "That question timed out, so I did not add the task.",
+        false,
+      ).say;
+    if (!yes) return this.#addSays(heard, "task_add", `no: "${title}" not added`, "OK, I did not add it.", false).say;
+    try {
+      return (await this.#addTask(heard, "task_add", held.task, " (after a yes)", now)).say;
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      return this.#addSays(heard, "task_add", `not added: ${why}`, `I could not add that: ${why}`, false).say;
+    }
+  }
+
+  /** A reminder or task added to This PC's list (as the Tasks page adds it), kept as the last added. */
+  async #addTask(
+    heard: string,
+    route: string,
+    task: NewTask,
+    of: string,
+    now: number,
+  ): Promise<{ say: string; listen: boolean }> {
+    const t = await callThisPc<Task>("tasks_add", { task });
+    const kind = t.kind === "reminder" ? "reminder" : "task";
+    this.lastAdded = { kind, id: t.id, title: t.title };
+    const when = whenWords(t.nextAt, now);
+    const repeat = repeatWords(t.schedule);
+    return this.#addSays(
+      heard,
+      route,
+      `added ${kind} "${t.title}" (id ${t.id})${when ? `, ${when}` : ""}${repeat ? `, ${repeat}` : ""}${of}`,
+      addedSay(kind, t.title, when, repeat),
+      false,
+    );
+  }
+
+  /** "No, remove it" right after adding: the last added in this talk is removed (once). */
+  async #takeBack(heard: string): Promise<{ say: string; listen: boolean }> {
+    const last = this.lastAdded;
+    if (!last)
+      return this.#addSays(
+        heard,
+        "take_back",
+        "nothing added in this talk to take back",
+        "There is nothing I added just now to take back.",
+        false,
+      );
+    try {
+      if (last.kind === "note") await callThisPc("memory_delete", { id: last.id });
+      else await callThisPc("tasks_remove", { id: last.id });
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      return this.#addSays(
+        heard,
+        "take_back",
+        `could not remove ${last.kind} ${last.id}: ${why}`,
+        `I could not remove it: ${why}`,
+        false,
+      );
+    }
+    this.lastAdded = null;
+    return this.#addSays(
+      heard,
+      "take_back",
+      `removed ${last.kind} "${last.title}" (id ${last.id})`,
+      `OK, I removed the ${last.kind} ${last.title}.`,
+      false,
+    );
+  }
+
+  /**
+   * PLAN-VOICE-HANDS 26: "write a plan for X in project Y" goes to the worker as a job in the found project (or the
+   * open one), as other work does; the voice never writes plans itself. The project's folder and kept summary go with
+   * it only when that worker may get project details (PLAN-VOICE-HANDS 25: the paid agent by default, not the free
+   * models). Gives the project, the brief and the seat, or the words to say when it cannot be handed over.
+   */
+  planHandOff(
+    r: Extract<AddReply, { do: "plan" }>,
+    open: { id: string; name: string } | null,
+    seat: WorkerSeat | { none: string } = this.seat(),
+  ): { projectId: string; brief: string; seat: WorkerSeat } | { say: string } {
+    const { item, missing } = aboutOf(r.about, this.known);
+    if (missing)
+      return { say: `I have not found ${missing} in this talk yet. Name it once more and I will look it up.` };
+    const projectId = projectIdOf(item) ?? open?.id ?? "";
+    if (!projectId) return { say: "Which project is the plan for? Name it and I will look it up." };
+    if (!("kind" in seat)) return { say: `I cannot hand this over: ${seat.none}` };
+    const found = this.known.find((k) => k.kind === "project" && k.id === projectId);
+    const name = found?.name ?? item?.name ?? (open?.id === projectId ? open.name : projectId);
+    const allowed = projectModelsOf(this.status?.settings).includes(seat.kind === "paid" ? "claude" : "free");
+    const job = planJob(r.job, { name, folder: found?.folder ?? found?.detail, summary: found?.summary }, allowed);
+    const brief = workerBrief({ job, why: "plan", talk: allowed ? this.history : [], windows: this.lastWindows });
+    const carried = !allowed
+      ? `no project details: ${seat.name} is not allowed them`
+      : found?.summary
+        ? "with its folder and summary"
+        : "with its folder";
+    this.logTurn(r.job, "plan", `${sentLine(seat, "plan")}: project ${name} (id ${projectId}), ${carried}`);
+    return { projectId, brief, seat };
   }
 
   /** PLAN-VOICE-HANDS 16: forgets one judge note (by when it was written), or all of them with no time given. */
@@ -1132,7 +1360,7 @@ class Voice {
   findAsk: { key: string; words: string; items: FoundItem[]; labels: string[] } | null = null;
   /** A2: a change the voice asked the user about (yes/no in words); done only on their yes. */
   pending: {
-    act: PcAct | "screen" | "approval" | "question";
+    act: PcAct | "screen" | "approval" | "question" | "add";
     target: string;
     question: string;
     /** A chat's ask read aloud (voiceAsks.ts): the chat, a second yes still needed, a card's choices. */
@@ -1973,7 +2201,7 @@ class Voice {
         }
       }
       this.logTurn(words, "study", `${item.name}: ${studyLogLine(st, made)}`, by, tries.join("; "));
-      const studied = { ...item, detail: studiedDetail(item.detail, summary) };
+      const studied = { ...item, detail: studiedDetail(item.detail, summary), folder: item.detail, summary };
       this.#know(studied, key);
       return studied;
     } finally {
@@ -2532,7 +2760,8 @@ export type VoiceReply =
   | { do: "recall"; query: string }
   | { do: "find"; name: string; kind: FindKind | ""; say: string }
   | { do: "end"; say: string; tone?: Tone }
-  | { do: "fail"; say: string };
+  | { do: "fail"; say: string }
+  | AddReply;
 
 /** A2: what the voice can do on the computer. Only close_app changes something, and it is asked first. */
 export const PC_ACTS = ["open_url", "open_path", "open_app", "find", "close_app"] as const;
@@ -2620,7 +2849,7 @@ For "what is running", answer from "Running now" below.
 {"do":"search","query":"..."} when the question needs fresh facts you cannot know (news, weather, prices, scores, today's events, anything recent); query is a short web search. Never when "Fresh facts" are given below: answer from those, naming the source in a few words.
 {"do":"picture","prompt":"..."} when the user asks you to make, draw or create a picture or an image and "Pictures" below says they are set up; prompt describes it in English (what it shows, style, colours). When pictures are not set up, answer that they need a free Cloudflare account in Settings, Models.
 {"do":"recall","query":"..."} when the user asks about anything earlier than this talk: what they asked or said before, what you did or why you did it (earlier, before, yesterday, last week, last time); query is a few words to look for, or "" for the latest talks. You keep a log of your talks, so never say you have no record before looking back. When "Earlier talks" are given below, you have already looked back: answer from them with "answer", never "recall" again; if they do not show it, say so.
-{"do":"find","name":"...","kind":"...","say":"..."} when the user talks about one of their own projects, plans, tasks, reminders or memory notes by name and it is not in "Found just now" or "Known in this talk" below: Jagnar looks it up in its own lists. name is the name as the user said it (keep their words, never correct or translate them); kind is "project", "plan", "task", "reminder" or "note", or "" when unsure; say is a few words such as "Give me a moment." Never for files on the computer (that is pc find), the web or earlier talks. When "Found just now" or "Known in this talk" shows it, answer from that, never find it again.
+{"do":"find","name":"...","kind":"...","say":"..."} when the user talks about one of their own projects, plans, tasks, reminders or memory notes by name and it is not in "Found just now" or "Known in this talk" below: Jagnar looks it up in its own lists. name is the name as the user said it (keep their words, never correct or translate them); kind is "project", "plan", "task", "reminder" or "note", or "" when unsure; say is a few words such as "Give me a moment." Never for files on the computer (that is pc find), the web or earlier talks. When "Found just now" or "Known in this talk" shows it, answer from that, never find it again.${ADD_RULES}
 "About the user" below is what the user's own memory says about them and how they work: use it.`;
 
 /** How long since the last talk with the voice on this computer (ms), and now noted as the last one; null the first
@@ -2815,6 +3044,7 @@ const PLAIN_DOS = new Set([
   "search",
   "picture",
   "find",
+  ...ADD_DOS,
 ]);
 
 export function parseReply(raw: string): VoiceReply {
@@ -2868,6 +3098,9 @@ export function parseReply(raw: string): VoiceReply {
       const name = typeof v.name === "string" ? v.name.trim() : "";
       if (v.do === "find" && name)
         return { do: "find", name, kind: FIND_KINDS.includes(v.kind as FindKind) ? (v.kind as FindKind) : "", say };
+      // PLAN-VOICE-HANDS 26: a note suggestion, a reminder, a task, a plan for the worker, or taking the last back.
+      const added = addReplyOf(v);
+      if (added) return added;
       // An app action id under a wrong "do" (Cloudflare wrote {"do":"listen","action":"listening:stay"} and the JSON
       // was spoken): the action is what counts; an unknown id is refused by runVoiceAction.
       if (typeof v.action === "string" && /^[a-z_]+:[\w:.-]+$/i.test(v.action.trim()) && !PLAIN_DOS.has(String(v.do)))

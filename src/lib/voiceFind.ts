@@ -10,7 +10,16 @@ export const FIND_KINDS = ["project", "plan", "task", "reminder", "note"] as con
 export type FindKind = (typeof FIND_KINDS)[number];
 
 /** One thing found in Jagnar's own lists. Steps 24 (studying a project) and 26 (acting on it) start from kind + id. */
-export type FoundItem = { kind: FindKind; id: string; name: string; detail?: string };
+export type FoundItem = {
+  kind: FindKind;
+  id: string;
+  name: string;
+  detail?: string;
+  /** A studied project's folder and kept summary apart (PLAN-VOICE-HANDS 26: a plan hand-off gives them to the
+   * worker only when it may get project details). */
+  folder?: string;
+  summary?: string;
+};
 
 /** What This PC's core answers for a lookup (voice_find). */
 export type FindResult = {

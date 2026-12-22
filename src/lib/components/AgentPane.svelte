@@ -492,6 +492,17 @@
       void voice.speak(`${seat.name} could not start the job.`, false).catch(() => {});
     }
   }
+  /** PLAN-VOICE-HANDS 26: a plan for a found project (or the open one) goes to the worker as other work does. */
+  async function onPlan(r: Extract<VoiceReply, { do: "plan" }>) {
+    const h = voice.planHandOff(r, project && !project.missing ? { id: project.id, name: project.name } : null);
+    if ("say" in h) return void voice.speak(h.say, true).catch(() => {});
+    void voice.speak(r.say || handOffSay("plan", h.seat), false).catch(() => {});
+    workTurn = true;
+    if (!(await agent.startWith(h.projectId, h.seat.agentId, h.brief))) {
+      workTurn = false;
+      void voice.speak(`${h.seat.name} could not start the job.`, false).catch(() => {});
+    }
+  }
   let turnStart = 0;
   let wasRunning = false;
   let lastRead = "";
@@ -671,6 +682,9 @@
       }
       return;
     }
+    // PLAN-VOICE-HANDS 26: a task that runs by itself was asked about once; it is added on the yes.
+    if (r.do === "confirm" && asked?.act === "add")
+      return void voice.speak(await voice.addAnswer(r.yes, text), false).catch(() => {});
     if (r.do === "confirm") {
       if (!asked) return void voice.speak("There was nothing to say yes to.", true).catch(() => {});
       if (!r.yes) return void voice.speak("OK, I left it.", true).catch(() => {});
@@ -812,6 +826,12 @@
     if (r.do === "find") return;
     // A hard question for the paid model is asked and answered inside voice.respond as well.
     if (r.do === "ask") return;
+    // PLAN-VOICE-HANDS 26: a note suggestion, a reminder or a task added (or the last one taken back), and said.
+    if (r.do === "note_add" || r.do === "remind" || r.do === "task_add" || r.do === "take_back") {
+      const a = await voice.add(r, text);
+      return void voice.speak(a.say, a.listen).catch(() => {});
+    }
+    if (r.do === "plan") return onPlan(r);
     if (!project || project.missing) {
       void voice.speak("Open a project first, then ask me again.", false);
       return;

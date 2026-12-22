@@ -583,6 +583,29 @@ describe("the talker passes every action to the judge (PLAN-VOICE-HANDS 14)", ()
     expect(logged.at(-1).by).toMatch(/^Gemini free \(.+\) in \d+\.\d s decided \(Cloudflare free .+ passed it on\)$/);
   });
 
+  it("adding a note, reminder or task, a plan and a take-back are actions: the judge decides them (PLAN-VOICE-HANDS 26)", async () => {
+    const replies: [string, string][] = [
+      ["remember the test note", '{"do":"note_add","about":"me","title":"t","body":"test note","say":"Noted."}'],
+      ["remind me at ten", '{"do":"remind","about":"","text":"test reminder","at":"10:00","say":"OK."}'],
+      [
+        "check the site daily",
+        '{"do":"task_add","title":"c","what":"check the test site","repeat":"daily","say":"OK."}',
+      ],
+      ["write a plan in it", '{"do":"plan","about":"Jagnar","job":"a test plan","say":"Handing it over."}'],
+      ["no take that back", '{"do":"take_back","say":"Removing it."}'],
+    ];
+    for (const [words, raw] of replies) {
+      voice.history = [];
+      const { calls } = fakes(
+        () => raw,
+        () => raw,
+      );
+      const r = await voice.respond(words, "");
+      expect(r.do).toBe(JSON.parse(raw).do);
+      expect(calls.map((c) => c.who)).toEqual(["cloudflare", "gemini"]);
+    }
+  });
+
   it("an unsure talker passes with its own short line; an unknown do with words is not taken as an answer", async () => {
     const { calls, spoken } = fakes(
       () => '{"do":"pass","say":"Let me check."}',
