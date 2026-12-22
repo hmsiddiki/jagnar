@@ -12,6 +12,8 @@ export const OFTEN_WAKES = 3;
 export const OFTEN_MS = 5 * 60_000;
 /** Quiet that switches keep listening off again, when the voice switched it on. */
 export const QUIET_MS = 10 * 60_000;
+/** A chat handed over whose turn has not started by then is taken as never started: it no longer holds. */
+export const START_MS = 2 * 60_000;
 
 export const ON_LINE = "I'll keep listening.";
 export const OFF_LINE = "I'll stop listening now.";
@@ -26,7 +28,8 @@ export interface KeepSwitch {
 
 export class KeepListening {
   #wakes: number[] = [];
-  #jobs = 0;
+  /** Chats run by the voice, oldest first: when each was started and whether its turn began. */
+  #jobs: { at: number; began: boolean }[] = [];
   #lastTalk: number;
 
   constructor(private clock: () => number = Date.now) {
@@ -36,7 +39,7 @@ export class KeepListening {
 
   /** Chats run by the voice that have not ended yet. */
   get jobs(): number {
-    return this.#jobs;
+    return this.#jobs.length;
   }
 
   /** "Hey Jagnar" was heard; `on` is whether keep listening is on now. */
@@ -63,10 +66,12 @@ export class KeepListening {
     this.#lastTalk = this.clock();
   }
 
-  /** The voice started a chat for the user: keep listening stays on while it runs. */
-  jobStart(on: boolean): KeepSwitch | null {
-    this.#jobs += 1;
-    this.#lastTalk = this.clock();
+  /** The voice started a chat for the user: keep listening stays on while it runs. `began`: already going (the
+   * user dictating); otherwise the chat's turn must begin within START_MS (`jobBegan`) or the job is let go. */
+  jobStart(on: boolean, began = false): KeepSwitch | null {
+    const t = this.clock();
+    this.#jobs.push({ at: t, began });
+    this.#lastTalk = t;
     if (on) return null;
     this.#wakes = [];
     return {
@@ -77,23 +82,32 @@ export class KeepListening {
     };
   }
 
+  /** The turn of the oldest chat not begun yet began. */
+  jobBegan(): void {
+    const j = this.#jobs.find((x) => !x.began);
+    if (j) j.began = true;
+  }
+
   /** A chat the voice ran ended: from now on the quiet counts (keep listening stays until then). */
   jobEnd(): void {
-    if (this.#jobs > 0) this.#jobs -= 1;
+    const i = this.#jobs.findIndex((x) => x.began);
+    if (this.#jobs.length) this.#jobs.splice(i < 0 ? 0 : i, 1);
     this.#lastTalk = this.clock();
   }
 
   /** The user said stop or switched keep listening by hand: chats running no longer hold it, wakes count afresh. */
   userSwitched(): void {
-    this.#jobs = 0;
+    this.#jobs = [];
     this.#wakes = [];
     this.#lastTalk = this.clock();
   }
 
   /** Looked at now and then: keep listening the voice switched on ends after QUIET_MS with no talk and no chat running. */
   tick(on: boolean, by: StayBy): KeepSwitch | null {
-    if (!on || (by !== "often" && by !== "job") || this.#jobs > 0) return null;
-    if (this.clock() - this.#lastTalk < QUIET_MS) return null;
+    const t = this.clock();
+    this.#jobs = this.#jobs.filter((j) => j.began || t - j.at < START_MS);
+    if (!on || (by !== "often" && by !== "job") || this.#jobs.length > 0) return null;
+    if (t - this.#lastTalk < QUIET_MS) return null;
     this.#wakes = [];
     return {
       stay: false,

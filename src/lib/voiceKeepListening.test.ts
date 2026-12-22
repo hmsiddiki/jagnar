@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { KeepListening, OFF_LINE, ON_LINE, QUIET_MS } from "./voiceKeepListening";
+import { KeepListening, OFF_LINE, ON_LINE, QUIET_MS, START_MS } from "./voiceKeepListening";
 
 const MIN = 60_000;
 
@@ -80,6 +80,8 @@ describe("keep listening by itself", () => {
     const c = clock();
     const k = new KeepListening(c.now);
     expect(k.jobStart(false)).toMatchObject({ stay: true, by: "job", say: ON_LINE });
+    c.go(START_MS - 1);
+    k.jobBegan();
     c.go(3 * QUIET_MS);
     expect(k.tick(true, "job")).toBeNull();
     k.jobEnd();
@@ -93,6 +95,7 @@ describe("keep listening by itself", () => {
     const c = clock();
     const k = new KeepListening(c.now);
     expect(k.jobStart(true)).toBeNull();
+    k.jobBegan();
     c.go(2 * QUIET_MS);
     expect(k.tick(true, "often")).toBeNull();
     expect(k.tick(true, "user")).toBeNull();
@@ -103,6 +106,8 @@ describe("keep listening by itself", () => {
     const k = new KeepListening(c.now);
     k.jobStart(false);
     k.jobStart(true);
+    k.jobBegan();
+    k.jobBegan();
     k.jobEnd();
     c.go(2 * QUIET_MS);
     expect(k.tick(true, "job")).toBeNull();
@@ -132,5 +137,42 @@ describe("keep listening by itself", () => {
     expect(k.tick(true, "often")).toBeNull();
     c.go(QUIET_MS);
     expect(k.tick(true, "often")).not.toBeNull();
+  });
+
+  it("a chat whose turn never begins within two minutes no longer holds it (quiet counts from its start)", () => {
+    const c = clock();
+    const k = new KeepListening(c.now);
+    k.jobStart(false);
+    c.go(START_MS - 1);
+    expect(k.tick(true, "job")).toBeNull();
+    expect(k.jobs).toBe(1);
+    c.go(1);
+    expect(k.tick(true, "job")).toBeNull();
+    expect(k.jobs).toBe(0);
+    c.go(QUIET_MS - START_MS);
+    expect(k.tick(true, "job")).toMatchObject({ stay: false, say: OFF_LINE });
+  });
+
+  it("a late start begins the right chat: the one not begun yet, and an ended chat removes a begun one", () => {
+    const c = clock();
+    const k = new KeepListening(c.now);
+    k.jobStart(false, true); // dictating: going at once
+    k.jobStart(true);
+    c.go(START_MS);
+    k.tick(true, "job");
+    // The chat never began and was let go; the dictation still holds.
+    expect(k.jobs).toBe(1);
+    c.go(5 * QUIET_MS);
+    expect(k.tick(true, "job")).toBeNull();
+    k.jobEnd();
+    expect(k.jobs).toBe(0);
+  });
+
+  it("dictation held for an hour stays on until it ends", () => {
+    const c = clock();
+    const k = new KeepListening(c.now);
+    expect(k.jobStart(false, true)).toMatchObject({ stay: true, by: "job" });
+    c.go(60 * MIN);
+    expect(k.tick(true, "job")).toBeNull();
   });
 });

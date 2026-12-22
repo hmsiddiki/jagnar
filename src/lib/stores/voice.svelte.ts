@@ -1039,11 +1039,11 @@ class Voice {
   /** "I'll keep listening.", said with the next thing it says (not over the user's words). */
   #keepLine = "";
 
-  async #keepSwitch(sw: KeepSwitch | null): Promise<void> {
+  async #keepSwitch(sw: KeepSwitch | null, quiet = false): Promise<void> {
     if (!sw) return;
     await this.set({ stay: sw.stay, stay_by: sw.by });
     this.logTurn("", "keep listening", sw.log);
-    if (sw.stay) this.#keepLine = sw.say;
+    if (sw.stay) this.#keepLine = quiet ? "" : sw.say;
     else {
       this.#keepLine = "";
       if (this.ready) void this.speak(sw.say, false).catch(() => {});
@@ -1067,6 +1067,22 @@ class Voice {
 
   keepJobEnd(): void {
     this.keep.jobEnd();
+  }
+
+  /** The user dictates with the chat's microphone (the voice on): keep listening holds until they stop; nothing is
+   * said, so no words of its own go into the box. */
+  keepDictateStart(): Promise<void> {
+    return this.#keepSwitch(this.keep.jobStart(!!this.status?.settings.stay, true), true);
+  }
+
+  /** Dictation stopped by hand: its keep listening ends with it (the user's own keep listening, or another chat run
+   * by voice still holding it, stays). */
+  async keepDictateEnd(): Promise<void> {
+    this.keep.jobEnd();
+    const st = this.status?.settings;
+    if (!st?.stay || st.stay_by !== "job" || this.keep.jobs > 0) return;
+    await this.set({ stay: false, stay_by: "" });
+    this.logTurn("", "keep listening", "dictation stopped: keep listening switched off with it");
   }
 
   /** Looked at now and then: the voice's own keep listening ends after ten quiet minutes (the user's never does). */

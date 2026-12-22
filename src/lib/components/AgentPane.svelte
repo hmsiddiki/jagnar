@@ -533,6 +533,11 @@
         else if (why === "wake" || !listenFor) listenFor = { kind: "talk", window: "main" };
         dictating = listenFor.kind === "dictate" && listenFor.window === myWindow;
       } else if (e.ev === "wake") {
+        // "Hey Jagnar" while dictating: the words are for the voice now ("stop" ends keep listening).
+        if (dictateKeep) {
+          dictateKeep = false;
+          voice.keepJobEnd();
+        }
         listenFor = { kind: "talk", window: "main" };
         if (myWindow === "main") voice.warm();
         // Called three times in five minutes: keep listening goes on by itself (owner 2026-12-22).
@@ -544,11 +549,13 @@
         const text = String(e.text ?? "").trim();
         if (to.window !== myWindow || !text) return;
         if (to.kind === "dictate") {
+          agent.draft = agent.draft.trim() ? `${agent.draft.trimEnd()} ${text}` : text;
+          void tick().then(() => agent.input?.focus());
+          // The voice on: dictation goes on (keep listening holds it) until the user stops it (owner 2026-12-22).
+          if (dictateKeep) return void voice.listen(`dictate:${myWindow}`).catch(() => {});
           dictating = false;
           listenFor = null;
-          agent.draft = agent.draft.trim() ? `${agent.draft.trimEnd()} ${text}` : text;
           void voice.stop().catch(() => {});
-          void tick().then(() => agent.input?.focus());
         } else if (voice.wantsCode()) {
           // Voice hands step 6: a one-time code goes to the job itself, never to the meaning model.
           void voice.giveCode(text).then((r) => {
@@ -556,6 +563,13 @@
           });
         } else void spoken(text);
       } else if (e.ev === "nothing" || e.ev === "off" || e.ev === "idle") {
+        // Dictation that goes on: a quiet spell does not end it; the voice switched off does.
+        if (dictateKeep && e.ev === "nothing" && listenFor?.kind === "dictate" && listenFor.window === myWindow)
+          return void voice.listen(`dictate:${myWindow}`).catch(() => {});
+        if (dictateKeep && e.ev === "off") {
+          dictateKeep = false;
+          void voice.keepDictateEnd();
+        }
         dictating = false;
         if (e.ev !== "idle") listenFor = null;
       }
@@ -885,7 +899,11 @@
   $effect(() => {
     const items = agent.items;
     if (running) {
-      if (!wasRunning) turnStart = items.length;
+      if (!wasRunning) {
+        turnStart = items.length;
+        // A chat or job the voice handed over began: it holds keep listening until it ends.
+        if (untrack(() => talkTurn || workTurn)) voice.keep.jobBegan();
+      }
       wasRunning = true;
       return;
     }
@@ -933,10 +951,17 @@
   let systemDictation: Dictation | null = null;
   let systemHearing = $state(false);
 
+  /** Dictation with the voice on goes on until stopped, holding keep listening (owner 2026-12-22). */
+  let dictateKeep = false;
+
   async function micClick() {
-    if (dictating) {
+    if (dictating || dictateKeep) {
       dictating = false;
       listenFor = null;
+      if (dictateKeep) {
+        dictateKeep = false;
+        await voice.keepDictateEnd();
+      }
       if (systemDictation) {
         systemDictation.stop();
         systemDictation = null;
@@ -978,10 +1003,19 @@
     }
     listenFor = { kind: "dictate", window: myWindow };
     dictating = true;
-    // With the voice on or off: off, the listener starts just for this and stops when the words are in.
+    // The voice on: dictation goes on, keep listening holding it, until the user stops it by hand or with
+    // "Hey Jagnar, stop". Off: the listener starts just for this and stops when the words are in.
+    if (voice.on && voice.ready) {
+      dictateKeep = true;
+      await voice.keepDictateStart();
+    }
     await voice.dictate(`dictate:${myWindow}`).catch((e) => {
       dictating = false;
       agent.error = String(e);
+      if (dictateKeep) {
+        dictateKeep = false;
+        void voice.keepDictateEnd();
+      }
     });
   }
   /** The model at work, as the agent named it (Jagnar's brain names each pick and handover). */
