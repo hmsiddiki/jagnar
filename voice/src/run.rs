@@ -995,6 +995,16 @@ pub fn run(opts: Options) -> Result<(), String> {
                     continue;
                 }
                 match &mut mode {
+                    // PLAN-VOICE-HANDS 35: words are joined to the last talk only within a few seconds of it; later
+                    // speech (or a sound) while the answer is still being made starts nothing, and the last talk is
+                    // let go (a talk once came back glued to new words two minutes later).
+                    Mode::Waiting { since }
+                        if !heard_parts.0.is_empty() && !may_join(since.elapsed()) =>
+                    {
+                        heard_parts = Default::default();
+                        more_since = None;
+                        continue;
+                    }
                     Mode::Waiting { .. } if !heard_parts.0.is_empty() => {
                         // The user goes on talking before the answer starts: back to listening with what was heard,
                         // and the answer being made for it is dropped (a new turn). A third of a second of speech,
@@ -1566,6 +1576,14 @@ fn listening(why: &str) -> Mode {
     }
 }
 
+/// PLAN-VOICE-HANDS 35: how long after a talk ends new words may still be joined to it (the user carrying on).
+const JOIN_WINDOW: Duration = Duration::from_secs(6);
+
+/// Whether words heard this long after the last talk ended still belong to it.
+fn may_join(waited: Duration) -> bool {
+    waited < JOIN_WINDOW
+}
+
 /// An answer's id names the talk it answers ("t3-1733100000"): one for an older talk is stale. Other ids (greetings,
 /// notices, read replies) are never stale.
 fn stale_turn(id: &str, turn: u64) -> bool {
@@ -1871,6 +1889,13 @@ pub fn hear(models: &Path, wavs: &[std::path::PathBuf], s: &Settings) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words_join_the_last_talk_only_within_a_few_seconds() {
+        assert!(may_join(Duration::from_millis(2500)));
+        assert!(!may_join(Duration::from_secs(6)));
+        assert!(!may_join(Duration::from_secs(120)));
+    }
 
     #[test]
     fn a_silent_or_failed_mic_is_reopened_but_not_mid_talk_or_too_often() {

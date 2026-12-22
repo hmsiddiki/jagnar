@@ -16,6 +16,17 @@
   import Mic from "@lucide/svelte/icons/mic";
   import { voice, type PcAct, type VoiceReply } from "$lib/stores/voice.svelte";
   import { handOffSay, jobToHand, sentLine, workerBrief } from "$lib/voiceHandOff";
+  import {
+    CHAT_VOICE_ASK,
+    CHAT_VOICE_QUESTION,
+    chatWordsGo,
+    draftSaid,
+    followAfterSend,
+    readOff,
+    spokenAnswer,
+    voiceOff,
+    withDraft,
+  } from "$lib/voiceFollow";
   import { PLACE_ASK } from "$lib/voiceAdd";
   import { listenAsks, nextAsk, type Ask } from "$lib/stores/chatFront";
   import { questionWords, spokenAsk, sureWords } from "$lib/stores/voiceAsks";
@@ -198,6 +209,8 @@
       voiceChat = false;
       voice.chatEnded();
     }
+    // PLAN-VOICE-HANDS J: a chat the voice followed in this pane is no longer followed.
+    if (voice.chatFollow?.window.startsWith(`${myWindow}|`)) voice.chatFollow = null;
   });
 
   $effect(() => {
@@ -353,6 +366,13 @@
   // aloud (the model reads the meaning, any language). With that on, every finished reply in the main window's chat is
   // read aloud, typed or said.
   const myWindow = getCurrentWebview().label;
+  /** PLAN-VOICE-HANDS J: the chat the voice may follow: this pane's window and the session shown in it. */
+  const followKey = () => `${myWindow}|${agent.selectedId ?? ""}`;
+  // What the followed chat's box holds, for the voice's models (read back and changed by voice).
+  $effect(() => {
+    const d = agent.draft;
+    if (voice.chatFollow?.window === followKey()) voice.box = d;
+  });
   /** What the voice's current listening is for, and the window it belongs to. */
   let listenFor: { kind: "dictate" | "talk"; window: string } | null = null;
   let dictating = $state(false);
@@ -719,6 +739,17 @@
       }
       return;
     }
+    // PLAN-VOICE-HANDS 33: "Shall I be the chat's voice?" The words that asked it wait in the box: kept as a draft on the
+    // yes, sent on the no (and the voice never asks again for this chat).
+    if (r.do === "confirm" && asked?.act === "chat_voice") {
+      const f = voice.chatFollow;
+      if (!f || f.window !== followKey())
+        return void voice.speak("That chat is no longer open.", false).catch(() => {});
+      voice.chatFollow = { ...f, voiceOf: r.yes ? "yes" : "declined" };
+      voice.logTurn(text, "chat voice", r.yes ? "acting as the chat's voice" : "declined: straight sends");
+      if (r.yes) return void voice.speak(draftSaid(agent.draft), true).catch(() => {});
+      return sendBox("Sent to the chat.");
+    }
     // PLAN-VOICE-HANDS 26: a task that runs by itself was asked about once; it is added on the yes.
     if (r.do === "confirm" && asked?.act === "add")
       return void voice.speak(await voice.addAnswer(r.yes, text), false).catch(() => {});
@@ -843,6 +874,7 @@
     }
     if (r.do === "read_on" || r.do === "read_off") {
       await voice.set({ read_replies: r.do === "read_on" });
+      if (r.do === "read_off") voice.chatFollow = readOff(voice.chatFollow);
       void voice.speak(
         r.do === "read_on"
           ? "OK, I will read the chat's replies aloud."
@@ -881,13 +913,52 @@
       return;
     }
     if (r.do === "work") return onWork({ ...r, job: jobToHand(r.job, text) }, project.id);
+    // PLAN-VOICE-HANDS 33: acting as the chat's voice: the box is written, read back, sent or the mode stopped.
+    if (r.do === "draft" || r.do === "draft_read" || r.do === "draft_send" || r.do === "voice_off") {
+      const f = voice.chatFollow;
+      if (!f || f.window !== followKey() || f.voiceOf !== "yes")
+        return void voice.speak("I am not the chat's voice here now.", false).catch(() => {});
+      if (r.do === "voice_off") {
+        voice.chatFollow = voiceOff(f);
+        const said = f.read
+          ? "OK, I am no longer the chat's voice. I still read its answers."
+          : "OK, I am no longer the chat's voice.";
+        return void voice.speak(said, false).catch(() => {});
+      }
+      if (r.do === "draft_read")
+        return void voice.speak(agent.draft.trim() || "The chat box is empty.", true).catch(() => {});
+      if (r.do === "draft_send") {
+        if (!agent.draft.trim()) return void voice.speak("The chat box is empty.", true).catch(() => {});
+        return sendBox("Sent.");
+      }
+      agent.draft = r.text;
+      return void voice.speak(draftSaid(r.text), true).catch(() => {});
+    }
+    // PLAN-VOICE-HANDS J: the first words for a chat go straight in; the next time the voice asks once whether it may act
+    // as the chat's voice (the words wait in the box meanwhile); as its voice, words only fill the box.
+    const go = chatWordsGo(voice.chatFollow, followKey());
+    if (go === "draft") {
+      agent.draft = withDraft(agent.draft, r.message);
+      return void voice.speak(draftSaid(agent.draft), true).catch(() => {});
+    }
+    if (go === "ask") {
+      agent.draft = withDraft(agent.draft, r.message);
+      voice.pending = { act: "chat_voice", target: CHAT_VOICE_ASK, question: CHAT_VOICE_QUESTION };
+      return void voice.speak(CHAT_VOICE_QUESTION, true).catch(() => {});
+    }
+    agent.draft = r.message;
+    await sendBox("Sent to the chat.");
+  }
+
+  /** The chat box sent by the voice: keep listening holds while the chat answers, and its answers are read. */
+  async function sendBox(said: string) {
     // A chat run by voice (words passed on): keep listening holds while it answers (owner 2026-12-22).
     await voice.keepJobStart();
-    agent.draft = r.message;
     await tick();
     talkTurn = true;
+    voice.chatFollow = followAfterSend(voice.chatFollow, followKey());
     composer?.requestSubmit();
-    void voice.speak("Sent to the chat.", false).catch(() => {});
+    void voice.speak(said, false).catch(() => {});
   }
 
   // A finished turn's reply is read aloud when reading is on (the main window's chat only, so it is read once).
@@ -937,6 +1008,20 @@
             false,
           )
           .catch(() => {});
+        return;
+      }
+      // PLAN-VOICE-HANDS 32: the chat the voice started is followed: each answer it finishes is read by itself (said in
+      // short when long, code left out), and the voice listens for the reply.
+      const f = voice.chatFollow;
+      if (f?.read && f.window === followKey() && voice.ready) {
+        const reply = items
+          .slice(turnStart)
+          .reverse()
+          .find((i): i is Extract<Item, { kind: "text" }> => i.kind === "text" && !i.live);
+        if (!reply || reply.id === lastRead) return;
+        lastRead = reply.id;
+        voice.logTurn("", "read the chat's answer", reply.text.slice(0, 200));
+        void voice.speak(spokenAnswer(reply.text), true).catch(() => {});
         return;
       }
       if (myWindow !== "main" || !voice.status?.settings.read_replies || !voice.ready) return;

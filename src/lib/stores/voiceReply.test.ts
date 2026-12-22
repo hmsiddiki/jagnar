@@ -7,7 +7,7 @@ vi.mock("$lib/stores/masters.svelte", () => ({ masters: { tree: [] }, displayNam
 vi.mock("$lib/stores/switcher.svelte", () => ({ switcher: { shown: null } }));
 vi.mock("$lib/stores/runner.svelte", () => ({ runner: { running: false } }));
 
-const { parseReply, spellingOf, VOICE_SYSTEM } = await import("./voice.svelte");
+const { loggedSaid, parseReply, spellingOf, VOICE_SYSTEM } = await import("./voice.svelte");
 
 describe("what the voice assistant does with the model's reply", () => {
   it("says an answer", () => {
@@ -315,5 +315,21 @@ describe("live check 2026-12-22: the reminders screen and a project opened by vo
     expect(runVoiceAction("project:p7")).toBe(true);
     expect(projects.select).toHaveBeenCalledWith("p7");
     expect(voice.knowOpened).toHaveBeenCalledWith("p7", "fbadds");
+  });
+});
+
+describe("acting as the chat's voice (PLAN-VOICE-HANDS 33)", () => {
+  it("reads the draft replies and logs them", () => {
+    expect(parseReply('{"do":"draft","text":" check sofa photos "}')).toEqual({
+      do: "draft",
+      text: "check sofa photos",
+    });
+    expect(parseReply('{"do":"draft_read"}')).toEqual({ do: "draft_read" });
+    expect(parseReply('{"do":"draft_send"}')).toEqual({ do: "draft_send" });
+    expect(parseReply('{"do":"voice_off"}')).toEqual({ do: "voice_off" });
+    expect(loggedSaid({ do: "draft", text: "check sofa photos" })).toBe(
+      "in the chat box (not sent): check sofa photos",
+    );
+    expect(loggedSaid({ do: "draft_send" })).toBe("sent the chat box");
   });
 });

@@ -103,6 +103,7 @@ import {
   type PlaceLearned,
 } from "$lib/voiceAdd";
 import type { NewTask, Task } from "./tasks.svelte";
+import { followLine, type Follow } from "$lib/voiceFollow";
 import {
   WORK_WHYS,
   handOffSay,
@@ -260,6 +261,14 @@ export function loggedSaid(r: VoiceReply): string {
       return r.yes ? "yes" : "no";
     case "read":
       return `read reply ${r.back}`;
+    case "draft":
+      return `in the chat box (not sent): ${r.text}`;
+    case "draft_read":
+      return "read the chat box";
+    case "draft_send":
+      return "sent the chat box";
+    case "voice_off":
+      return "no longer the chat's voice";
     default:
       return (ADD_DOS as readonly string[]).includes(r.do) ? addLogged(r as AddReply) : "";
   }
@@ -888,6 +897,11 @@ class Voice {
       case "more_talk":
         // The user went on talking before the answer: the answer being made is dropped (owner 2026-12-02).
         if (typeof e.turn === "number") this.turn = e.turn;
+        break;
+      case "stale":
+        // PLAN-VOICE-HANDS 35: an answer made for a talk the user went on with was not spoken: the log says so, so a
+        // line above it is not read as said.
+        this.logTurn("", "dropped", "the answer above was not said: the user went on talking");
         break;
       case "speaking":
         this.state = "speaking";
@@ -1680,7 +1694,7 @@ class Voice {
   findAsk: { key: string; words: string; items: FoundItem[]; labels: string[] } | null = null;
   /** A2: a change the voice asked the user about (yes/no in words); done only on their yes. */
   pending: {
-    act: PcAct | "screen" | "approval" | "question" | "add";
+    act: PcAct | "screen" | "approval" | "question" | "add" | "chat_voice";
     target: string;
     question: string;
     /** A chat's ask read aloud (voiceAsks.ts): the chat, a second yes still needed, a card's choices. */
@@ -1688,6 +1702,10 @@ class Voice {
     risky?: boolean;
     options?: string[];
   } | null = null;
+  /** PLAN-VOICE-HANDS J: the chat the voice follows (reads its answers, may act as its voice), or null. */
+  chatFollow = $state<Follow | null>(null);
+  /** What the followed chat's box holds now (kept up to date by its pane), for the models. */
+  box = "";
   /** V3: the job on the screen now, or null. */
   doing = $state<ScreenJob | null>(null);
   /** K4: the lesson going on now ("watch me"), or null. */
@@ -2643,7 +2661,7 @@ class Voice {
     const strong = asking ? `\nA stronger model can be asked: ${asking.name}.` : "";
     const prompt = `${manner}${mood}${stay}${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said; bring it up only when the user asks about it or about that work):\n${chat}\n` : ""}\nThe user's language: ${language}.\n${clockLine(new Date())}${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
 What you can open in the app (id: what it opens):
-${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? (this.pending.act === "question" ? `\nYou asked the user a question with choices (${(this.pending.options ?? []).join("; ") || "their own words"}): ${this.pending.question}` : `\nYou asked the user (yes/no): ${this.pending.question}`) : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${facts ? "" : searchLine(this.status?.settings.search, this.have.searchKey)}${this.have.cloudflareUrl ? "\nPictures: set up (free through Cloudflare, saved in the project's pictures folder)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe}${misheardForVoice(this.status?.settings)}${this.placesLine()}${notesForVoice(this.status?.settings.notes)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}${knownForVoice(known, foundNow)}${this.addedLine()}${foundNow ? `\nFound just now in Jagnar's lists for these words (answer from it; do not find it again): ${foundNow}` : ""}${strong}
+${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? (this.pending.act === "question" ? `\nYou asked the user a question with choices (${(this.pending.options ?? []).join("; ") || "their own words"}): ${this.pending.question}` : `\nYou asked the user (yes/no): ${this.pending.question}`) : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${facts ? "" : searchLine(this.status?.settings.search, this.have.searchKey)}${this.have.cloudflareUrl ? "\nPictures: set up (free through Cloudflare, saved in the project's pictures folder)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe}${misheardForVoice(this.status?.settings)}${this.placesLine()}${notesForVoice(this.status?.settings.notes)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${followLine(this.chatFollow, this.box)}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}${knownForVoice(known, foundNow)}${this.addedLine()}${foundNow ? `\nFound just now in Jagnar's lists for these words (answer from it; do not find it again): ${foundNow}` : ""}${strong}
 The user says now: ${text}${
       recalled
         ? `
@@ -2677,17 +2695,15 @@ The user says now: ${text}${
     const named: Promise<unknown> =
       split && !repeated ? callThisPc<unknown>("voice_named", { heard: text }).catch(() => []) : Promise.resolve([]);
     try {
-      if (split && repeated) {
-        const j = await this.#judgeTurn(
-          prompt,
-          turn,
-          stepInNote("the user said nearly the same a moment ago", ""),
-          "",
-          project,
-        );
+      // PLAN-VOICE-HANDS 34 (owner 2026-12-22): while the voice follows a chat it started, a light talker never keeps
+      // the turn: the judge decides it (a talker once said "Got it, asking the chat now" with nothing sent).
+      const followed = split && !repeated && !!this.chatFollow;
+      if (split && (repeated || followed)) {
+        const why = repeated ? "the user said nearly the same a moment ago" : "a chat the voice runs is followed";
+        const j = await this.#judgeTurn(prompt, turn, stepInNote(why, ""), "", project);
         raw = j.raw;
         spoken = j.spoken;
-        this.lastJudge = "stepped in: the user said nearly the same a moment ago";
+        this.lastJudge = `stepped in: ${why}`;
       } else {
         // S2/S3 + PLAN-VOICE-HANDS 7: whoever talks (Settings, Voice); the warm session and the local model speak
         // while they write. A reply that only repeats the user's words is asked for once more (Nemotron once said
@@ -3088,6 +3104,10 @@ export type VoiceReply =
   | { do: "find"; name: string; kind: FindKind | ""; say: string }
   | { do: "end"; say: string; tone?: Tone }
   | { do: "fail"; say: string }
+  | { do: "draft"; text: string }
+  | { do: "draft_read" }
+  | { do: "draft_send" }
+  | { do: "voice_off" }
   | AddReply;
 
 /** A2: what the voice can do on the computer. Only close_app changes something, and it is asked first. */
@@ -3363,6 +3383,7 @@ const PLAIN_DOS = new Set([
   "answer",
   "end",
   "chat",
+  "draft",
   "work",
   "ask",
   "pc",
@@ -3384,6 +3405,11 @@ export function parseReply(raw: string): VoiceReply {
       if (v.do === "ignore") return { do: "ignore" };
       if (v.do === "read_on") return { do: "read_on" };
       if (v.do === "read_off") return { do: "read_off" };
+      // PLAN-VOICE-HANDS J: acting as the chat's voice (a draft in the chat box, read back, sent, stopped).
+      if (v.do === "draft" && typeof v.text === "string") return { do: "draft", text: v.text.trim() };
+      if (v.do === "draft_read") return { do: "draft_read" };
+      if (v.do === "draft_send") return { do: "draft_send" };
+      if (v.do === "voice_off") return { do: "voice_off" };
       if (v.do === "read")
         return { do: "read", back: Math.max(1, Math.round(typeof v.back === "number" ? v.back : 1)) };
       const tone = toneOf(v.tone);
