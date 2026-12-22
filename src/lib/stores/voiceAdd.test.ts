@@ -278,6 +278,54 @@ describe("the voice's adding replies (PLAN-VOICE-HANDS 26)", () => {
   });
 });
 
+describe("live check 2026-12-22: the reminder said to be set was never added", () => {
+  it("a reminder about a name not found in this talk is still added, not linked to anything", async () => {
+    const f = pc();
+    const a = await voice.add(
+      { do: "remind", about: "fbadds", text: "test anniversary", at: "2026-12-25 18:00", repeat: "", say: "" },
+      "at six pm",
+      NOW,
+    );
+    expect(f.tasks).toHaveLength(1);
+    expect(f.tasks[0]).toMatchObject({ kind: "reminder", title: "test anniversary", projectId: null });
+    expect(a.say).toContain("test anniversary");
+    expect(f.log.at(-1)?.said).toContain('"fbadds" not found in this talk: not linked');
+  });
+
+  it("a project the voice opened in this talk counts as found: a note about it is linked to it", async () => {
+    const f = pc();
+    voice.known = [];
+    voice.knowOpened("p7", "fbadds");
+    await voice.add({ do: "note_add", about: "fbadds", title: "t", body: "test note", say: "" }, "", NOW);
+    expect(f.memory).toHaveLength(1);
+    expect(f.memory[0]).toMatchObject({ part: "project", scope: "p7" });
+    // Opened only by name: no folder or summary goes to the talker with it.
+    expect(voice.known[0]).toEqual({ kind: "project", id: "p7", name: "fbadds", key: "fbadds" });
+  });
+
+  it("every turn is told what was really added in this talk, or that nothing was", async () => {
+    pc();
+    expect(voice.addedLine()).toBe("");
+    await voice.add({ do: "note_add", about: "Dirova", title: "t", body: "b", say: "" }, "", NOW);
+    expect(voice.addedLine()).toContain("Nothing was added in this talk");
+    await voice.add(
+      { do: "remind", about: "", text: "test call", at: "2026-12-25 18:00", repeat: "", say: "" },
+      "",
+      NOW,
+    );
+    expect(voice.addedLine()).toContain('reminder "test call"');
+    expect(voice.addedLine()).not.toContain("Nothing was added");
+    await voice.add({ do: "take_back", say: "" }, "", NOW);
+    expect(voice.addedLine()).toContain("Nothing was added in this talk");
+    voice.endFinds();
+    expect(voice.addedLine()).toBe("");
+  });
+
+  it("the adding rules tell the model to take the day from the whole talk", () => {
+    expect(VOICE_SYSTEM).toContain("a day said in an earlier turn counts");
+  });
+});
+
 describe("a plan request goes to the worker with the found project (PLAN-VOICE-HANDS 26)", () => {
   const plan = { do: "plan" as const, about: "Jagnar", job: "a plan for offline search", say: "" };
   const paid = { kind: "paid" as const, agentId: "claude-code", name: "Claude Code" };

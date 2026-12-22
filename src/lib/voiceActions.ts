@@ -15,6 +15,8 @@ const SETTINGS: [SettingsTab, string][] = [
   ["team", "Team"],
   ["servers", "Servers (other computers, pairing, remote access)"],
   ["memory", "Memory"],
+  ["tasks", "Tasks (jobs Jagnar does by itself, now, later or again and again)"],
+  ["reminders", "Reminders (the user's reminders)"],
   ["backups", "Backups"],
   ["account", "Account (sign in or out)"],
   ["layout", "Layout"],
@@ -124,6 +126,8 @@ export function runVoiceAction(action: string): boolean {
     if (!p) return false;
     ui.closeSettings();
     projects.select(p.id);
+    // Live check 2026-12-22: a project the voice opened is one it may add reminders and notes about in this talk.
+    voice.knowOpened(p.id, p.name);
     return true;
   }
   if (kind === "machine") {

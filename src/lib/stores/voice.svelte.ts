@@ -77,6 +77,7 @@ import {
   aboutOf,
   addLogged,
   addReplyOf,
+  addedForVoice,
   addedSay,
   noteEntry,
   planJob,
@@ -1022,6 +1023,8 @@ class Voice {
   endFinds(): void {
     this.known = [];
     this.lastAdded = null;
+    this.#added = [];
+    this.#addTried = false;
     this.#held = null;
     this.#projectSaid.clear();
     this.findAsk = null;
@@ -1032,6 +1035,22 @@ class Voice {
   /** PLAN-VOICE-HANDS 26: the last note, reminder or task the voice added in this talk ("no, remove it" takes it
    * back); forgotten when the talk ends. */
   lastAdded: Added | null = null;
+  /** What was really added in this talk (one line each, with its id), and whether an add was tried at all. */
+  #added: { id: string; line: string }[] = [];
+  #addTried = false;
+
+  /** The line every turn's prompt carries about what was added in this talk (Jagnar's own record). */
+  addedLine(): string {
+    return addedForVoice(
+      this.#added.map((a) => a.line),
+      this.#addTried,
+    );
+  }
+
+  /** A project the voice opened in this talk counts as found (by name only: no folder or summary goes with it). */
+  knowOpened(id: string, name: string): void {
+    this.#know({ kind: "project", id, name }, findKey(name));
+  }
   /** A task that runs by itself (or on another machine), held until the user's clear yes, and when it was asked. */
   #held: { task: NewTask; at: number } | null = null;
 
@@ -1063,8 +1082,10 @@ class Voice {
     now = Date.now(),
   ): Promise<{ say: string; listen: boolean }> {
     if (r.do === "take_back") return this.#takeBack(heard);
+    this.#addTried = true;
     const { item, missing } = aboutOf(r.about, this.known);
-    if (missing)
+    // A reminder needs no item: one about a name not found is added without the link (live check 2026-12-22).
+    if (missing && r.do !== "remind")
       return this.#addSays(
         heard,
         r.do,
@@ -1073,13 +1094,18 @@ class Voice {
         true,
       );
     const projectId = projectIdOf(item);
-    const of = item ? `, about ${item.kind} ${item.name}` : "";
+    const of = item
+      ? `, about ${item.kind} ${item.name}`
+      : missing
+        ? `, "${missing}" not found in this talk: not linked`
+        : "";
     try {
       if (r.do === "note_add") {
         const e = await callThisPc<{ id: string; title: string }>("memory_save", {
           entry: noteEntry(r.title, r.body, projectId),
         });
         this.lastAdded = { kind: "note", id: e.id, title: e.title };
+        this.#added = [...this.#added, { id: e.id, line: `note suggestion "${e.title}" (waits for Keep)` }];
         return this.#addSays(
           heard,
           r.do,
@@ -1159,6 +1185,8 @@ class Voice {
     this.lastAdded = { kind, id: t.id, title: t.title };
     const when = whenWords(t.nextAt, now);
     const repeat = repeatWords(t.schedule);
+    const line = `${kind} "${t.title}"${when ? `, ${when}` : ""}${repeat ? `, ${repeat}` : ""}`;
+    this.#added = [...this.#added, { id: t.id, line }];
     return this.#addSays(
       heard,
       route,
@@ -1193,6 +1221,7 @@ class Voice {
       );
     }
     this.lastAdded = null;
+    this.#added = this.#added.filter((a) => a.id !== last.id);
     return this.#addSays(
       heard,
       "take_back",
@@ -2325,7 +2354,7 @@ class Voice {
     const strong = asking ? `\nA stronger model can be asked: ${asking.name}.` : "";
     const prompt = `${manner}${mood}${stay}${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said; bring it up only when the user asks about it or about that work):\n${chat}\n` : ""}\nThe user's language: ${language}.\n${clockLine(new Date())}${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
 What you can open in the app (id: what it opens):
-${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? (this.pending.act === "question" ? `\nYou asked the user a question with choices (${(this.pending.options ?? []).join("; ") || "their own words"}): ${this.pending.question}` : `\nYou asked the user (yes/no): ${this.pending.question}`) : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${facts ? "" : searchLine(this.status?.settings.search, this.have.searchKey)}${this.have.cloudflareUrl ? "\nPictures: set up (free through Cloudflare, saved in the project's pictures folder)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe}${misheardForVoice(this.status?.settings)}${notesForVoice(this.status?.settings.notes)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}${knownForVoice(known, foundNow)}${foundNow ? `\nFound just now in Jagnar's lists for these words (answer from it; do not find it again): ${foundNow}` : ""}${strong}
+${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? (this.pending.act === "question" ? `\nYou asked the user a question with choices (${(this.pending.options ?? []).join("; ") || "their own words"}): ${this.pending.question}` : `\nYou asked the user (yes/no): ${this.pending.question}`) : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${facts ? "" : searchLine(this.status?.settings.search, this.have.searchKey)}${this.have.cloudflareUrl ? "\nPictures: set up (free through Cloudflare, saved in the project's pictures folder)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe}${misheardForVoice(this.status?.settings)}${notesForVoice(this.status?.settings.notes)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}${knownForVoice(known, foundNow)}${this.addedLine()}${foundNow ? `\nFound just now in Jagnar's lists for these words (answer from it; do not find it again): ${foundNow}` : ""}${strong}
 The user says now: ${text}${
       recalled
         ? `

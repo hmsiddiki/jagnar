@@ -35,7 +35,7 @@ export const ADD_YES_MS = 30_000;
 /** The rules the voice model gets for these replies (added to VOICE_SYSTEM). */
 export const ADD_RULES = `
 {"do":"note_add","about":"...","title":"...","body":"...","say":"..."} when the user wants something kept in their memory (remember this, note that, keep in mind): it is only suggested, the user keeps it on the Memory page. about is the exact name of a project from "Found just now" or "Known in this talk" when the note is about that project, or "me" when it is about the user; title is a few words; body is the note itself in plain words.
-{"do":"remind","about":"...","text":"...","at":"...","repeat":"...","say":"..."} when the user wants to be reminded of something. text is what to remind them of, short, in their words; at is when, worked out from "Now on this computer" above: "YYYY-MM-DD HH:MM" (24-hour, local time), or a delay like "45m", "2h", "1d"; repeat is "" for once, "daily", "weekdays", or a period like "2h" or "7d"; about is the exact name of a found project or other item it is about, or "". When they gave no time, ask when with {"do":"answer"} first.
+{"do":"remind","about":"...","text":"...","at":"...","repeat":"...","say":"..."} when the user wants to be reminded of something. text is what to remind them of, short, in their words; at is when, worked out from "Now on this computer" above and the day and time the user gave anywhere in this talk (a day said in an earlier turn counts): "YYYY-MM-DD HH:MM" (24-hour, local time), or a delay like "45m", "2h", "1d"; repeat is "" for once, "daily", "weekdays", or a period like "2h" or "7d"; about is the exact name of a found project or other item it is about, or "". When they gave no time, ask when with {"do":"answer"} first.
 {"do":"task_add","about":"...","title":"...","what":"...","at":"...","repeat":"...","elsewhere":false,"say":"..."} when the user wants a job done by itself later or again and again (check something every morning, tidy a folder each Friday): title is a short name; what says exactly what to do and what to report; at and repeat as for remind, both "" when it runs only when asked; about is the exact name of a found project it works in, or ""; elsewhere is true when the job works on another machine. Only simple jobs; anything bigger is "work".
 {"do":"plan","about":"...","job":"...","say":"..."} when the user wants a plan written or changed for a project ("write a plan for X in project Y"): the worker writes it in the project; about is the exact name of the found project (find it first when it is not found yet), job is the whole request with every detail from the talk; say is a very short line that you are handing it over.
 {"do":"take_back","say":"..."} right after you added a note, reminder or task, when the user says it is wrong or to remove it (no, remove it, take that back, cancel that), by meaning in any language: the last thing added is removed.
@@ -274,4 +274,15 @@ export function planJob(
   if (withDetails && project.folder) lines.push(`The project's folder: ${project.folder}`);
   if (withDetails && project.summary) lines.push(`What the voice knows about the project:\n${project.summary}`);
   return lines.join("\n");
+}
+
+/**
+ * Live check 2026-12-22 (the talker said a reminder was set when none was): what was really added in this talk, from
+ * Jagnar's own record, for every turn's prompt; "nothing was added" once an add was tried and none stands; "" before.
+ */
+export function addedForVoice(added: string[], tried: boolean): string {
+  if (added.length) return `\nAdded in this talk (Jagnar's own record; only these were added): ${added.join("; ")}`;
+  return tried
+    ? `\nNothing was added in this talk (Jagnar's own record): never say a reminder, task or note was set or added; to add one, reply with its "do".`
+    : "";
 }
