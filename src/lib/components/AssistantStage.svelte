@@ -127,6 +127,7 @@
   {/if}
   {#if chips}
     <nav class="chips" aria-label="Plan run, reminders and tasks">
+      {#if talker}<span class="chip talker-chip" title="The model talking for the voice now">{talker}</span>{/if}
       {#each [{ what: "plan", label: "Plan", value: planChip }, { what: "reminders", label: "Reminders", value: upcoming }, { what: "tasks", label: "Tasks", value: openJobs }] as c (c.what)}
         {#if onopen}
           <button type="button" class="chip" onclick={() => onopen(c.what as "plan" | OrganiserTab)}>
@@ -139,6 +140,9 @@
       {/each}
     </nav>
   {/if}
+  <!-- Owner 2026-12-21: which model talks now (the one that answered last, else the one chosen). Owner 2026-12-22: at
+       the stage's top left edge, never over the face; in the chips row when there is one. -->
+  {#if talker && !chips}<div class="talker" title="The model talking for the voice now">{talker}</div>{/if}
   <aside class="widgets">
     <section>
       {#if onopen}<button
@@ -201,8 +205,6 @@
     <div class="face" class:dim>
       <AssistantRings {busy} />
       <AssistantFace state={face} {level} {heard} {thinking} />
-      <!-- Owner 2026-12-21: which model talks now (the one that answered last, else the one chosen). -->
-      {#if talker}<div class="talker" title="The model talking for the voice now">{talker}</div>{/if}
     </div>
     {#if !compact || slim}<div class="status">{status}</div>{/if}
   </main>
@@ -446,11 +448,11 @@
     height: 100%;
   }
 
-  /* Who talks now: a small tag at the face's top right. */
+  /* Who talks now: a small tag at the stage's top left edge, under the header line (docked: in the corner). */
   .talker {
     position: absolute;
-    top: 4%;
-    right: 4%;
+    top: 34px;
+    left: 18px;
     z-index: 2;
     padding: 2px 9px;
     border: 1px solid rgba(95, 212, 255, 0.35);
@@ -721,6 +723,16 @@
       sans-serif;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .compact .talker {
+    top: 8px;
+    left: 14px;
+  }
+
+  .talker-chip {
+    border-color: rgba(95, 212, 255, 0.4);
+    color: rgba(190, 235, 255, 0.9);
   }
 
   .chip b {

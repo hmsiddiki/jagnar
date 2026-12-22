@@ -3,12 +3,13 @@ import {
   bigFaceShown,
   columnFloatStep,
   frontClick,
-  keepPeek,
+  contentChange,
+  contentKey,
+  pickAfterOpen,
   layerSize,
   mayAutoFloat,
   miniSpot,
   RECENT_MS,
-  showsContent,
   stageChips,
   stageFit,
   type LayerInput,
@@ -128,13 +129,14 @@ describe("mayAutoFloat (owner 2026-12-22)", () => {
 });
 
 describe("a file or picture opened in the work area (owner 2026-12-22)", () => {
-  it("counts files, pictures and pages, not the plan or an empty editor", () => {
-    expect(showsContent("editor", true)).toBe(true);
-    expect(showsContent("editor", false)).toBe(false);
-    expect(showsContent("plan", true)).toBe(false);
-    expect(showsContent("diff", false)).toBe(true);
-    expect(showsContent("preview", false)).toBe(true);
-    expect(showsContent("organiser", false)).toBe(true);
+  it("one key for what the work area shows: a file or picture tab, or any view; nothing for an empty editor", () => {
+    expect(contentKey("editor", "p1::pictures/cat.png", true)).toBe("editor:p1::pictures/cat.png");
+    expect(contentKey("editor", null, false)).toBeNull();
+    expect(contentKey("editor", "p1::a.ts", false)).toBeNull();
+    expect(contentKey("plan", null, false)).toBe("plan");
+    expect(contentKey("preview", null, false)).toBe("preview");
+    expect(contentKey("organiser", null, false)).toBe("organiser");
+    expect(contentKey("notes", null, false)).toBe("notes"); // a later view is content without a change here
   });
 
   it("steps the face aside to Mini from Full or Docked, and gives the size back when it closes", () => {
@@ -203,16 +205,26 @@ describe("stage layout at its size (owner 2026-12-22)", () => {
   });
 });
 
-describe("a card or chip opens a view and the face steps aside (owner 2026-12-22)", () => {
-  it("keeps the peek while that view shows, ends it when another shows", () => {
-    expect(keepPeek("plan", "plan")).toBe("plan");
-    expect(keepPeek("organiser", "organiser")).toBe("organiser");
-    expect(keepPeek("plan", "editor")).toBeNull();
-    expect(keepPeek(null, "plan")).toBeNull();
+describe("anything opened in the work area moves the big face to Mini (owner 2026-12-22)", () => {
+  it("a change of content is an opening; at start, or while saved tabs come back, it is not", () => {
+    expect(contentChange("plan", "editor:p1::pictures/cat.png")).toBe("opened");
+    expect(contentChange("editor:p1::a.ts", "plan")).toBe("opened"); // clicking Plan shrinks the face too
+    expect(contentChange(null, "preview")).toBe("opened");
+    expect(contentChange("editor:p1::a.png", null)).toBe("closed");
+    expect(contentChange(undefined, "plan")).toBe("start");
+    expect(contentChange(null, "editor:p1::a.ts", true)).toBe("start");
+    expect(contentChange("plan", "plan")).toBe("same");
   });
-  it("the plan opened from a card counts as looking at something: Mini, unless picked by hand", () => {
-    expect(layerSize(at({ viewing: true }))).toBe("mini");
-    expect(layerSize(at({ viewing: true, handPick: "full" }))).toBe("full");
+
+  it("bug: a picture opened after Full was picked by hand stayed behind the face; a big hand pick now gives way", () => {
+    // before the fix the hand pick stayed and won over the picture
+    const pick = pickAfterOpen("full", false);
+    expect(pick).toBeNull();
+    expect(layerSize(at({ viewing: true, handPick: pick }))).toBe("mini");
+    expect(pickAfterOpen("docked", false)).toBeNull();
+    expect(pickAfterOpen("mini", false)).toBe("mini");
+    expect(pickAfterOpen("hidden", false)).toBe("hidden");
+    expect(pickAfterOpen("full", true)).toBe("full"); // full screen stays
   });
 });
 

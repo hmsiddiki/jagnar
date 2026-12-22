@@ -15,8 +15,10 @@ import {
   AUTO_FLOAT_COVERED,
   bigFaceShown,
   columnFloatStep,
+  CONTENT_SETTLE_MS,
   frontClick,
-  keepPeek,
+  contentChange,
+  pickAfterOpen,
   layerSize,
   mayAutoFloat,
   miniSpot,
@@ -57,8 +59,6 @@ class AssistantLayerState {
   consoleShown = $state(true);
   /** A file, picture or page is shown in the work area (set by the work pane): the face steps aside to Mini. */
   viewing = $state(false);
-  /** Owner 2026-12-22: a card or chip on the stage opened this view (the plan too): Mini until another view shows. */
-  peekView = $state<string | null>(null);
   /** Something happened while the layer was hidden: a dot on the title-bar icon. */
   dot = $state(false);
   monitors = $state(1);
@@ -90,7 +90,7 @@ class AssistantLayerState {
       grown: this.grown,
       busy: this.busy,
       consoleShown: this.consoleShown,
-      viewing: this.viewing || this.peekView !== null,
+      viewing: this.viewing,
       used: this.used,
       now: this.now,
     });
@@ -106,20 +106,29 @@ class AssistantLayerState {
     return layout.state.workVisible || !(layout.state.agentVisible && settings.value.ai);
   }
 
-  /** The work pane shows a file, picture or page, or the plan again. Something new opened ends a Mini grown by hand,
-   * so each file opened gets the face out of its way. */
-  seeing(on: boolean, view: string): void {
-    this.viewing = on;
-    if (on && this.grown) this.grown = false;
-    const peek = keepPeek(this.peekView, view);
-    if (peek !== this.peekView) this.peekView = peek;
+  /** What the work area shows (contentKey in layer.ts; undefined until the work pane first looks). */
+  #content: string | null | undefined = undefined;
+  #firstLook = 0;
+
+  /** The work pane's content changed (any opener: a click, the chat, the voice, a card or chip, a file or picture
+   * opened): something opened moves the big face to Mini, nothing left to look at brings it back. */
+  seeing(key: string | null): void {
+    const t = Date.now();
+    if (!this.#firstLook) this.#firstLook = t;
+    const change = contentChange(this.#content, key, t - this.#firstLook < CONTENT_SETTLE_MS);
+    this.#content = key;
+    if (change === "closed") this.viewing = false;
+    // what the app put back at start was not opened by anyone: the face shows as before
+    else if (change === "start") this.viewing = false;
+    else if (change === "opened") this.opened();
   }
 
-  /** A card or chip on the stage opened `view` (the plan or the Organiser): the face steps aside to Mini while it
-   * shows, as for a file; a size picked, the Mini grown or another view ends it. */
-  peek(view: string): void {
-    this.peekView = view;
+  /** Something was opened in the work area (also the view shown already, from a card or chip on the stage). */
+  opened(): void {
+    this.viewing = true;
     this.grown = false;
+    const pick = pickAfterOpen(this.handPick, this.screenFull);
+    if (pick !== this.handPick) this.handPick = pick;
   }
 
   get spot(): "low" | "high" {
@@ -156,7 +165,6 @@ class AssistantLayerState {
   /** A size picked in the layer's own buttons; null gives the choice back to what goes on. */
   pick(size: LayerSize | null): void {
     this.handPick = size;
-    this.peekView = null;
     if (size && size !== "hidden" && settings.value.assistantLayer === false) this.shownByHand = true;
   }
 
@@ -200,7 +208,6 @@ class AssistantLayerState {
 
   grow(): void {
     this.grown = true;
-    this.peekView = null;
   }
 
   /** Opens the own window (the layer hides while it is open); `nextScreen` puts it on the other monitor. */

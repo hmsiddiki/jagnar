@@ -13,7 +13,8 @@
   import { settings } from "$lib/stores/settings.svelte";
   import { tabDrag } from "$lib/stores/tabDrag.svelte";
   import { platform } from "$lib/platform.svelte";
-  import { LANGUAGE_LABELS } from "$lib/editor/languages";
+  import { LANGUAGE_LABELS, isPicture } from "$lib/editor/languages";
+  import ImageView from "./ImageView.svelte";
   import { lsp } from "$lib/stores/lsp.svelte";
   import { ui } from "$lib/stores/ui.svelte";
   import { shownPlace } from "$lib/remote";
@@ -71,6 +72,8 @@
         {/if}
         {#if own.error}
           <div class="placeholder"><p class="err">{own.error}</p></div>
+        {:else if isPicture(own.path) && own.projectId === project.id}
+          <ImageView {project} path={own.path} />
         {:else if own.binary}
           <div class="placeholder">
             <p>This is a binary file and is not shown in the editor.</p>

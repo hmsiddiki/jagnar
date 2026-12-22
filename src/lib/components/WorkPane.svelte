@@ -33,7 +33,7 @@
   import ListTree from "@lucide/svelte/icons/list-tree";
   import AssistantLayer from "./AssistantLayer.svelte";
   import { assistantLayer } from "$lib/assistant/layer.svelte";
-  import { showsContent } from "$lib/assistant/layer";
+  import { contentKey } from "$lib/assistant/layer";
   import { lsp } from "$lib/stores/lsp.svelte";
   import { layout } from "$lib/layout/layout.svelte";
   import { platform } from "$lib/platform.svelte";
@@ -95,13 +95,12 @@
     atStart = null;
   });
 
-  // Owner 2026-12-22: a file, picture or page opened here is not covered by the face (it steps aside to Mini unless
-  // its size was picked by hand, and comes back when the plan shows again).
+  // Owner 2026-12-22: whatever opens in the work area (a file or picture, the plan, the preview, the Organiser; by a
+  // click, the chat or the voice) moves the big face to Mini; with nothing left to look at it comes back. All openers
+  // end in this view and these tabs, so this one place covers them (rules in the layer).
   $effect(() => {
-    void editor.activeKey;
-    const on = showsContent(ui.view, shown.length > 0);
-    const view = ui.view;
-    untrack(() => assistantLayer.seeing(on, view));
+    const key = contentKey(ui.view, editor.activeKey, shown.length > 0);
+    untrack(() => assistantLayer.seeing(key));
   });
 </script>
 
@@ -133,10 +132,12 @@
               class="tab fixed"
               class:active={ui.view === "editor"}
               aria-selected={ui.view === "editor"}
+              title="Editor"
+              aria-label="Editor"
               onclick={() => (ui.view = "editor")}
             >
               <FileCode size={13} />
-              <span>Editor</span>
+              <span class="tab-text" class:shut={ui.view !== "editor"}>Editor</span>
             </button>
             <span class="grow"></span>
           {:else}
@@ -149,10 +150,13 @@
               class="tab fixed"
               class:active={ui.view === f.id}
               aria-selected={ui.view === f.id}
+              title={f.label}
+              aria-label={f.label}
               onclick={() => (ui.view = f.id)}
             >
               <f.icon size={13} />
-              <span>{f.label}</span>
+              <!-- owner 2026-12-22: only the selected view shows its name; the others are icons (name in the tooltip) -->
+              <span class="tab-text" class:shut={ui.view !== f.id}>{f.label}</span>
             </button>
           {/each}
           {#if ui.view === "diff"}
@@ -441,6 +445,23 @@
 
   button.tab {
     border-bottom: 2px solid transparent;
+  }
+
+  /* The name of a view not shown folds away smoothly; the icon stays. */
+  .tab-text {
+    display: inline-block;
+    max-width: 8em;
+    overflow: hidden;
+    white-space: nowrap;
+    transition: max-width 0.18s ease;
+  }
+
+  .tab-text.shut {
+    max-width: 0;
+  }
+
+  button.tab.fixed:not(.active) {
+    gap: 0;
   }
 
   .tab:hover {

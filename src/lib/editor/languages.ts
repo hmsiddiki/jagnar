@@ -160,3 +160,8 @@ export const LANGUAGE_LABELS: Record<string, string> = {
 export function hasLoader(language: string): boolean {
   return language in LOADERS;
 }
+
+/** A picture the editor shows as a picture (owner 2026-12-22): the kinds a window can show and the core can read. */
+export function isPicture(path: string): boolean {
+  return /\.(png|jpe?g|gif|webp)$/i.test(path);
+}

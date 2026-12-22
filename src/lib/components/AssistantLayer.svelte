@@ -132,7 +132,7 @@
     if (what === "plan") ui.show("plan");
     else ui.openOrganiser(what);
     // owner 2026-12-22: the face gets out of the way of what was opened
-    layer.peek(ui.view);
+    layer.opened();
   }
 
   /** PLAN-ASSISTANT 7: the face floats on top of everything (the layer hides until it comes back). */

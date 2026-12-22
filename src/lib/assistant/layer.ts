@@ -108,22 +108,42 @@ export function frontClick(now: number, blurredAt: number, focusedAt: number, fo
 }
 
 /**
- * Owner 2026-12-22: whether the work area shows something to look at (a file or picture in the editor, a diff, the
- * preview, the Organiser, search results, the inbox), so the face must not cover it. The plan and an empty editor are
- * not: the face may fill them.
+ * Owner 2026-12-22: what the work area shows, as one key (null: nothing, an empty editor). Every opener goes through
+ * the work area's view and the editor's tabs (a click, the chat, the voice, a card or chip on the stage), so this one
+ * key covers them all: a file or picture is "editor:<tab>", any other view its own name ("plan", "preview",
+ * "organiser", "diff" ...). A new view (Notes, later) needs nothing here: it is content by being a view.
  */
-export function showsContent(view: string, editorHasTabs: boolean): boolean {
-  if (view === "plan") return false;
-  if (view === "editor") return editorHasTabs;
-  return true;
+export function contentKey(view: string, activeKey: string | null, editorHasTabs: boolean): string | null {
+  if (view === "editor") return editorHasTabs && activeKey ? `editor:${activeKey}` : null;
+  return view;
 }
 
 /**
- * Owner 2026-12-22: a card or chip on the stage opened a view (`peekView`, the plan too), so the face steps aside to
- * Mini while that view shows. Another view showing ends it (null); the same view keeps it.
+ * What a change of the work area's content means for the face: "opened" (something was opened, the big face steps
+ * aside to Mini), "closed" (nothing to look at any more, it comes back), "start" (the first look, or what the app
+ * puts back while `settling`, see CONTENT_SETTLE_MS: not opened by anyone), or "same".
  */
-export function keepPeek(peekView: string | null, view: string): string | null {
-  return peekView !== null && view === peekView ? peekView : null;
+export function contentChange(
+  prev: string | null | undefined,
+  next: string | null,
+  settling = false,
+): "same" | "closed" | "start" | "opened" {
+  if (prev === next) return "same";
+  if (next === null) return "closed";
+  return prev === undefined || settling ? "start" : "opened";
+}
+
+/** How long after the work pane's first look the app is still putting back its saved tabs and view. */
+export const CONTENT_SETTLE_MS = 3000;
+
+/**
+ * The hand pick after something was opened: a big size picked earlier (Full, Docked, also by the voice's "bigger")
+ * gives way, the newer act wins (owner 2026-12-22: a picture opened stayed behind a Full picked before); Mini and
+ * Hide stay, and so does full screen.
+ */
+export function pickAfterOpen(handPick: LayerSize | null, screenFull: boolean): LayerSize | null {
+  if (screenFull) return handPick;
+  return handPick === "full" || handPick === "docked" ? null : handPick;
 }
 
 /**

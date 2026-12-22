@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { LANGUAGE_LABELS, hasLoader, languageFor } from "./languages";
+import { LANGUAGE_LABELS, hasLoader, isPicture, languageFor } from "./languages";
 
 describe("languageFor", () => {
   it("knows the owner's project languages", () => {
@@ -32,5 +32,15 @@ describe("languageFor", () => {
       expect(hasLoader(lang), lang).toBe(true);
       expect(LANGUAGE_LABELS[lang], lang).toBeTruthy();
     }
+  });
+});
+
+describe("isPicture (owner 2026-12-22)", () => {
+  it("shows PNG, JPEG, GIF and WebP files as pictures, nothing else", () => {
+    expect(isPicture("pictures/cat.png")).toBe(true);
+    expect(isPicture("a/B.JPEG")).toBe(true);
+    expect(isPicture("x.webp")).toBe(true);
+    expect(isPicture("x.svg")).toBe(false);
+    expect(isPicture("notes.txt")).toBe(false);
   });
 });
