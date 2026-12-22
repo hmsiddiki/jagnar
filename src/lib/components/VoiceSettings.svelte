@@ -866,6 +866,24 @@
           <button type="button" class="link" onclick={() => voice.forgetNote()}>Forget all notes</button>
         </div>
       {/if}
+      {#if s.found_names?.length}
+        <!-- PLAN-VOICE-HANDS 23: the answers to "which one did you mean", so the same words pick it directly. -->
+        <div class="misheard">
+          <span class="muted small">Names you told me which one you meant (heard → meant; newest first):</span>
+          {#each s.found_names as f (f.heard)}
+            <span class="pair"
+              >"{f.heard}" → {f.kind} {f.name}
+              <button
+                type="button"
+                class="link"
+                aria-label={`Forget "${f.heard}"`}
+                onclick={() => voice.forgetFoundName(f.heard)}>Forget</button
+              ></span
+            >
+          {/each}
+          <button type="button" class="link" onclick={() => voice.forgetFoundName()}>Forget all names</button>
+        </div>
+      {/if}
       <VoiceKnows />
       <label class="row">
         <span>

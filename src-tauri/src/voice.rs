@@ -807,6 +807,8 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
     // Set here, not in the literal above: more keys there pass json!'s recursion limit.
     // PLAN-VOICE-HANDS 16: the judge's notes for the talker, newest first.
     v["notes"] = json!([]);
+    // PLAN-VOICE-HANDS 23: the user's answers to "which one did you mean", heard form -> meant item, newest first.
+    v["found_names"] = json!([]);
     // PLAN-VOICE-HANDS 20-21: who checks the actions of a light talker picked by hand ("" = the cleverest strong one),
     // and the short checks of models the strength table does not know, by model id.
     v["judge"] = json!("");
@@ -1526,6 +1528,7 @@ mod tests {
         let v = settings_of(&serde_json::Map::new());
         assert_eq!(v["thinker"], "", "Automatic");
         assert_eq!(v["notes"], json!([]));
+        assert_eq!(v["found_names"], json!([]));
         assert_eq!(v["judge"], json!(""));
         assert_eq!(v["strength_checks"], json!({}));
         assert_eq!(v["learn_misheard"], true, "on for new installs");

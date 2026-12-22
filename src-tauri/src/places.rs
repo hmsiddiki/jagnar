@@ -71,7 +71,7 @@ fn clean(path: &str) -> String {
 
 /// A word as it sounds, roughly: its consonants, repeats once ("Jugner" and "Jagnar" are both "jgnr"), so a name
 /// misheard by speech recognition still finds its place.
-fn sound(word: &str) -> String {
+pub(crate) fn sound(word: &str) -> String {
     let mut out = String::new();
     for c in word.to_lowercase().chars().filter(|c| c.is_alphanumeric()) {
         if "aeiouy".contains(c) || out.ends_with(c) {

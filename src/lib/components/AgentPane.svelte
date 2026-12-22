@@ -808,6 +808,8 @@
     if (r.do === "pick") return void voice.speak("There is no question waiting for that now.", false).catch(() => {});
     // A look back at earlier talks is answered inside voice.respond (never reaches here).
     if (r.do === "recall") return;
+    // So is a lookup of a project, plan, task, reminder or note by name (PLAN-VOICE-HANDS 23).
+    if (r.do === "find") return;
     // A hard question for the paid model is asked and answered inside voice.respond as well.
     if (r.do === "ask") return;
     if (!project || project.missing) {

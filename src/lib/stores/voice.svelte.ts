@@ -34,6 +34,21 @@ import {
   withTimeout,
   type Role,
 } from "$lib/voiceFallback";
+import {
+  FIND_ASK,
+  FIND_KINDS,
+  choiceLabels,
+  findKey,
+  findQuestion,
+  findResultOf,
+  foundLine,
+  knownForVoice,
+  pickedItem,
+  withFoundName,
+  type FindKind,
+  type FoundItem,
+  type FoundName,
+} from "$lib/voiceFind";
 import { SUMMARY_SYSTEM, summaryChain, summaryOf, summaryPrompt, thinForVoice, type VoiceThin } from "$lib/voiceThin";
 import {
   WORK_WHYS,
@@ -127,6 +142,9 @@ export type VoiceSettings = {
   /** PLAN-VOICE-HANDS 16: short notes the judge wrote when it fixed a turn, newest first (hints, never rules; the user
    * sees and deletes them in Settings, Voice). */
   notes?: JudgeNote[];
+  /** PLAN-VOICE-HANDS 23: the user's answers to "which one did you mean", heard form -> meant item, newest first (the
+   * user sees and deletes them in Settings, Voice). */
+  found_names?: FoundName[];
   /** Names and words the user says that a listener may not know ("Dhaka Post"): hints for online hearing. */
   hear_names?: string[];
   /** Per microphone + speaker pair ("mic | speaker"): the voice check's settings, numbers and when (V5). */
@@ -174,6 +192,8 @@ export function loggedSaid(r: VoiceReply): string {
       return `picture: ${r.prompt}`;
     case "recall":
       return `looked back: ${r.query}`;
+    case "find":
+      return `find ${r.kind ? `${r.kind} ` : ""}${r.name}`;
     case "confirm":
       return r.yes ? "yes" : "no";
     case "read":
@@ -479,10 +499,7 @@ export const NEMOTRON_LOCAL_GB = 5;
  * does it all, talking and deciding; Automatic is free and quick first: Cloudflare Workers AI, else Nemotron free,
  * else the judge (judgeOf), so the voice always has someone to talk.
  */
-export function talkerOf(
-  s: Pick<VoiceSettings, "thinker" | "thinker_model"> | undefined,
-  have: TalkHave,
-): Talker {
+export function talkerOf(s: Pick<VoiceSettings, "thinker" | "thinker_model"> | undefined, have: TalkHave): Talker {
   const t = s?.thinker ?? "";
   // Not read yet (undefined): the warm session is tried, and the free models answer when it cannot.
   const claude = have.claude ?? true;
@@ -825,6 +842,7 @@ class Voice {
         this.history = [];
         this.unsaid = "";
         this.found = [];
+        this.endFinds();
         // A question not answered before the talk ended is a no; a worker's approval card waits for its answer.
         if (this.pending?.act !== "approval" && this.pending?.act !== "question") this.pending = null;
         this.state = "idle";
@@ -949,6 +967,20 @@ class Voice {
     }
   }
 
+  /** PLAN-VOICE-HANDS 23: forgets one learned answer (by its heard form), or all of them with none given. */
+  forgetFoundName(heard?: string): Promise<void> {
+    const list = this.status?.settings.found_names ?? [];
+    return this.set({ found_names: heard === undefined ? [] : list.filter((p) => p.heard !== heard) });
+  }
+
+  /** The talk ended: what was found in it is forgotten, and a "which one" question left unanswered is dropped. */
+  endFinds(): void {
+    this.known = [];
+    this.findAsk = null;
+    if (this.pending?.act === "question" && this.pending.target === FIND_ASK && !this.pending.session)
+      this.pending = null;
+  }
+
   /** PLAN-VOICE-HANDS 16: forgets one judge note (by when it was written), or all of them with no time given. */
   forgetNote(at?: number): Promise<void> {
     const notes = this.status?.settings.notes ?? [];
@@ -1071,6 +1103,11 @@ class Voice {
   turn = 0;
   /** A2: files found by voice just now, so "open the second one" can be done. */
   found: string[] = [];
+  /** PLAN-VOICE-HANDS 23: projects, plans, tasks, reminders and notes found in this talk, with the heard form each was
+   * found by: not looked up again, and a short line each in the following turns' prompts. Cleared when the talk ends. */
+  known: (FoundItem & { key: string })[] = [];
+  /** The "which one did you mean" question asked now: the heard form, the user's words then, and the choices. */
+  findAsk: { key: string; words: string; items: FoundItem[]; labels: string[] } | null = null;
   /** A2: a change the voice asked the user about (yes/no in words); done only on their yes. */
   pending: {
     act: PcAct | "screen" | "approval" | "question";
@@ -1120,7 +1157,11 @@ class Voice {
   /** Who gets a handed-off job now, or why nobody can. */
   seat(): WorkerSeat | { none: string } {
     const s = this.status?.settings;
-    return workerSeat(workSettings(s, this.have.claude !== false).worker, judgeOf(s, this.#talkHave, this.#strong), this.workHave());
+    return workerSeat(
+      workSettings(s, this.have.claude !== false).worker,
+      judgeOf(s, this.#talkHave, this.#strong),
+      this.workHave(),
+    );
   }
 
   /** A screen job got stuck: the paid agent reads the screen and goes on from what was tried. */
@@ -1626,19 +1667,22 @@ class Voice {
     now = "",
     facts = "",
     recalled = "",
+    foundNow = "",
   ): Promise<VoiceReply & { spoken?: boolean }> {
+    // A turn answered again with what a lookup found is the same turn: none of the first checks again.
+    const again = !!(facts || recalled || foundNow);
     // A yes/no question waits: its answer is judged first, on its own, by meaning in any language (Windows
     // 2026-12-21: "Shall I search in your browser?" then "Yes, go on" got chat talk from the full prompt twice).
     // Its own words heard back through the speakers or a headset (Windows 2026-12-21: "Sure! What would you like me
     // to do next?" went to Claude Code as the user's question): let go, nothing is said.
     const t0 = Date.now();
-    if (!facts && !recalled && this.#spoken.some((x) => t0 - x.at < OWN_WORDS_MS && isOwnWords(text, x.text))) {
+    if (!again && this.#spoken.some((x) => t0 - x.at < OWN_WORDS_MS && isOwnWords(text, x.text))) {
       const r: VoiceReply = { do: "ignore", own: true };
       this.logTurn(text, r.do, "own words heard back", "", "");
       return r;
     }
     const asked = this.pending;
-    if (asked && asked.act !== "question" && !facts && !recalled) {
+    if (asked && asked.act !== "question" && !again) {
       const yes = await this.#yesOrNo(asked.question, text);
       if (yes !== null && this.pending === asked) {
         const r: VoiceReply = { do: "confirm", yes };
@@ -1651,12 +1695,12 @@ class Voice {
     // PLAN-VOICE-HANDS 15: words nearly the same as the user's own a minute before are a sign of trouble (worked out
     // here, not by a model): the judge takes that turn.
     this.#repeated = false;
-    if (!facts && !recalled) {
+    if (!again) {
       const before = this.#heardLately.filter((h) => t0 - h.at < REPEAT_MS);
       this.#repeated = before.some((h) => nearlySame(text, h.text));
       this.#heardLately = [...before, { text, at: t0 }].slice(-6);
     }
-    let r = await this.#respond(text, place, chat, now, facts, recalled);
+    let r = await this.#respond(text, place, chat, now, facts, recalled, foundNow);
     // "Go on" with nothing left unsaid (Mac 2026-12-05: a short answer offered to go on, "yes" got "I had finished"
     // twice): the user wants more on the subject, so the model is asked again for that; never a dead end.
     if (r.do === "go_on" && !this.unsaid.trim()) {
@@ -1670,10 +1714,37 @@ class Voice {
         now,
         facts,
         recalled,
+        foundNow,
       );
       if (r.do === "go_on")
         r = { do: "answer", say: "That was all I had on it. Ask me about any part of it and I will tell you more." };
     }
+    // PLAN-VOICE-HANDS 23: the answer to "which one did you mean" is learned and the first words answered with it.
+    const ask = this.findAsk;
+    if (r.do === "pick" && ask && this.pending?.act === "question" && this.pending.target === FIND_ASK) {
+      const item = pickedItem(r.answer, ask.labels, ask.items);
+      if (!item) {
+        const retry = `Which one: ${findQuestion(ask.labels)}`;
+        this.pending = { ...this.pending, question: retry };
+        return this.#findSays(text, `answer unclear ("${r.answer}"), asked again: ${retry}`, retry);
+      }
+      this.pending = null;
+      this.findAsk = null;
+      const pair: FoundName = { heard: ask.key, kind: item.kind, id: item.id, name: item.name };
+      void this.set({ found_names: withFoundName(this.status?.settings.found_names, pair) }).catch(() => {});
+      this.#know(item, ask.key);
+      this.logTurn(
+        text,
+        "find",
+        `answered: ${foundLine(item)}; kept for "${ask.key}"`,
+        this.lastBy,
+        this.lastFell,
+        this.lastJudge,
+      );
+      this.#clearLast();
+      return this.respond(ask.words, place, chat, now, "", "", foundLine(item));
+    }
+    if (r.do === "find") return this.#find(text, r, place, chat, now, foundNow);
     // The talk is kept in the voice's log (this machine only); a look back is asked again with what was found.
     if (r.do === "recall" && !recalled) {
       const found = await this.recall(r.query);
@@ -1685,8 +1756,109 @@ class Voice {
     this.lastFell = "";
     this.lastJudge = "";
     // After a talk: learning, then About me summarised again when it changed (never during a turn, PLAN-VOICE-HANDS 22).
-    if (r.do === "end") void this.learn().then(() => this.summarise());
+    if (r.do === "end") {
+      this.endFinds();
+      void this.learn().then(() => this.summarise());
+    }
     return r;
+  }
+
+  #clearLast(): void {
+    this.lastBy = "";
+    this.lastFell = "";
+    this.lastJudge = "";
+  }
+
+  /** A found item is kept for the rest of the talk (the newest replaces an older one of the same item). */
+  #know(item: FoundItem, key: string): void {
+    this.known = [{ ...item, key }, ...this.known.filter((k) => !(k.kind === item.kind && k.id === item.id))].slice(
+      0,
+      10,
+    );
+  }
+
+  /** A lookup's own words to the user (a question or "not known"): logged, kept in the talk, and said. */
+  #findSays(text: string, logged: string, say: string): VoiceReply {
+    this.logTurn(text, "find", logged, this.lastBy, this.lastFell, this.lastJudge);
+    this.#clearLast();
+    const last = this.history.at(-1);
+    if (last?.user === text) last.said = say;
+    else this.history = [...this.history, { user: text, said: say }].slice(-TALK_KEPT);
+    return { do: "answer", say };
+  }
+
+  /**
+   * PLAN-VOICE-HANDS 23 (owner 2026-12-22): a project, plan, task, reminder or note named by the user, looked up in
+   * Jagnar's own lists on This PC by how it sounds (no model). One match: the same turn is answered again with it.
+   * Names that sound alike: asked which one, never guessed. None: it says it does not know that one yet.
+   */
+  async #find(
+    text: string,
+    r: Extract<VoiceReply, { do: "find" }>,
+    place: string,
+    chat: string,
+    now: string,
+    foundNow: string,
+  ): Promise<VoiceReply & { spoken?: boolean }> {
+    // One lookup a turn: a second one is answered from what the first found.
+    if (foundNow)
+      return this.#findSays(
+        text,
+        `again for "${r.name}": not looked up twice in a turn`,
+        "I could not find more on that just now.",
+      );
+    const key = findKey(r.name);
+    // Found earlier in this talk: not looked up again.
+    const kept = this.known.find((k) => k.key === key || findKey(k.name) === key);
+    if (kept) {
+      this.logTurn(
+        text,
+        "find",
+        `heard "${r.name}": known in this talk, ${foundLine(kept)}`,
+        this.lastBy,
+        this.lastFell,
+        this.lastJudge,
+      );
+      this.#clearLast();
+      return this.respond(text, place, chat, now, "", "", foundLine(kept));
+    }
+    // The talker already said its line when it passed the turn on.
+    if (this.lastJudge !== "decided") void this.speak(r.say || "Give me a moment.", false).catch(() => {});
+    const found = findResultOf(
+      await callThisPc<unknown>("voice_find", { name: r.name, kind: r.kind }).catch(() => null),
+      r.name,
+    );
+    // A learned item that is gone: its pair is forgotten (the name was matched afresh).
+    if (found.gone) {
+      const list = this.status?.settings.found_names ?? [];
+      const left = list.filter((p) => findKey(p.heard) !== found.key);
+      if (left.length !== list.length) void this.set({ found_names: left }).catch(() => {});
+    }
+    const heard = `heard "${r.name}"${r.kind ? ` (${r.kind})` : ""}`;
+    if (found.result === "found") {
+      const item = found.items[0];
+      this.#know(item, found.key);
+      this.logTurn(
+        text,
+        "find",
+        `${heard}: found ${foundLine(item)}${found.learned ? " (answered before)" : ""}`,
+        this.lastBy,
+        this.lastFell,
+        this.lastJudge,
+      );
+      this.#clearLast();
+      // PLAN-VOICE-HANDS 24 hooks in here: a found project is studied (its index, notes and plans) before the turn is
+      // answered again; step 26 acts on the found item by its kind and id.
+      return this.respond(text, place, chat, now, "", "", foundLine(item));
+    }
+    if (found.result === "ask") {
+      const labels = choiceLabels(found.items);
+      const question = findQuestion(labels);
+      this.findAsk = { key: found.key, words: text, items: found.items, labels };
+      this.pending = { act: "question", target: FIND_ASK, question, options: labels };
+      return this.#findSays(text, `${heard}: asked ${question}`, question);
+    }
+    return this.#findSays(text, `${heard}: nothing found`, `I do not know ${r.name} yet.`);
   }
 
   /** Whether the user's words answer the question asked with yes (true) or no (false); null = something else. */
@@ -1706,6 +1878,7 @@ class Voice {
     now: string,
     facts: string,
     recalled: string,
+    foundNow = "",
   ): Promise<VoiceReply & { spoken?: boolean }> {
     // The talk this answers: the helper does not speak it if the user went on talking meanwhile.
     const turn = this.turn;
@@ -1731,7 +1904,7 @@ class Voice {
     const strong = asking ? `\nA stronger model can be asked: ${asking.name}.` : "";
     const prompt = `${manner}${mood}${stay}${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said; bring it up only when the user asks about it or about that work):\n${chat}\n` : ""}\nThe user's language: ${language}.\n${clockLine(new Date())}${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
 What you can open in the app (id: what it opens):
-${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? (this.pending.act === "question" ? `\nYou asked the user a question with choices (${(this.pending.options ?? []).join("; ") || "their own words"}): ${this.pending.question}` : `\nYou asked the user (yes/no): ${this.pending.question}`) : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${facts ? "" : searchLine(this.status?.settings.search, this.have.searchKey)}${this.have.cloudflareUrl ? "\nPictures: set up (free through Cloudflare, saved in the project's pictures folder)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe}${misheardForVoice(this.status?.settings)}${notesForVoice(this.status?.settings.notes)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}${strong}
+${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? (this.pending.act === "question" ? `\nYou asked the user a question with choices (${(this.pending.options ?? []).join("; ") || "their own words"}): ${this.pending.question}` : `\nYou asked the user (yes/no): ${this.pending.question}`) : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${facts ? "" : searchLine(this.status?.settings.search, this.have.searchKey)}${this.have.cloudflareUrl ? "\nPictures: set up (free through Cloudflare, saved in the project's pictures folder)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe}${misheardForVoice(this.status?.settings)}${notesForVoice(this.status?.settings.notes)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}${knownForVoice(this.known, foundNow)}${foundNow ? `\nFound just now in Jagnar's lists for these words (answer from it; do not find it again): ${foundNow}` : ""}${strong}
 The user says now: ${text}${
       recalled
         ? `
@@ -1739,7 +1912,7 @@ The user says now: ${text}${
         : ""
     }`;
     // S5: decided here when sure, with no model call.
-    const here = facts || recalled || this.lesson ? null : await this.decideHere(text);
+    const here = facts || recalled || foundNow || this.lesson ? null : await this.decideHere(text);
     if (here) {
       this.lastBy = "this computer (no model)";
       const hereSaid = turnSaid(here);
@@ -1916,7 +2089,9 @@ The user says now: ${text}${
     const listener = st?.online || st?.listener || "";
     // PLAN-VOICE-HANDS 21: how strong a talker picked by hand is, and where that came from.
     const g = st?.thinker ? this.gradeFor(talkerOf(st, this.have)) : null;
-    const grade = g ? `${g.grade}${g.from === "none" ? "" : ` (${g.from}${g.score === undefined ? "" : ` ${g.score}`})`}` : "";
+    const grade = g
+      ? `${g.grade}${g.from === "none" ? "" : ` (${g.from}${g.score === undefined ? "" : ` ${g.score}`})`}`
+      : "";
     void callThisPc("voice_log_add", {
       turn: {
         heard,
@@ -2144,6 +2319,7 @@ export type VoiceReply =
   | { do: "search"; query: string }
   | { do: "picture"; prompt: string }
   | { do: "recall"; query: string }
+  | { do: "find"; name: string; kind: FindKind | ""; say: string }
   | { do: "end"; say: string; tone?: Tone }
   | { do: "fail"; say: string };
 
@@ -2233,6 +2409,7 @@ For "what is running", answer from "Running now" below.
 {"do":"search","query":"..."} when the question needs fresh facts you cannot know (news, weather, prices, scores, today's events, anything recent); query is a short web search. Never when "Fresh facts" are given below: answer from those, naming the source in a few words.
 {"do":"picture","prompt":"..."} when the user asks you to make, draw or create a picture or an image and "Pictures" below says they are set up; prompt describes it in English (what it shows, style, colours). When pictures are not set up, answer that they need a free Cloudflare account in Settings, Models.
 {"do":"recall","query":"..."} when the user asks about anything earlier than this talk: what they asked or said before, what you did or why you did it (earlier, before, yesterday, last week, last time); query is a few words to look for, or "" for the latest talks. You keep a log of your talks, so never say you have no record before looking back. When "Earlier talks" are given below, you have already looked back: answer from them with "answer", never "recall" again; if they do not show it, say so.
+{"do":"find","name":"...","kind":"...","say":"..."} when the user talks about one of their own projects, plans, tasks, reminders or memory notes by name and it is not in "Found just now" or "Known in this talk" below: Jagnar looks it up in its own lists. name is the name as the user said it (keep their words, never correct or translate them); kind is "project", "plan", "task", "reminder" or "note", or "" when unsure; say is a few words such as "Give me a moment." Never for files on the computer (that is pc find), the web or earlier talks. When "Found just now" or "Known in this talk" shows it, answer from that, never find it again.
 "About the user" below is what the user's own memory says about them and how they work: use it.`;
 
 /** How long since the last talk with the voice on this computer (ms), and now noted as the last one; null the first
@@ -2415,7 +2592,19 @@ export function judgeNote(line: string): string {
 }
 
 /** Replies whose "do" never carries an app action (a stray "action" next to them is not one). */
-const PLAIN_DOS = new Set(["answer", "end", "chat", "work", "ask", "pc", "screen", "look", "search", "picture"]);
+const PLAIN_DOS = new Set([
+  "answer",
+  "end",
+  "chat",
+  "work",
+  "ask",
+  "pc",
+  "screen",
+  "look",
+  "search",
+  "picture",
+  "find",
+]);
 
 export function parseReply(raw: string): VoiceReply {
   const v = replyObject(raw);
@@ -2465,6 +2654,9 @@ export function parseReply(raw: string): VoiceReply {
       const picture = typeof v.prompt === "string" ? v.prompt.trim() : "";
       if (v.do === "picture" && picture) return { do: "picture", prompt: picture };
       if (v.do === "recall") return { do: "recall", query };
+      const name = typeof v.name === "string" ? v.name.trim() : "";
+      if (v.do === "find" && name)
+        return { do: "find", name, kind: FIND_KINDS.includes(v.kind as FindKind) ? (v.kind as FindKind) : "", say };
       // An app action id under a wrong "do" (Cloudflare wrote {"do":"listen","action":"listening:stay"} and the JSON
       // was spoken): the action is what counts; an unknown id is refused by runVoiceAction.
       if (typeof v.action === "string" && /^[a-z_]+:[\w:.-]+$/i.test(v.action.trim()) && !PLAIN_DOS.has(String(v.do)))

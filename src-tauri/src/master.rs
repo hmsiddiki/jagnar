@@ -2802,6 +2802,14 @@ impl Master {
                 let kept = crate::voice_thin::save_summary(&self.dir, &s(args, "summary"), &s(args, "fp"))?;
                 Ok(json!({"summary": kept}))
             }
+            // A project, plan, task, reminder or note named by the voice, matched in code by how it sounds, with the
+            // user's earlier answers first (PLAN-VOICE-HANDS 23, owner 2026-12-22: alike names are asked, never guessed).
+            "voice_find" => to(crate::voice_find::find(
+                &self.db,
+                &self.voice_settings(),
+                &s(args, "name"),
+                &s(args, "kind"),
+            )),
             _ => Err(format!("This master does not know the command {cmd}.")),
         }
     }
