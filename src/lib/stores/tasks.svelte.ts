@@ -67,6 +67,8 @@ export interface Task {
   createdAt: number;
   updatedAt: number;
   running: boolean;
+  /** Where it came from: "voice" when the voice added it; "" or absent otherwise (PLAN-VOICE-HANDS 29). */
+  from?: string;
 }
 
 export interface NewTask {
@@ -78,6 +80,8 @@ export interface NewTask {
   missed?: "once" | "skip";
   /** "banner" always; "email" and "sms" are sent by the master when set up there. */
   tell?: string[];
+  /** "voice" when the voice adds it (PLAN-VOICE-HANDS 29). */
+  from?: string;
 }
 
 /** Email and SMS on a machine (notify_send.rs). Secret values never come back: only which are kept. */

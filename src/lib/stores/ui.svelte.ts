@@ -50,7 +50,17 @@ class UiStore {
   section = $state("home");
 
   /** The Organiser page's open tab (PLAN-VOICE-HANDS 28, owner 2026-12-22). */
-  organiserTab = $state<OrganiserTab>("reminders");
+  organiserTab = $state<OrganiserTab>("today");
+  /**
+   * The Organiser's project filter, kept while the app is open: "all", "none" (not in a project) or a project id
+   * (PLAN-VOICE-HANDS 29, owner 2026-12-22).
+   */
+  organiserProject = $state<string>("all");
+  /**
+   * A task or reminder the Organiser should open in its form: an id, or "new" (with the filter's project). The list
+   * of its kind takes it and clears it (PLAN-VOICE-HANDS 29).
+   */
+  organiserEdit = $state<string | null>(null);
 
   /** The settings page, open at this part; null: closed. */
   settings = $state<SettingsTab | null>(null);

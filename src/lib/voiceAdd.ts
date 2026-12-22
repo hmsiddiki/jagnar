@@ -187,7 +187,8 @@ export function projectIdOf(item: FoundItem | undefined): string | null {
 
 /** A reminder as This PC's task list takes it. */
 export function reminderTask(text: string, schedule: Schedule, projectId: string | null): NewTask {
-  return { kind: "reminder", title: text, projectId, jobs: [{ kind: "remind", text }], schedule };
+  // Marked as added by voice (PLAN-VOICE-HANDS 29, owner 2026-12-22).
+  return { kind: "reminder", title: text, projectId, jobs: [{ kind: "remind", text }], schedule, from: "voice" };
 }
 
 /** A simple task: one piece of agent work said in words, in the found project when there is one. */
@@ -198,6 +199,7 @@ export function voiceTask(title: string, what: string, schedule: Schedule, proje
     projectId,
     jobs: [{ kind: "agent", projectId: projectId ?? "", prompt: what }],
     schedule,
+    from: "voice",
   };
 }
 

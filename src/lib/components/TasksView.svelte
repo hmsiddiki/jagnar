@@ -19,7 +19,7 @@
   import { ask } from "$lib/stores/confirm.svelte";
   import { projects } from "$lib/stores/projects.svelte";
   import { settings } from "$lib/stores/settings.svelte";
-  import { inbox, isOpenReminder } from "$lib/stores/inbox.svelte";
+  import { inbox, isOpenReminder, type AnswerChoice, type InboxItem } from "$lib/stores/inbox.svelte";
   import { shownPlace } from "$lib/remote";
   import { ui } from "$lib/stores/ui.svelte";
   import {
@@ -40,6 +40,9 @@
   import X from "@lucide/svelte/icons/x";
   import { api, errorText } from "$lib/api";
   import { findTaskLists } from "$lib/plan/tasklist";
+  import Mic from "@lucide/svelte/icons/mic";
+  import QuickReminder from "./QuickReminder.svelte";
+  import { groupByProject, groupReminders, matchesProject, projectOfFilter } from "$lib/organiser";
 
   let { mode }: { mode: "tasks" | "reminders" } = $props();
 
@@ -47,11 +50,59 @@
   /** K5: the active skills' names, for a screen job (from the Skills panel below). */
   let skillNames = $state<string[]>([]);
   const place = $derived((void settings.machine, shownPlace()));
-  const shown = $derived(reminders ? tasks.reminders : tasks.tasks);
+  /** The list of this tab that passes the Organiser's project filter (PLAN-VOICE-HANDS 29, owner 2026-12-22). */
+  const shown = $derived(
+    (reminders ? tasks.reminders : tasks.tasks).filter((t) => matchesProject(t.projectId, ui.organiserProject)),
+  );
+  // The clock moves reminders between the day groups: read again each minute.
+  let now = $state(Date.now());
+  $effect(() => {
+    const timer = setInterval(() => (now = Date.now()), 60_000);
+    return () => clearInterval(timer);
+  });
+  /** Reminders by day; tasks by project, "not in a project" last (PLAN-VOICE-HANDS 29). */
+  // Those waiting in the Inbox show once, under Due now.
+  const dayGroups = $derived.by(() => {
+    const came = new Set(waiting.map(taskOf));
+    return groupReminders(
+      shown.filter((t) => !came.has(t.id)),
+      now,
+    );
+  });
+  const reminderParts = $derived(
+    [
+      { id: "overdue", label: "Overdue", items: dayGroups.overdue },
+      { id: "today", label: "Today", items: dayGroups.today },
+      { id: "week", label: "This week", items: dayGroups.week },
+      { id: "later", label: "Later", items: dayGroups.later },
+    ].filter((p) => p.items.length),
+  );
+  const projectGroups = $derived(
+    groupByProject(
+      shown,
+      projects.list.map((p) => p.id),
+    ),
+  );
+  /** The task an Inbox reminder came from. */
+  const taskOf = (i: InboxItem) => (i.source as { taskId?: string } | null | undefined)?.taskId ?? "";
   /** Reminders that came and wait for Done or Snooze, on the shown machine. */
   const waiting = $derived(
-    inbox.items.filter((i) => isOpenReminder(i) && (i.master ?? null) === settings.machine && !i.offline),
+    inbox.items.filter(
+      (i) =>
+        isOpenReminder(i) &&
+        (i.master ?? null) === settings.machine &&
+        !i.offline &&
+        // Only those in the Organiser's project filter (PLAN-VOICE-HANDS 29).
+        matchesProject(tasks.list.find((t) => t.id === taskOf(i))?.projectId, ui.organiserProject),
+    ),
   );
+  /** Done or Snooze on a reminder that came: the same answer the Inbox gives (PLAN-VOICE-HANDS 29). */
+  let answering = $state<string | null>(null);
+  async function answer(item: InboxItem, choice: AnswerChoice): Promise<void> {
+    answering = item.id;
+    await inbox.answer(item.id, { choice });
+    answering = null;
+  }
 
   $effect(() => {
     void settings.machine;
@@ -241,7 +292,8 @@
       title: "",
       text: "",
       jobs: [blankJob()],
-      projectId: "",
+      // A new one takes the project the Organiser's filter picked (PLAN-VOICE-HANDS 29).
+      projectId: projectOfFilter(ui.organiserProject) ?? "",
       repeat: reminders ? "none" : "manual",
       at: localInput(inAnHour),
       everyN: reminders ? 1 : 12,
@@ -411,6 +463,23 @@
     if (!form) return;
     form.days = form.days.includes(d) ? form.days.filter((x) => x !== d) : [...form.days, d];
   }
+
+  // The Today tab (or a "new" asked from elsewhere) opens an item in this tab's form, once the list has it
+  // (PLAN-VOICE-HANDS 29, owner 2026-12-22).
+  $effect(() => {
+    const want = ui.organiserEdit;
+    if (!want) return;
+    if (want === "new") {
+      ui.organiserEdit = null;
+      form = blank();
+      formError = "";
+      return;
+    }
+    const t = tasks.list.find((x) => x.id === want);
+    if (!t && !tasks.loaded) return;
+    ui.organiserEdit = null;
+    if (t && (t.kind === "reminder") === reminders) edit(t);
+  });
 </script>
 
 <div class="tasks">
@@ -428,13 +497,27 @@
     {/if}
   </p>
 
+  {#if reminders}<QuickReminder />{/if}
+
   {#if reminders && waiting.length}
     <h3>Due now</h3>
     {#each waiting as item (item.id)}
       <div class="due">
         <strong>{item.title}</strong>
         <span class="muted">{item.text}</span>
-        <button type="button" class="btn" onclick={() => (ui.inboxOpen = true)}>Open in the Inbox</button>
+        <span class="spacer"></span>
+        <button type="button" class="btn primary" disabled={answering === item.id} onclick={() => answer(item, "done")}
+          >Done</button
+        >
+        {#each [["snooze10", "10 min"], ["snooze60", "1 hour"], ["tomorrow", "Tomorrow"]] as [c, label] (c)}
+          <button
+            type="button"
+            class="btn"
+            disabled={answering === item.id}
+            onclick={() => answer(item, c as AnswerChoice)}>{label}</button
+          >
+        {/each}
+        <button type="button" class="link small" onclick={() => (ui.inboxOpen = true)}>Inbox</button>
       </div>
     {/each}
   {/if}
@@ -464,6 +547,18 @@
       {#if reminders}
         <!-- svelte-ignore a11y_autofocus -->
         <input bind:value={form.text} placeholder="What to remind you of" maxlength="2000" autofocus />
+        <div class="row">
+          <label class="check"
+            >Project
+            <select bind:value={form.projectId} aria-label="Project">
+              <option value="">none (on its own)</option>
+              {#if form.projectId && !projects.list.some((p) => p.id === form?.projectId)}
+                <option value={form.projectId}>{projectName(form.projectId)}</option>
+              {/if}
+              {#each projects.list as p (p.id)}<option value={p.id}>{projects.shownName(p)}</option>{/each}
+            </select>
+          </label>
+        </div>
       {:else}
         <!-- svelte-ignore a11y_autofocus -->
         <input
@@ -705,11 +800,13 @@
     </form>
   {/if}
 
-  {#each shown as t (t.id)}
+  {#snippet entry(t: Task)}
     <div class="entry" class:reminder={reminders} class:off={t.state !== "on"}>
       <div class="head">
         <strong>{t.title}</strong>
         <span class="muted">{whenText(t.schedule)}</span>
+        {#if t.projectId && reminders}<span class="tag">{projectName(t.projectId)}</span>{/if}
+        {#if t.from === "voice"}<span class="tag voice"><Mic size={10} /> by voice</span>{/if}
         {#if t.tell.some((w) => w !== "banner")}<span class="muted small"
             >+ {t.tell
               .filter((w) => w !== "banner")
@@ -769,15 +866,41 @@
         </div>
       {/if}
     </div>
+  {/snippet}
+
+  <!-- Reminders by day with a Done history, tasks by project (PLAN-VOICE-HANDS 29, owner 2026-12-22). -->
+  {#if reminders}
+    {#each reminderParts as part (part.id)}
+      <h3 class="group" class:late={part.id === "overdue"}>
+        {part.label} <span class="count">{part.items.length}</span>
+      </h3>
+      {#each part.items as t (t.id)}{@render entry(t)}{/each}
+    {/each}
+    {#if dayGroups.done.length}
+      <details class="done">
+        <summary>Done <span class="count">{dayGroups.done.length}</span></summary>
+        {#each dayGroups.done as t (t.id)}{@render entry(t)}{/each}
+      </details>
+    {/if}
   {:else}
-    {#if tasks.loaded && !form}
-      <p class="muted">
-        {reminders
+    {#each projectGroups as g (g.projectId ?? "")}
+      <h3 class="group">
+        {g.projectId ? projectName(g.projectId) : "Not in a project"} <span class="count">{g.items.length}</span>
+      </h3>
+      {#each g.items as t (t.id)}{@render entry(t)}{/each}
+    {/each}
+  {/if}
+  {#if !shown.length && tasks.loaded && !form}
+    <p class="muted">
+      {ui.organiserProject !== "all"
+        ? reminders
+          ? "No reminders here. Pick All in the project filter to see every one."
+          : "No tasks here. Pick All in the project filter to see every one."
+        : reminders
           ? "No reminders yet."
           : "No tasks yet. For example: every 12 hours, check that the mail service on a server works."}
-      </p>
-    {/if}
-  {/each}
+    </p>
+  {/if}
   {#if !reminders}<SkillsPanel onnames={(n) => (skillNames = n)} />{/if}
 </div>
 
@@ -974,6 +1097,62 @@
     border-left-width: 3px;
     border-radius: var(--qx-radius-card);
     background: color-mix(in srgb, var(--qx-status-waiting) 12%, transparent);
+  }
+
+  /* The day and project groups (PLAN-VOICE-HANDS 29). */
+  h3.group {
+    margin-top: var(--qx-space-4);
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+    color: var(--qx-text-secondary);
+  }
+
+  h3.group.late {
+    color: var(--qx-status-failed);
+  }
+
+  .count {
+    padding: 0 6px;
+    border-radius: 8px;
+    background: var(--qx-bg-raised);
+    color: var(--qx-text-muted);
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0;
+    text-transform: none;
+  }
+
+  details.done {
+    margin-top: var(--qx-space-4);
+  }
+
+  details.done summary {
+    margin-bottom: var(--qx-space-2);
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+    color: var(--qx-text-secondary);
+    cursor: pointer;
+  }
+
+  .tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 0 6px;
+    border: 1px solid var(--qx-border);
+    border-radius: 8px;
+    font-size: 11px;
+    line-height: 16px;
+    color: var(--qx-text-secondary);
+  }
+
+  .tag.voice {
+    border-color: color-mix(in srgb, var(--qx-accent) 45%, var(--qx-border));
+    color: var(--qx-accent);
   }
 
   .head {

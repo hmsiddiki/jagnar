@@ -9,7 +9,7 @@ vi.mock("$lib/stores/runner.svelte", () => ({ runner: { running: false } }));
 
 const { callThisPc } = await import("$lib/remote");
 const { voice, VOICE_SYSTEM, parseReply, loggedSaid } = await import("./voice.svelte");
-import { scheduleOf, whenOf, type AddReply } from "$lib/voiceAdd";
+import { reminderTask, scheduleOf, voiceTask, whenOf, type AddReply } from "$lib/voiceAdd";
 import type { NewTask, Task } from "./tasks.svelte";
 
 // PLAN-VOICE-HANDS 26: the voice adds a note suggestion, a reminder or a task about what it found, takes the last back,
@@ -378,6 +378,17 @@ describe("a plan request goes to the worker with the found project (PLAN-VOICE-H
     expect("projectId" in open && open.projectId).toBe("p9");
     expect(voice.planHandOff({ ...plan, about: "" }, { id: "p9", name: "Open" }, { none: "No worker." })).toEqual({
       say: "I cannot hand this over: No worker.",
+    });
+  });
+});
+
+// PLAN-VOICE-HANDS 29: what the voice adds is marked, so the Organiser shows "by voice".
+describe("the voice's adds", () => {
+  it("are marked as from the voice", () => {
+    expect(reminderTask("test reminder", { kind: "manual" }, null).from).toBe("voice");
+    expect(voiceTask("test task", "check the test page", { kind: "manual" }, "p1")).toMatchObject({
+      from: "voice",
+      projectId: "p1",
     });
   });
 });

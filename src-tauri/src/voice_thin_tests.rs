@@ -28,6 +28,7 @@ fn task(kind: &str, title: &str, schedule: Schedule, next_at: Option<i64>, state
         last_text: String::new(),
         created_at: 0,
         updated_at: 0,
+        from: String::new(),
         running: false,
     }
 }

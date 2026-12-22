@@ -994,6 +994,28 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
+    if version < 41 {
+        // Where a task or reminder came from: "voice" when the voice added it, "" for the rest and for old ones
+        // (PLAN-VOICE-HANDS 29, owner 2026-12-22).
+        let has: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = 'from_where'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n > 0)?;
+        let col = if has {
+            ""
+        } else {
+            "ALTER TABLE tasks ADD COLUMN from_where TEXT NOT NULL DEFAULT '';"
+        };
+        conn.execute_batch(&format!(
+            "BEGIN;
+             {col}
+             PRAGMA user_version = 41;
+             COMMIT;"
+        ))?;
+    }
     Ok(())
 }
 
@@ -1065,7 +1087,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 40);
+        assert_eq!(version, 41);
         migrate(&conn).unwrap();
         let tables: i64 = conn
             .query_row(
@@ -1100,7 +1122,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 40);
+        assert_eq!(version, 41);
         let row: (String, f64, String, i64, i64, i64, f64, i64) = conn
             .query_row(
                 "SELECT approach, cost, outcome, input_tokens, output_tokens, cache_read_tokens, seconds, start_tokens

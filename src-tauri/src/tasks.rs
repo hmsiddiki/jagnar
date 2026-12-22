@@ -139,6 +139,10 @@ pub struct Task {
     pub last_text: String,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Where it came from: "voice" when the voice added it, "" otherwise and for old records
+    /// (PLAN-VOICE-HANDS 29, owner 2026-12-22).
+    #[serde(default)]
+    pub from: String,
     /// Running now (the master fills this in; never stored).
     #[serde(default)]
     pub running: bool,
@@ -160,6 +164,9 @@ pub struct NewTask {
     pub missed: Option<String>,
     #[serde(default)]
     pub tell: Option<Vec<String>>,
+    /// "voice" when the voice adds it; empty otherwise (PLAN-VOICE-HANDS 29).
+    #[serde(default)]
+    pub from: String,
 }
 
 fn task_kind() -> String {
@@ -406,7 +413,7 @@ fn first_due(s: &Schedule, now: i64, zone: &TimeZone) -> Option<i64> {
 }
 
 const COLUMNS: &str = "id, kind, title, project_id, jobs, schedule, missed, tell, state, next_at, last_at, last_ok, \
-                       last_text, created_at, updated_at";
+                       last_text, created_at, updated_at, from_where";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Task> {
     let json_of = |i: usize| -> rusqlite::Result<Value> {
@@ -429,6 +436,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Task> {
         last_text: r.get(12)?,
         created_at: r.get(13)?,
         updated_at: r.get(14)?,
+        from: r.get(15)?,
         running: false,
     })
 }
@@ -481,11 +489,12 @@ pub fn add_in(db: &Db, t: &NewTask, now: i64, zone: &TimeZone) -> Result<Task, S
         last_text: String::new(),
         created_at: now,
         updated_at: now,
+        from: t.from.clone(),
         running: false,
     };
     db.conn()
         .execute(
-            &format!("INSERT INTO tasks ({COLUMNS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)"),
+            &format!("INSERT INTO tasks ({COLUMNS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)"),
             params![
                 task.id,
                 task.kind,
@@ -502,6 +511,7 @@ pub fn add_in(db: &Db, t: &NewTask, now: i64, zone: &TimeZone) -> Result<Task, S
                 task.last_text,
                 task.created_at,
                 task.updated_at,
+                task.from,
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -892,6 +902,7 @@ mod tests {
             schedule,
             missed: None,
             tell: None,
+            from: String::new(),
         }
     }
 
@@ -907,6 +918,7 @@ mod tests {
             schedule,
             missed: Some(missed.into()),
             tell: None,
+            from: String::new(),
         }
     }
 
@@ -1180,5 +1192,52 @@ mod tests {
             ("problem", "mail check: failed")
         );
         assert!(crate::inbox::add(&db, &rep).is_ok());
+    }
+
+    // PLAN-VOICE-HANDS 29: where a task came from is kept; old records and old senders read as "".
+    #[test]
+    fn where_a_task_came_from_is_kept_and_old_ones_read_as_empty() {
+        let old: NewTask = serde_json::from_value(json!({
+            "kind": "reminder",
+            "jobs": [{"kind": "remind", "text": "test reminder"}],
+            "schedule": {"kind": "manual"}
+        }))
+        .unwrap();
+        assert_eq!(old.from, "");
+        let old_task: Task = serde_json::from_value(json!({
+            "id": "t1", "kind": "reminder", "title": "test", "projectId": null,
+            "jobs": [{"kind": "remind", "text": "test reminder"}], "schedule": {"kind": "manual"},
+            "missed": "once", "tell": ["banner"], "state": "on", "nextAt": null, "lastAt": null,
+            "lastOk": null, "lastText": "", "createdAt": 1, "updatedAt": 1
+        }))
+        .unwrap();
+        assert_eq!(old_task.from, "");
+
+        let db = Db::open_in_memory().unwrap();
+        let z = utc();
+        // A row written before the column was there reads as "".
+        db.conn()
+            .execute(
+                "INSERT INTO tasks (id, kind, title, project_id, jobs, schedule, missed, tell, state, created_at,
+                                    updated_at)
+                 VALUES ('old', 'reminder', 'test', NULL, '[]', '{\"kind\":\"manual\"}', 'once',
+                         '[]', 'on', 1, 1)",
+                [],
+            )
+            .unwrap();
+        assert_eq!(get(&db, "old").unwrap().unwrap().from, "");
+
+        let mut new = reminder("test reminder", Schedule::Once { at: NOW + MINUTE });
+        new.from = "voice".into();
+        let added = add_in(&db, &new, NOW, &z).unwrap();
+        assert_eq!(added.from, "voice");
+        assert_eq!(get(&db, &added.id).unwrap().unwrap().from, "voice");
+        let back: Task = serde_json::from_value(json!(added)).unwrap();
+        assert_eq!(back, added);
+        // An edit keeps where it came from.
+        let mut edit = reminder("test reminder, moved", Schedule::Once { at: NOW + 2 * MINUTE });
+        edit.from = String::new();
+        let changed = update_in(&db, &added.id, &edit, NOW, &z).unwrap();
+        assert_eq!(changed.from, "voice");
     }
 }
