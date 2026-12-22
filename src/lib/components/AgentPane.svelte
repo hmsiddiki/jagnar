@@ -542,8 +542,6 @@
         else if (why === "wake" || !listenFor) listenFor = { kind: "talk", window: "main" };
         dictating = listenFor.kind === "dictate" && listenFor.window === myWindow;
       } else if (e.ev === "wake") {
-        // "Hey Jagnar" while dictating: the words are for the voice now, and the dictation ends.
-        dictateOn = false;
         listenFor = { kind: "talk", window: "main" };
         if (myWindow === "main") voice.warm();
         // Called three times in five minutes: keep listening goes on by itself (owner 2026-12-22).
@@ -557,8 +555,6 @@
         if (to.kind === "dictate") {
           agent.draft = agent.draft.trim() ? `${agent.draft.trimEnd()} ${text}` : text;
           void tick().then(() => agent.input?.focus());
-          // The voice on: dictation goes on until the user stops it (owner 2026-12-22).
-          if (dictateOn) return void voice.listen(`dictate:${myWindow}`).catch(() => {});
           dictating = false;
           listenFor = null;
           void voice.stop().catch(() => {});
@@ -569,10 +565,6 @@
           });
         } else void spoken(text);
       } else if (e.ev === "nothing" || e.ev === "off" || e.ev === "idle") {
-        // Dictation that goes on: a quiet spell does not end it; the voice switched off does.
-        if (dictateOn && e.ev === "nothing" && listenFor?.kind === "dictate" && listenFor.window === myWindow)
-          return void voice.listen(`dictate:${myWindow}`).catch(() => {});
-        if (e.ev === "off") dictateOn = false;
         dictating = false;
         if (e.ev !== "idle") listenFor = null;
       }
@@ -962,14 +954,9 @@
   let systemDictation: Dictation | null = null;
   let systemHearing = $state(false);
 
-  /** Dictation with the voice on goes on until stopped (owner 2026-12-22). The chat's microphone is not the voice:
-   * it does not touch keep listening or the face. */
-  let dictateOn = false;
-
   async function micClick() {
-    if (dictating || dictateOn) {
+    if (dictating) {
       dictating = false;
-      dictateOn = false;
       listenFor = null;
       if (systemDictation) {
         systemDictation.stop();
@@ -1012,13 +999,11 @@
     }
     listenFor = { kind: "dictate", window: myWindow };
     dictating = true;
-    // The voice on: dictation goes on until the user stops it by hand or with "Hey Jagnar". Off: the listener starts
-    // just for this and stops when the words are in.
-    dictateOn = !!(voice.on && voice.ready);
+    // As in VS Code: it stops after a short pause (the voice's own pause, 1.5 s unless changed), the voice on or off;
+    // the chat's microphone is not the voice and does not touch keep listening or the face (owner 2026-12-22).
     await voice.dictate(`dictate:${myWindow}`).catch((e) => {
       dictating = false;
       agent.error = String(e);
-      dictateOn = false;
     });
   }
   /** The model at work, as the agent named it (Jagnar's brain names each pick and handover). */
