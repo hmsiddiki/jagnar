@@ -8,6 +8,7 @@ import { meaningChoices, replyForPick, sureEnough } from "$lib/voiceMeaning";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { callThisPc, onThisPcLinkEnd } from "$lib/remote";
 import { plainGate } from "$lib/gate";
+import { KeepListening, type KeepSwitch, type StayBy } from "$lib/voiceKeepListening";
 import { freeDecide } from "./brain.svelte";
 import { moodLine, personalityLines, type Personality } from "$lib/voiceMood";
 import { settings as appSettings } from "./settings.svelte";
@@ -136,6 +137,9 @@ export type VoiceSettings = {
   read_replies: boolean;
   /** Keep listening (a long conversation): no "Hey Jagnar" needed and quiet never ends it, until the user says stop. */
   stay?: boolean;
+  /** Who switched keep listening on: "user" (by hand or by voice), "often" (called often) or "job" (a chat the voice
+   * runs); the voice's own switch ends after ten quiet minutes, the user's never (owner 2026-12-22). */
+  stay_by?: StayBy;
   /** Who thinks for the voice: "" (Claude Code kept warm when installed, else the free models), "claude", "local"
    * (a model in this computer's Ollama, `thinker_model`) or "free" (the free models in Settings, Models). */
   thinker?: "" | "claude" | "local" | "free" | "nemotron" | "cloudflare" | "gemini";
@@ -1017,12 +1021,62 @@ class Voice {
 
   async set(values: Partial<VoiceSettings>): Promise<void> {
     this.error = "";
+    // Keep listening switched by hand or by voice is the user's: kept until they end it (owner 2026-12-22).
+    if (values.stay !== undefined && values.stay_by === undefined) {
+      values = { ...values, stay_by: values.stay ? "user" : "" };
+      this.keep.userSwitched();
+    }
     try {
       this.status = await callThisPc<VoiceStatus>("voice_set", { values });
       if (values.on === true && !this.status.running) this.state = "setup";
     } catch (e) {
       this.error = plainGate(String(e));
     }
+  }
+
+  /** Keep listening by itself (owner 2026-12-22): wakes, talk and chats run by voice; used by the main window only. */
+  keep = new KeepListening();
+  /** "I'll keep listening.", said with the next thing it says (not over the user's words). */
+  #keepLine = "";
+
+  async #keepSwitch(sw: KeepSwitch | null): Promise<void> {
+    if (!sw) return;
+    await this.set({ stay: sw.stay, stay_by: sw.by });
+    this.logTurn("", "keep listening", sw.log);
+    if (sw.stay) this.#keepLine = sw.say;
+    else {
+      this.#keepLine = "";
+      if (this.ready) void this.speak(sw.say, false).catch(() => {});
+    }
+  }
+
+  /** "Hey Jagnar" was heard: called three times in five minutes, keep listening goes on by itself. */
+  keepWake(): Promise<void> {
+    return this.#keepSwitch(this.keep.wake(!!this.status?.settings.stay));
+  }
+
+  /** A turn meant for the voice: the ten quiet minutes count from here. */
+  keepTalk(): void {
+    this.keep.talk();
+  }
+
+  /** The voice passed words on to a chat or handed a job over: keep listening holds until it ends. */
+  keepJobStart(): Promise<void> {
+    return this.#keepSwitch(this.keep.jobStart(!!this.status?.settings.stay));
+  }
+
+  keepJobEnd(): void {
+    this.keep.jobEnd();
+  }
+
+  /** Looked at now and then: the voice's own keep listening ends after ten quiet minutes (the user's never does). */
+  async keepTick(): Promise<void> {
+    const st = this.status?.settings;
+    if (!this.keep.tick(!!st?.stay, st?.stay_by ?? "")) return;
+    // Switched in another window meanwhile (Settings): read again before deciding.
+    await this.refresh();
+    const now = this.status?.settings;
+    await this.#keepSwitch(this.keep.tick(!!now?.stay, now?.stay_by ?? ""));
   }
 
   /** PLAN-VOICE-HANDS 23: forgets one learned answer (by its heard form), or all of them with none given. */
@@ -1488,6 +1542,10 @@ class Voice {
 
   /** M3: `tone` is how it is said (one of TONES; "" = plain). */
   speak(text: string, thenListen: boolean, id = String(Date.now()), tone: Tone | "" = ""): Promise<void> {
+    if (this.#keepLine) {
+      text = `${this.#keepLine} ${text}`;
+      this.#keepLine = "";
+    }
     this.said = text.replace(/[*_#`>]/g, "").trim();
     this.lines = withLine(this.lines, "jagnar", this.said);
     this.#spokeNow(this.said);

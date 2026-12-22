@@ -93,6 +93,7 @@
   }
   import { modelLabel, paidAgent } from "$lib/agents/providers";
   import { layout } from "$lib/layout/layout.svelte";
+  import { relPath } from "$lib/dap/protocol";
   import { ui } from "$lib/stores/ui.svelte";
   import { settings } from "$lib/stores/settings.svelte";
   import { gate } from "$lib/stores/gate.svelte";
@@ -484,12 +485,15 @@
       void voice.speak(`I cannot hand this over: ${seat.none}`, false).catch(() => {});
       return;
     }
+    // A job run by voice: keep listening holds while it works (owner 2026-12-22).
+    await voice.keepJobStart();
     void voice.speak(r.say || handOffSay(r.why, seat), false).catch(() => {});
     voice.logTurn(r.job, "work", sentLine(seat, r.why));
     const brief = workerBrief({ job: r.job, why: r.why, talk: voice.history, windows: voice.lastWindows });
     workTurn = true;
     if (!(await agent.startWith(projectId, seat.agentId, brief))) {
       workTurn = false;
+      voice.keepJobEnd();
       void voice.speak(`${seat.name} could not start the job.`, false).catch(() => {});
     }
   }
@@ -497,13 +501,21 @@
   async function onPlan(r: Extract<VoiceReply, { do: "plan" }>) {
     const h = voice.planHandOff(r, project && !project.missing ? { id: project.id, name: project.name } : null);
     if ("say" in h) return void voice.speak(h.say, true).catch(() => {});
+    await voice.keepJobStart();
     void voice.speak(r.say || handOffSay("plan", h.seat), false).catch(() => {});
     workTurn = true;
     if (!(await agent.startWith(h.projectId, h.seat.agentId, h.brief))) {
       workTurn = false;
+      voice.keepJobEnd();
       void voice.speak(`${h.seat.name} could not start the job.`, false).catch(() => {});
     }
   }
+  // The voice's own keep listening ends after ten quiet minutes (the main window looks, once each half minute).
+  $effect(() => {
+    if (myWindow !== "main") return;
+    const timer = setInterval(() => void voice.keepTick().catch(() => {}), 30_000);
+    return () => clearInterval(timer);
+  });
   let turnStart = 0;
   let wasRunning = false;
   let lastRead = "";
@@ -523,6 +535,8 @@
       } else if (e.ev === "wake") {
         listenFor = { kind: "talk", window: "main" };
         if (myWindow === "main") voice.warm();
+        // Called three times in five minutes: keep listening goes on by itself (owner 2026-12-22).
+        if (myWindow === "main") void voice.keepWake();
         dictating = false;
       } else if (e.ev === "heard") {
         // Heard with the window closed: Jagnar opened, and the main window takes it.
@@ -628,6 +642,8 @@
     );
     // The user went on talking while this was thought about: the whole talk is answered when it ends, not this part.
     if (voice.turn !== turn) return;
+    // Talk meant for the voice: the ten quiet minutes of its own keep listening count from here.
+    if (r.do !== "ignore") voice.keepTalk();
     if (r.do === "search") {
       // S6: fresh facts with the user's own search key, then the same question again with them (one search only).
       if (facts) return void voice.speak("I could not find that in the search results.", true).catch(() => {});
@@ -655,7 +671,12 @@
       void voice.speak("Making the picture.", false).catch(() => {});
       try {
         const made = await voice.picture(r.prompt, project && !project.missing ? project.path : "");
-        await voice.pc("open_path", made.path).catch(() => {});
+        // owner 2026-12-22: shown in the work area (the face steps aside for it), outside only with no project
+        const rel = project && !project.missing ? relPath(project.path, made.path) : null;
+        if (project && rel) {
+          if (!layout.state.workVisible) layout.toggleWork();
+          await editor.open(project.id, rel);
+        } else await voice.pc("open_path", made.path).catch(() => {});
         return void voice.speak("Here it is. It is saved in the project's pictures folder.", true).catch(() => {});
       } catch (e) {
         return void voice.speak(e instanceof Error ? e.message : String(e), true).catch(() => {});
@@ -779,6 +800,8 @@
       // The user is done: a short goodbye, then it waits for "Hey Jagnar" again (keep listening ends here too).
       voice.history = [];
       if (voice.status?.settings.stay) await voice.set({ stay: false });
+      // Chats the voice runs no longer hold keep listening either.
+      voice.keep.userSwitched();
       void voice.speak(r.say, false, undefined, r.tone).catch(() => {});
       return;
     }
@@ -849,6 +872,8 @@
       return;
     }
     if (r.do === "work") return onWork({ ...r, job: jobToHand(r.job, text) }, project.id);
+    // A chat run by voice (words passed on): keep listening holds while it answers (owner 2026-12-22).
+    await voice.keepJobStart();
     agent.draft = r.message;
     await tick();
     talkTurn = true;
@@ -871,6 +896,8 @@
       talkTurn = false;
       const handed = workTurn;
       workTurn = false;
+      // A chat or job the voice ran ended: the quiet of keep listening counts from now.
+      if (followUp || handed) voice.keepJobEnd();
       // The paid agent's usage limit, for where the voice's next job goes (Automatic: the free models meanwhile).
       const result = items.at(-1);
       if (result?.kind === "result" && agent.provider.id !== "jagnar")
