@@ -1780,6 +1780,15 @@ impl Master {
                 }
                 Ok(out)
             }
+            // A found project studied before the voice answers about it (PLAN-VOICE-HANDS 24, owner 2026-12-22): its
+            // index (built the first time), notes, decisions and plans, compared with the kept summary's stamps in code.
+            "voice_study" => to(crate::voice_study::study(&self.db, &s(args, "id"))),
+            "voice_study_save" => {
+                let sources: Vec<crate::voice_study::Source> =
+                    serde_json::from_value(args["sources"].clone()).unwrap_or_default();
+                let kept = crate::voice_study::save(&self.db, &s(args, "id"), &s(args, "summary"), &sources)?;
+                Ok(json!({"summary": kept}))
+            }
             _ => Err(format!("This master does not know the command {cmd}.")),
         }
     }

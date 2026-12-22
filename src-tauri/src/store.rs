@@ -978,6 +978,22 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;"
         ))?;
     }
+    if version < 40 {
+        // A project the voice studied (PLAN-VOICE-HANDS 24): its summary per project folder, kept between talks with
+        // the exact sources it was made from (file stamps, notes' and decisions' last-changed times) as JSON.
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE IF NOT EXISTS voice_studies (
+                 root TEXT PRIMARY KEY,
+                 project_id TEXT NOT NULL DEFAULT '',
+                 summary TEXT NOT NULL DEFAULT '',
+                 sources TEXT NOT NULL DEFAULT '[]',
+                 made_at INTEGER NOT NULL DEFAULT 0
+             );
+             PRAGMA user_version = 40;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -1049,7 +1065,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 39);
+        assert_eq!(version, 40);
         migrate(&conn).unwrap();
         let tables: i64 = conn
             .query_row(
@@ -1084,7 +1100,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 39);
+        assert_eq!(version, 40);
         let row: (String, f64, String, i64, i64, i64, f64, i64) = conn
             .query_row(
                 "SELECT approach, cost, outcome, input_tokens, output_tokens, cache_read_tokens, seconds, start_tokens

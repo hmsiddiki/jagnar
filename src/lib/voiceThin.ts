@@ -40,20 +40,20 @@ export function summaryPrompt(lines: string[]): string {
   return `About me:\n${lines.map((l) => `- ${l}`).join("\n")}`;
 }
 
-/** The model's summary cleaned: no fences, quotes, heading or thinking, one paragraph, cut to SUMMARY_MAX at a word. */
-export function summaryOf(raw: string): string {
+/** The model's summary cleaned: no fences, quotes, heading or thinking, one paragraph, cut to `max` at a word. */
+export function summaryOf(raw: string, max = SUMMARY_MAX): string {
   let t = raw
     .replace(/<think>[\s\S]*?<\/think>/gi, "")
     .replace(/```[a-z]*\n?|```/gi, "")
-    .replace(/^\s*(?:summary|about me)\s*:\s*/i, "")
+    .replace(/^\s*(?:summary|about me|project summary)\s*:\s*/i, "")
     .replace(/\s+/g, " ")
     .trim()
     .replace(/^["'“]+|["'”]+$/g, "")
     .trim();
-  if (t.length > SUMMARY_MAX) {
-    const head = t.slice(0, SUMMARY_MAX - 1);
+  if (t.length > max) {
+    const head = t.slice(0, max - 1);
     const at = head.lastIndexOf(" ");
-    t = `${(at > SUMMARY_MAX / 2 ? head.slice(0, at) : head).replace(/[,;: ]+$/, "")}…`;
+    t = `${(at > max / 2 ? head.slice(0, at) : head).replace(/[,;: ]+$/, "")}…`;
   }
   return t;
 }

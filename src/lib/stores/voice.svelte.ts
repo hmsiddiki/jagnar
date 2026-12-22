@@ -51,6 +51,18 @@ import {
 } from "$lib/voiceFind";
 import { SUMMARY_SYSTEM, summaryChain, summaryOf, summaryPrompt, thinForVoice, type VoiceThin } from "$lib/voiceThin";
 import {
+  STUDY_MAX,
+  STUDY_MOMENTS,
+  STUDY_SLOW_MS,
+  STUDY_SYSTEM,
+  restudyPrompt,
+  studiedDetail,
+  studyChain,
+  studyLogLine,
+  studyOf,
+  studyPrompt,
+} from "$lib/voiceStudy";
+import {
   WORK_WHYS,
   handOffSay,
   paidLimited,
@@ -1742,7 +1754,8 @@ class Voice {
         this.lastJudge,
       );
       this.#clearLast();
-      return this.respond(ask.words, place, chat, now, "", "", foundLine(item));
+      const studied = await this.#studied(item, ask.key, ask.words);
+      return this.respond(ask.words, place, chat, now, "", "", foundLine(studied));
     }
     if (r.do === "find") return this.#find(text, r, place, chat, now, foundNow);
     // The talk is kept in the voice's log (this machine only); a look back is asked again with what was found.
@@ -1847,9 +1860,10 @@ class Voice {
         this.lastJudge,
       );
       this.#clearLast();
-      // PLAN-VOICE-HANDS 24 hooks in here: a found project is studied (its index, notes and plans) before the turn is
-      // answered again; step 26 acts on the found item by its kind and id.
-      return this.respond(text, place, chat, now, "", "", foundLine(item));
+      // A found project is studied (its index, notes, decisions and plans) before the turn is answered again
+      // (PLAN-VOICE-HANDS 24); step 26 acts on the found item by its kind and id.
+      const studied = await this.#studied(item, found.key, text);
+      return this.respond(text, place, chat, now, "", "", foundLine(studied));
     }
     if (found.result === "ask") {
       const labels = choiceLabels(found.items);
@@ -1859,6 +1873,93 @@ class Voice {
       return this.#findSays(text, `${heard}: asked ${question}`, question);
     }
     return this.#findSays(text, `${heard}: nothing found`, `I do not know ${r.name} yet.`);
+  }
+
+  /**
+   * PLAN-VOICE-HANDS 24 (owner 2026-12-22): a found project studied before the turn is answered again. This PC's core
+   * compares the kept summary's stamps in code: unchanged = the kept summary at once, no model; changed or new = a
+   * quiet model (the study chain) writes or updates the summary from only what changed, kept with fresh stamps. A slow
+   * study (an index to build, or past STUDY_SLOW_MS) says it takes a few more moments. The item comes back with the
+   * summary as its detail and stays known for the talk, so words the user went on with are answered with it too.
+   * Anything else found, or a study that fails, comes back as it was.
+   */
+  async #studied(item: FoundItem, key: string, words: string): Promise<FoundItem> {
+    if (item.kind !== "project") return item;
+    const started = Date.now();
+    let said = false;
+    const moments = () => {
+      if (said) return;
+      said = true;
+      void this.speak(STUDY_MOMENTS, false).catch(() => {});
+    };
+    const timer = setTimeout(moments, STUDY_SLOW_MS);
+    try {
+      const st = studyOf(await callThisPc<unknown>("voice_study", { id: item.id }).catch(() => null));
+      if (!st) return item;
+      let summary = st.summary;
+      let made = false;
+      let tries: string[] = [];
+      let by = "";
+      if (st.state !== "same") {
+        if (st.built) moments();
+        const done = await this.#quietSummary(
+          studyChain(this.#can("judge")),
+          STUDY_SYSTEM,
+          st.state === "new" ? studyPrompt(st) : restudyPrompt(st),
+          `study-${started}`,
+          STUDY_MAX,
+        );
+        tries = done.tries;
+        if (done.text) {
+          const kept = await callThisPc<{ summary?: string } | null>("voice_study_save", {
+            id: item.id,
+            summary: done.text,
+            sources: st.sources,
+          }).catch(() => null);
+          summary = (typeof kept?.summary === "string" && kept.summary) || done.text;
+          made = true;
+          by = done.by;
+        }
+      }
+      this.logTurn(words, "study", `${item.name}: ${studyLogLine(st, made)}`, by, tries.join("; "));
+      const studied = { ...item, detail: studiedDetail(item.detail, summary) };
+      this.#know(studied, key);
+      return studied;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * A quiet summary (never spoken) from the first model of `chain` that writes one, those that failed lately last.
+   * Its text ("" when every model failed), who wrote it and the failed tries, for the log.
+   */
+  async #quietSummary(
+    chain: Talker[],
+    system: string,
+    prompt: string,
+    id: string,
+    max: number,
+  ): Promise<{ text: string; by: string; tries: string[] }> {
+    const order = [
+      ...chain.filter((t) => !this.#fallbacks.skipped(t)),
+      ...chain.filter((t) => this.#fallbacks.skipped(t)),
+    ];
+    const tries: string[] = [];
+    for (const t of order) {
+      const started = Date.now();
+      try {
+        const a = await this.#thinkWith(t, system, prompt, id, false, "judge", true);
+        const text = summaryOf(a.raw, max);
+        if (!text) throw new Error("no summary in its reply");
+        return { text, by: tryLine(t, this.#modelOf(t, "judge"), Date.now() - started), tries };
+      } catch (e) {
+        tries.push(
+          tryLine(t, this.#modelOf(t, "judge"), Date.now() - started, e instanceof Error ? e.message : String(e)),
+        );
+      }
+    }
+    return { text: "", by: "", tries };
   }
 
   /** Whether the user's words answer the question asked with yes (true) or no (false); null = something else. */

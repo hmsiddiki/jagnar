@@ -64,7 +64,7 @@ pub struct Stats {
     pub total: usize,
 }
 
-fn key(root: &Path) -> String {
+pub(crate) fn key(root: &Path) -> String {
     root.canonicalize()
         .unwrap_or_else(|_| root.to_path_buf())
         .to_string_lossy()
@@ -86,7 +86,8 @@ fn load(db: &Db, root: &str) -> Body {
         .unwrap_or_default()
 }
 
-fn stamp(path: &Path) -> String {
+/// "size:modified" of a file (nanoseconds), "" when it is gone: the stamp an index entry keeps.
+pub(crate) fn stamp(path: &Path) -> String {
     match std::fs::metadata(path) {
         Ok(m) => {
             let t = m
@@ -273,6 +274,65 @@ pub fn get(
         lines.join("\n")
     };
     Ok(format!("{head}\n{rest}"))
+}
+
+/// Whether the project folder has an index yet (the voice builds one the first time it studies a project).
+pub fn exists(db: &Db, root: &Path) -> bool {
+    db.conn()
+        .query_row(
+            "SELECT 1 FROM project_index WHERE root = ?1",
+            [key(root)],
+            |_| Ok(()),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .is_some()
+}
+
+/// What the voice's study reads of an index (PLAN-VOICE-HANDS 24): its size, its main folders, and some files with
+/// their stamps and code-map lines.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StudyView {
+    pub total: usize,
+    /// Top-level folders (or "." for files at the top) with how many files each holds, most first.
+    pub folders: Vec<(String, usize)>,
+    /// (path, stamp, code-map line) of the newest changed files, newest first (at most `recent_n`).
+    pub recent: Vec<(String, String, String)>,
+    /// The same for the `wanted` files still in the index that are not among the recent ones.
+    pub wanted: Vec<(String, String, String)>,
+}
+
+/// The index as the voice's study reads it, read once (the index is brought up to date by the caller).
+pub fn study_view(db: &Db, root: &Path, recent_n: usize, wanted: &[String]) -> StudyView {
+    let body = load(db, &key(root));
+    let mut folders: BTreeMap<String, usize> = BTreeMap::new();
+    for p in body.files.keys() {
+        let top = match p.split_once('/') {
+            Some((d, _)) => d.to_string(),
+            None => ".".to_string(),
+        };
+        *folders.entry(top).or_default() += 1;
+    }
+    let mut folders: Vec<(String, usize)> = folders.into_iter().collect();
+    folders.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let line = |p: &String| {
+        body.files
+            .get(p)
+            .map(|e| (p.clone(), e.stamp.clone(), map_line(&e.map, MAP_SHOWN)))
+    };
+    let recent: Vec<_> = body.recent.iter().take(recent_n).filter_map(line).collect();
+    let wanted = wanted
+        .iter()
+        .filter(|w| !recent.iter().any(|(p, _, _)| p == *w))
+        .filter_map(line)
+        .collect();
+    StudyView {
+        total: body.files.len(),
+        folders,
+        recent,
+        wanted,
+    }
 }
 
 /// A chat's turn ended: with the setting on, the index of its project is brought up to date (in the background).
