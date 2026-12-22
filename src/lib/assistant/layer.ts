@@ -183,6 +183,14 @@ export function stageFit(width: number, height: number, compact: boolean): Stage
   return width >= height * 1.3 ? "side" : "stack";
 }
 
+/**
+ * The most height the talk may take (px). Stacked (owner 2026-12-22: half the page was the log), it is a small log
+ * strip at the bottom: a fifth of the height, never under about three short lines; beside the face it may use it all.
+ */
+export function talkRoom(fit: StageFit, height: number): number {
+  return fit === "stack" ? Math.max(72, Math.round(height * 0.2)) : height;
+}
+
 /** Whether the chips row has room (always outside docked; docked only when it is not too small). */
 export function stageChips(fit: StageFit, width: number, height: number, compact: boolean): boolean {
   if (fit === "wide") return false;

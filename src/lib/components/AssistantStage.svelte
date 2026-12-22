@@ -10,7 +10,7 @@
   import { tasks, clockText, whenText } from "$lib/stores/tasks.svelte";
   import type { FaceState } from "$lib/assistant/faceEngine";
   import type { RunGlance } from "$lib/assistant/window.svelte";
-  import { stageChips, stageFit } from "$lib/assistant/layer";
+  import { stageChips, stageFit, talkRoom } from "$lib/assistant/layer";
   import type { OrganiserTab } from "$lib/stores/ui.svelte";
   import AssistantFace from "./AssistantFace.svelte";
   import AssistantRings from "./AssistantRings.svelte";
@@ -113,7 +113,7 @@
   class:slim
   bind:clientWidth={w}
   bind:clientHeight={h}
-  style:--talk-max="{Math.round(h * 0.34)}px"
+  style:--talk-max="{talkRoom(fit, h)}px"
 >
   <div class="gap" aria-hidden="true"></div>
   {#if !compact}
@@ -677,7 +677,32 @@
   }
 
   .slim .credits {
-    max-height: var(--talk-max, 34%);
+    max-height: var(--talk-max, 20%);
+  }
+
+  /* Stacked: the talk is a small log at the bottom (owner 2026-12-22: half the page was the log, the face too small):
+     one line per message with its speaker in front, smaller type, left aligned; older lines scroll up and fade. */
+  .slim.fit-stack .credits {
+    gap: 4px;
+    font-size: 12px;
+    line-height: 1.4;
+    text-align: left;
+    mask-image: linear-gradient(to bottom, transparent 0, #000 35%, #000 100%);
+  }
+
+  .slim.fit-stack .credit {
+    display: block;
+    animation-duration: 0.5s;
+  }
+
+  .slim.fit-stack .who {
+    margin-right: 6px;
+    font-size: 9px;
+    letter-spacing: 0.18em;
+  }
+
+  .slim.fit-stack .credit.empty {
+    text-align: center;
   }
 
   .slim.fit-side .credits {

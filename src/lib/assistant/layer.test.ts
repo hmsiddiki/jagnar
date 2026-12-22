@@ -12,6 +12,7 @@ import {
   RECENT_MS,
   stageChips,
   stageFit,
+  talkRoom,
   type LayerInput,
 } from "./layer";
 
@@ -195,6 +196,12 @@ describe("stage layout at its size (owner 2026-12-22)", () => {
     expect(stageFit(600, 800, false)).toBe("stack");
     expect(stageFit(900, 800, false)).toBe("stack");
     expect(stageFit(1200, 400, false)).toBe("side");
+  });
+  it("stacked, the talk is a small log strip at the bottom and the face takes the rest (owner 2026-12-22)", () => {
+    expect(talkRoom("stack", 860)).toBe(172);
+    expect(talkRoom("stack", 300)).toBe(72);
+    expect(talkRoom("side", 400)).toBe(400);
+    expect(talkRoom("wide", 800)).toBe(800);
   });
   it("docked never puts the cards over the face", () => {
     expect(stageFit(560, 256, true)).toBe("side");
