@@ -2390,6 +2390,9 @@ class Voice {
     // After a talk: learning, then About me summarised again when it changed (never during a turn, PLAN-VOICE-HANDS 22).
     if (r.do === "end") {
       this.endFinds();
+      // A goodbye also stops following the chat: its answers are no longer read, words no longer go to its box (owner
+      // 2026-12-22). A talk that only falls quiet keeps following.
+      this.chatFollow = null;
       void this.learn().then(() => this.summarise());
     }
     return r;

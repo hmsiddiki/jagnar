@@ -128,6 +128,13 @@ describe("the voice finds a project, plan, task, reminder or note by name (PLAN-
     expect(voice.known).toEqual([]);
   });
 
+  it("a goodbye also stops following the chat: no more reading its answers or writing its box (owner 2026-12-22)", async () => {
+    pc(['{"do":"end","say":"Bye."}'], {});
+    voice.chatFollow = { window: "main", read: true, voiceOf: "yes" };
+    await voice.respond("stop talking for the chat, goodbye", "");
+    expect(voice.chatFollow).toBeNull();
+  });
+
   it("nothing found: it says it does not know that one yet", async () => {
     const f = pc(['{"do":"find","name":"Dhaka Post","kind":"project"}'], {});
     const r = await voice.respond("what about the dhaka post project", "");
