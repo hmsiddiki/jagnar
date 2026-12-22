@@ -873,7 +873,8 @@
           <span class="muted small">Names you told me which one you meant (heard → meant; newest first):</span>
           {#each s.found_names as f (f.heard)}
             <span class="pair"
-              >"{f.heard}" → {f.kind} {f.name}
+              >"{f.heard}" → {f.kind}
+              {f.name}
               <button
                 type="button"
                 class="link"
@@ -883,6 +884,24 @@
             >
           {/each}
           <button type="button" class="link" onclick={() => voice.forgetFoundName()}>Forget all names</button>
+        </div>
+      {/if}
+      {#if s.places?.length}
+        <!-- PLAN-VOICE-HANDS 30: where the user puts reminders and tasks, by kind, so the voice asks only once. -->
+        <div class="misheard">
+          <span class="muted small">Where you put reminders and tasks (kind → where; newest first):</span>
+          {#each s.places as p (p.kind)}
+            <span class="pair"
+              >{p.kind} → {p.place === "own" ? "on its own" : "with the project"}
+              <button
+                type="button"
+                class="link"
+                aria-label={`Forget "${p.kind}"`}
+                onclick={() => voice.forgetPlace(p.kind)}>Forget</button
+              ></span
+            >
+          {/each}
+          <button type="button" class="link" onclick={() => voice.forgetPlace()}>Forget all places</button>
         </div>
       {/if}
       <!-- PLAN-VOICE-HANDS 25: which models may get project details (studies, kept summaries, found projects). -->

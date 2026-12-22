@@ -33,6 +33,7 @@ function pc() {
   const memory: Record<string, unknown>[] = [];
   const tasks: Task[] = [];
   const log: { heard: string; route: string; said: string }[] = [];
+  let settings: Record<string, unknown> = { on: true };
   let n = 0;
   vi.mocked(callThisPc).mockImplementation((async (cmd: string, args: Record<string, unknown>) => {
     if (cmd === "memory_save") {
@@ -60,6 +61,17 @@ function pc() {
       } as Task;
       tasks.push(task);
       return task;
+    }
+    if (cmd === "tasks_update") {
+      const i = tasks.findIndex((t) => t.id === args.id);
+      if (i < 0) throw new Error("That task is gone.");
+      tasks[i] = { ...tasks[i], ...(args.task as NewTask), id: tasks[i].id } as Task;
+      return tasks[i];
+    }
+    if (cmd === "voice_set") {
+      const values = args.values as Record<string, unknown>;
+      settings = { ...settings, ...values };
+      return { running: true, settings };
     }
     if (cmd === "tasks_remove") {
       const i = tasks.findIndex((t) => t.id === args.id);
@@ -161,13 +173,13 @@ describe("the voice's adding replies (PLAN-VOICE-HANDS 26)", () => {
       }),
     ]);
     expect(a).toEqual({
-      say: "I added a reminder: test reminder, tomorrow at 09:00. Say remove it if that is wrong.",
+      say: "I added a reminder: test reminder, tomorrow at 09:00, with Jagnar. Say remove it if that is wrong.",
       listen: false,
     });
     expect(voice.pending).toBeNull();
     expect(f.log.at(-1)).toMatchObject({ route: "remind" });
     expect(f.log.at(-1)?.said).toMatch(
-      /added reminder "test reminder" \(id t\d\), tomorrow at 09:00, about project Jagnar/,
+      /added reminder "test reminder" \(id t\d\), tomorrow at 09:00, with Jagnar, about project Jagnar/,
     );
   });
 
@@ -390,5 +402,120 @@ describe("the voice's adds", () => {
       from: "voice",
       projectId: "p1",
     });
+  });
+});
+
+// PLAN-VOICE-HANDS 30: a reminder or task goes on its own or with a project; the voice asks once when it could go
+// either way, learns the answer, says where it put it, and moves the last added on "no, put it with X".
+describe("on its own or with a project (PLAN-VOICE-HANDS 30)", () => {
+  const remind = { do: "remind" as const, text: "test reminder", at: "2026-12-23 09:00", repeat: "", say: "" };
+  const settled = () => new Promise((r) => setTimeout(r, 0));
+  beforeEach(() => {
+    voice.status = { running: true, settings: { on: true } } as never;
+  });
+
+  it("the model is told how to decide, and the place fields are read only when given", () => {
+    expect(VOICE_SYSTEM).toContain('"place":"ask"');
+    expect(VOICE_SYSTEM).toContain('"place_kind"');
+    expect(VOICE_SYSTEM).toContain('{"do":"place","about":"...","say":"..."}');
+    expect(
+      parseReply('{"do":"remind","about":"Jagnar","text":"t","at":"1h","place":"ask","place_kind":"Client Deadline"}'),
+    ).toMatchObject({ place: "ask", place_kind: "client deadline" });
+    expect(parseReply('{"do":"place","about":"","say":"OK"}')).toEqual({ do: "place", about: "", say: "OK" });
+    expect(loggedSaid(parseReply('{"do":"place","about":"Jagnar"}'))).toBe("move the last added to Jagnar");
+  });
+
+  it("a project named: with that project, and said so", async () => {
+    const f = pc();
+    const a = await voice.add({ ...remind, about: "Jagnar", place_kind: "release check" }, "remind me", NOW);
+    expect(f.tasks[0]).toMatchObject({ projectId: "p1" });
+    expect(a.say).toContain("with Jagnar");
+    expect(f.log.at(-1)?.said).toMatch(/added reminder "test reminder" \(id t\d\), tomorrow at 09:00, with Jagnar/);
+  });
+
+  it("plainly personal (about empty): on its own, and said so", async () => {
+    const f = pc();
+    const a = await voice.add({ ...remind, about: "", place_kind: "family birthday" }, "remind me", NOW);
+    expect(f.tasks[0]).toMatchObject({ projectId: null });
+    expect(a.say).toContain("on its own");
+    expect(f.log.at(-1)?.said).toContain("on its own");
+    expect(voice.pending).toBeNull();
+  });
+
+  it("either way: asked once; the answer adds it there and is learned; next time no question", async () => {
+    const f = pc();
+    const ask = { ...remind, about: "Jagnar", place: "ask" as const, place_kind: "test call" };
+    const q = await voice.add(ask, "remind me to call", NOW);
+    expect(q).toEqual({ say: "Shall I put this reminder with Jagnar, or keep it on its own?", listen: true });
+    expect(voice.pending).toMatchObject({ act: "question", target: "place", options: ["with Jagnar", "on its own"] });
+    expect(f.tasks).toEqual([]);
+    expect(f.log.at(-1)?.said).toContain('asked where ("test call")');
+    // An answer naming neither choice asks again.
+    expect((await voice.placeAnswer("tomorrow", "tomorrow", NOW)).say).toContain("Shall I put this reminder");
+    const a = await voice.placeAnswer("on its own", "keep it separate", NOW);
+    expect(a.say).toContain("on its own");
+    expect(f.tasks[0]).toMatchObject({ projectId: null, title: "test reminder" });
+    expect(voice.pending).toBeNull();
+    expect(f.log.at(-1)?.said).toContain('kept for "test call"');
+    await settled();
+    expect(voice.status?.settings.places).toEqual([{ kind: "test call", place: "own" }]);
+    // The learned pair goes into every turn's prompt, so the model applies it by meaning.
+    expect(voice.placesLine()).toContain("test call -> on its own");
+    // Learned: the same kind asks nothing and goes where the user said.
+    const b = await voice.add(ask, "remind me again", NOW);
+    expect(b.listen).toBe(false);
+    expect(f.tasks[1]).toMatchObject({ projectId: null });
+    expect(f.log.at(-1)?.said).toContain('as learned for "test call"');
+    // Forgotten in Settings, Voice: asked again.
+    await voice.forgetPlace("test call");
+    expect(voice.placesLine()).toBe("");
+    expect((await voice.add(ask, "", NOW)).say).toContain("Shall I put this reminder");
+    expect((await voice.placeAnswer("with Jagnar", "", NOW)).say).toContain("with Jagnar");
+    expect(f.tasks[2]).toMatchObject({ projectId: "p1" });
+  });
+
+  it("no, put it with X / keep it on its own: the last added is moved, logged with its id, and learned", async () => {
+    const f = pc();
+    await voice.add({ ...remind, about: "", place_kind: "test errand" }, "", NOW);
+    const id = f.tasks[0].id;
+    const a = await voice.add({ do: "place", about: "Jagnar", say: "" }, "no, put it with Jagnar", NOW);
+    expect(f.tasks[0]).toMatchObject({ id, projectId: "p1", from: "voice" });
+    expect(a.say).toBe("OK, the reminder test reminder is now with Jagnar.");
+    expect(f.log.at(-1)).toMatchObject({ route: "place" });
+    expect(f.log.at(-1)?.said).toContain(`(id ${id}) with Jagnar`);
+    await settled();
+    expect(voice.status?.settings.places).toEqual([{ kind: "test errand", place: "project" }]);
+    expect((await voice.add({ do: "place", about: "", say: "" }, "keep it on its own", NOW)).say).toContain(
+      "now on its own",
+    );
+    expect(f.tasks[0].projectId).toBeNull();
+    // A task's own job moves with it.
+    await voice.add(
+      {
+        do: "task_add",
+        about: "",
+        title: "tidy",
+        what: "tidy the test folder",
+        at: "",
+        repeat: "",
+        elsewhere: false,
+        say: "",
+      },
+      "",
+      NOW,
+    );
+    await voice.add({ do: "place", about: "Jagnar", say: "" }, "", NOW);
+    expect(f.tasks[1]).toMatchObject({ projectId: "p1", jobs: [{ kind: "agent", projectId: "p1" }] });
+  });
+
+  it("place with nothing added (or a name not found) is said plainly, nothing moved", async () => {
+    const f = pc();
+    const a = await voice.add({ do: "place", about: "Jagnar", say: "" }, "put it with Jagnar", NOW);
+    expect(a.say).toBe("There is no reminder or task I added just now to move.");
+    expect(f.log.at(-1)?.said).toBe("nothing added in this talk to move");
+    await voice.add({ ...remind, about: "" }, "", NOW);
+    const b = await voice.add({ do: "place", about: "Dirova", say: "" }, "", NOW);
+    expect(b.say).toContain("I have not found Dirova");
+    expect(f.tasks[0].projectId).toBeNull();
   });
 });

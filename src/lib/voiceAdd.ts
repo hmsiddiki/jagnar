@@ -4,14 +4,14 @@
 // "no, remove it" takes the last one back. A task that runs on a schedule or works on another machine asks one clear
 // yes first (step 4's level 1). The voice never writes plans itself: the worker does, in the found project.
 
-import type { NewTask, Schedule } from "$lib/stores/tasks.svelte";
+import type { NewTask, Schedule, Task } from "$lib/stores/tasks.svelte";
 import { findKey, type FoundItem } from "$lib/voiceFind";
 
 /** The voice's replies that add something, take the last one back, or hand a plan to the worker. */
 export type AddReply =
   | { do: "note_add"; about: string; title: string; body: string; say: string }
-  | { do: "remind"; about: string; text: string; at: string; repeat: string; say: string }
-  | {
+  | ({ do: "remind"; about: string; text: string; at: string; repeat: string; say: string } & Placed)
+  | ({
       do: "task_add";
       about: string;
       title: string;
@@ -20,11 +20,19 @@ export type AddReply =
       repeat: string;
       elsewhere: boolean;
       say: string;
-    }
+    } & Placed)
   | { do: "plan"; about: string; job: string; say: string }
-  | { do: "take_back"; say: string };
+  | { do: "take_back"; say: string }
+  | { do: "place"; about: string; say: string };
 
-export const ADD_DOS = ["note_add", "remind", "task_add", "plan", "take_back"] as const;
+/**
+ * PLAN-VOICE-HANDS 30 (owner 2026-12-22): where a reminder or task goes, as the judge decided it by meaning. `place`
+ * "ask" = it could go either way, so the user is asked once; `place_kind` is the judge's short English name for the
+ * kind of thing ("family birthday"), the key the user's answer is learned under. Both are left out when not given.
+ */
+export type Placed = { place?: "ask"; place_kind?: string };
+
+export const ADD_DOS = ["note_add", "remind", "task_add", "plan", "take_back", "place"] as const;
 
 /** What the voice added in this talk, so "no, remove it" can take it back. */
 export type Added = { kind: "note" | "reminder" | "task"; id: string; title: string };
@@ -38,10 +46,18 @@ export const ADD_RULES = `
 {"do":"remind","about":"...","text":"...","at":"...","repeat":"...","say":"..."} when the user wants to be reminded of something. text is what to remind them of, short, in their words; at is when, worked out from "Now on this computer" above and the day and time the user gave anywhere in this talk (a day said in an earlier turn counts): "YYYY-MM-DD HH:MM" (24-hour, local time), or a delay like "45m", "2h", "1d"; repeat is "" for once, "daily", "weekdays", or a period like "2h" or "7d"; about is the exact name of a found project or other item it is about, or "". When they gave no time, ask when with {"do":"answer"} first.
 {"do":"task_add","about":"...","title":"...","what":"...","at":"...","repeat":"...","elsewhere":false,"say":"..."} when the user wants a job done by itself later or again and again (check something every morning, tidy a folder each Friday): title is a short name; what says exactly what to do and what to report; at and repeat as for remind, both "" when it runs only when asked; about is the exact name of a found project it works in, or ""; elsewhere is true when the job works on another machine. Only simple jobs; anything bigger is "work".
 {"do":"plan","about":"...","job":"...","say":"..."} when the user wants a plan written or changed for a project ("write a plan for X in project Y"): the worker writes it in the project; about is the exact name of the found project (find it first when it is not found yet), job is the whole request with every detail from the talk; say is a very short line that you are handing it over.
+Where a reminder or task goes, on its own or with a project, is decided by meaning, never by set words: when the user names a project for it, about is that project; when it is plainly personal (a birthday, the bank, a doctor), about is "" (on its own), even while a project is talked about; when the talk is about a found project and it could go either way, about is that project and add "place":"ask": Jagnar asks the user once. Add "place_kind" to every remind and task_add: a short English name for the kind of thing it is (like "family birthday", "client deadline", "server check"), so the user's answer is learned. Follow "Where the user puts things" below when it is there: a kind listed there, or one with the same meaning, goes where it says, never with "place":"ask".
+{"do":"place","about":"...","say":"..."} right after you added a reminder or task, when the user says where it should go instead (no, put it with X; keep it on its own), by meaning in any language: about is the exact name of a found project, or "" for on its own; the last thing added is moved.
 {"do":"take_back","say":"..."} right after you added a note, reminder or task, when the user says it is wrong or to remove it (no, remove it, take that back, cancel that), by meaning in any language: the last thing added is removed.
 After adding a note, reminder or task, never say it was not added: Jagnar says what it added.`;
 
 const clean = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+
+/** The place fields of a reply, only those given (PLAN-VOICE-HANDS 30). */
+function placedOf(v: Record<string, unknown>): Placed {
+  const kind = clean(v.place_kind).toLowerCase().slice(0, 60);
+  return { ...(v.place === "ask" ? { place: "ask" as const } : {}), ...(kind ? { place_kind: kind } : {}) };
+}
 
 /** One of these replies read from the model's object, or null when it is not one (or misses what it needs). */
 export function addReplyOf(v: Record<string, unknown>): AddReply | null {
@@ -54,7 +70,7 @@ export function addReplyOf(v: Record<string, unknown>): AddReply | null {
   }
   if (v.do === "remind") {
     const text = clean(v.text);
-    return text ? { do: "remind", about, text, at: clean(v.at), repeat: clean(v.repeat), say } : null;
+    return text ? { do: "remind", about, text, at: clean(v.at), repeat: clean(v.repeat), say, ...placedOf(v) } : null;
   }
   if (v.do === "task_add") {
     const what = clean(v.what);
@@ -69,6 +85,7 @@ export function addReplyOf(v: Record<string, unknown>): AddReply | null {
           repeat: clean(v.repeat),
           elsewhere: v.elsewhere === true,
           say,
+          ...placedOf(v),
         }
       : null;
   }
@@ -77,6 +94,7 @@ export function addReplyOf(v: Record<string, unknown>): AddReply | null {
     return job ? { do: "plan", about, job, say } : null;
   }
   if (v.do === "take_back") return { do: "take_back", say };
+  if (v.do === "place") return { do: "place", about, say };
   return null;
 }
 
@@ -94,6 +112,8 @@ export function addLogged(r: AddReply): string {
       return `plan for the worker: ${r.job}${of}`;
     case "take_back":
       return "take back the last added";
+    case "place":
+      return `move the last added ${r.about ? `to ${r.about}` : "to on its own"}`;
   }
 }
 
@@ -241,12 +261,15 @@ export function repeatWords(s: Schedule): string {
   return "";
 }
 
-/** The line said after adding: what was added and when, and that "remove it" takes it back. */
-export function addedSay(kind: Added["kind"], title: string, when: string, repeat: string): string {
+/**
+ * The line said after adding: what was added and when, where it went (a reminder or task: "on its own" or "with
+ * fbadds", PLAN-VOICE-HANDS 30), and that "remove it" takes it back.
+ */
+export function addedSay(kind: Added["kind"], title: string, when: string, repeat: string, where = ""): string {
   const what =
     kind === "note"
       ? `a note for your memory: ${title}. It waits for you to keep it on the Memory page`
-      : `a ${kind}: ${title}${[repeat, when && (repeat ? `first ${when}` : when)]
+      : `a ${kind}: ${title}${[repeat, when && (repeat ? `first ${when}` : when), where]
           .filter(Boolean)
           .map((x) => `, ${x}`)
           .join("")}`;
@@ -287,4 +310,74 @@ export function addedForVoice(added: string[], tried: boolean): string {
   return tried
     ? `\nNothing was added in this talk (Jagnar's own record): never say a reminder, task or note was set or added; to add one, reply with its "do".`
     : "";
+}
+
+// PLAN-VOICE-HANDS 30 (owner 2026-12-22): a reminder or task goes on its own or with a project. The judge decides by
+// meaning; when it could go either way the user is asked once, and the answer is learned under the judge's own short
+// name for the kind of thing. The learned pairs go back into the prompt, so the model applies them by meaning.
+
+/** One learned answer: a kind of thing (the judge's words) and where the user puts it. */
+export type PlaceLearned = { kind: string; place: "own" | "project" };
+
+/** How many learned answers are kept (newest first). */
+export const PLACES_KEPT = 30;
+
+/** The `pending.target` of a "with the project, or on its own" question. */
+export const PLACE_ASK = "place";
+
+const kindKey = (k: string) => k.trim().toLowerCase();
+
+/** The learned answers with a new one first: one per kind, PLACES_KEPT at most. */
+export function withPlace(list: PlaceLearned[] | undefined, pair: PlaceLearned): PlaceLearned[] {
+  const key = kindKey(pair.kind);
+  return [{ ...pair, kind: key }, ...(list ?? []).filter((p) => kindKey(p.kind) !== key)].slice(0, PLACES_KEPT);
+}
+
+/** Where a kind the judge named was put before (the same words), or null when the user has not said yet. */
+export function placeLearned(list: PlaceLearned[] | undefined, kind: string | undefined): "own" | "project" | null {
+  const key = kindKey(kind ?? "");
+  return (key && list?.find((p) => kindKey(p.kind) === key)?.place) || null;
+}
+
+/** The learned answers for every turn's prompt ("" when none). */
+export function placesForVoice(list: PlaceLearned[] | undefined): string {
+  if (!list?.length) return "";
+  const lines = list.map((p) => `${p.kind} -> ${p.place === "own" ? "on its own" : "with the project talked about"}`);
+  return `\nWhere the user puts things (their own answers, newest first; apply them by meaning to the same kind of thing): ${lines.join("; ")}`;
+}
+
+/** Where something went, in words: "with fbadds" or "on its own". */
+export function whereWords(project: string | null | undefined): string {
+  return project ? `with ${project}` : "on its own";
+}
+
+/** The question when it could go either way, and its two choices (the project first). */
+export function placeQuestion(kind: "reminder" | "task", project: string): { question: string; options: string[] } {
+  return {
+    question: `Shall I put this ${kind} with ${project}, or keep it on its own?`,
+    options: [whereWords(project), whereWords(null)],
+  };
+}
+
+/** The choice the answer names ("project" for the first, "own" for the second), or null when it names neither. */
+export function placePicked(answer: string, options: string[]): "own" | "project" | null {
+  const i = options.findIndex((o) => o.toLowerCase() === answer.trim().toLowerCase());
+  return i === 0 ? "project" : i === 1 ? "own" : null;
+}
+
+/** A task moved to another project (or to none), as tasks_update takes it: the rest stays as it was. */
+export function movedTask(t: Task, projectId: string | null): NewTask {
+  const old = t.projectId ?? "";
+  return {
+    kind: t.kind,
+    title: t.title,
+    projectId,
+    jobs: t.jobs.map((j) =>
+      j.kind === "agent" && (j.projectId ?? "") === old ? { ...j, projectId: projectId ?? "" } : j,
+    ),
+    schedule: t.schedule,
+    missed: t.missed,
+    tell: t.tell,
+    from: t.from,
+  };
 }

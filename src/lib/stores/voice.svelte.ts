@@ -79,7 +79,13 @@ import {
   addReplyOf,
   addedForVoice,
   addedSay,
+  movedTask,
   noteEntry,
+  PLACE_ASK,
+  placeLearned,
+  placePicked,
+  placeQuestion,
+  placesForVoice,
   planJob,
   projectIdOf,
   reminderTask,
@@ -89,8 +95,11 @@ import {
   taskQuestion,
   voiceTask,
   whenWords,
+  whereWords,
+  withPlace,
   type AddReply,
   type Added,
+  type PlaceLearned,
 } from "$lib/voiceAdd";
 import type { NewTask, Task } from "./tasks.svelte";
 import {
@@ -189,6 +198,9 @@ export type VoiceSettings = {
   /** PLAN-VOICE-HANDS 23: the user's answers to "which one did you mean", heard form -> meant item, newest first (the
    * user sees and deletes them in Settings, Voice). */
   found_names?: FoundName[];
+  /** PLAN-VOICE-HANDS 30: the user's answers to "with the project, or on its own": kind of thing -> where, newest
+   * first (the user sees and deletes them in Settings, Voice). */
+  places?: PlaceLearned[];
   /** PLAN-VOICE-HANDS 25: the models that may get project details (missing = PROJECT_MODELS_DEFAULT). */
   project_models?: Talker[];
   /** Names and words the user says that a listener may not know ("Dhaka Post"): hints for online hearing. */
@@ -1019,16 +1031,33 @@ class Voice {
     return this.set({ found_names: heard === undefined ? [] : list.filter((p) => p.heard !== heard) });
   }
 
+  /** PLAN-VOICE-HANDS 30: forgets one learned place answer (by its kind), or all of them with none given. */
+  forgetPlace(kind?: string): Promise<void> {
+    const list = this.status?.settings.places ?? [];
+    return this.set({ places: kind === undefined ? [] : list.filter((p) => p.kind !== kind) });
+  }
+
+  /** The learned place answers, for every turn's prompt (PLAN-VOICE-HANDS 30). */
+  placesLine(): string {
+    return placesForVoice(this.status?.settings.places);
+  }
+
   /** The talk ended: what was found in it is forgotten, and a "which one" question left unanswered is dropped. */
   endFinds(): void {
     this.known = [];
     this.lastAdded = null;
+    this.#lastTask = null;
+    this.#placeHeld = null;
     this.#added = [];
     this.#addTried = false;
     this.#held = null;
     this.#projectSaid.clear();
     this.findAsk = null;
-    if (this.pending?.act === "question" && this.pending.target === FIND_ASK && !this.pending.session)
+    if (
+      this.pending?.act === "question" &&
+      (this.pending.target === FIND_ASK || this.pending.target === PLACE_ASK) &&
+      !this.pending.session
+    )
       this.pending = null;
   }
 
@@ -1038,6 +1067,11 @@ class Voice {
   /** What was really added in this talk (one line each, with its id), and whether an add was tried at all. */
   #added: { id: string; line: string }[] = [];
   #addTried = false;
+  /** PLAN-VOICE-HANDS 30: the last reminder or task added, as This PC keeps it, and the judge's kind of thing for it
+   * ("place" moves it, and a move is learned under that kind). */
+  #lastTask: (Task & { placeKind?: string }) | null = null;
+  /** A reminder or task held while the user is asked "with the project, or on its own". */
+  #placeHeld: { r: Extract<AddReply, { do: "remind" | "task_add" }>; options: string[] } | null = null;
 
   /** The line every turn's prompt carries about what was added in this talk (Jagnar's own record). */
   addedLine(): string {
@@ -1052,7 +1086,7 @@ class Voice {
     this.#know({ kind: "project", id, name }, findKey(name));
   }
   /** A task that runs by itself (or on another machine), held until the user's clear yes, and when it was asked. */
-  #held: { task: NewTask; at: number } | null = null;
+  #held: { task: NewTask; at: number; where: string; placeKind?: string } | null = null;
 
   /** An adding turn's own words to the user: logged with what was done (and its id), kept in the talk, and said. */
   #addSays(
@@ -1080,10 +1114,35 @@ class Voice {
     r: Exclude<AddReply, { do: "plan" }>,
     heard = "",
     now = Date.now(),
+    why = "",
   ): Promise<{ say: string; listen: boolean }> {
     if (r.do === "take_back") return this.#takeBack(heard);
+    if (r.do === "place") return this.#place(r.about, heard);
     this.#addTried = true;
-    const { item, missing } = aboutOf(r.about, this.known);
+    const found = aboutOf(r.about, this.known);
+    const missing = found.missing;
+    let item = found.item;
+    // PLAN-VOICE-HANDS 30: it could go either way: the user's learned answer for this kind decides, else they are
+    // asked once (the held reply is added on the answer, placeAnswer).
+    const askId = projectIdOf(item);
+    if ((r.do === "remind" || r.do === "task_add") && r.place === "ask" && askId) {
+      const learned = placeLearned(this.status?.settings.places, r.place_kind);
+      const name = this.#projectName(askId, item);
+      if (!learned) {
+        const { question, options } = placeQuestion(r.do === "remind" ? "reminder" : "task", name);
+        this.#placeHeld = { r: { ...r, place: undefined }, options };
+        this.pending = { act: "question", target: PLACE_ASK, question, options };
+        return this.#addSays(
+          heard,
+          r.do,
+          `asked where${r.place_kind ? ` ("${r.place_kind}")` : ""}: ${question}`,
+          question,
+          true,
+        );
+      }
+      if (learned === "own") item = undefined;
+      why += `, ${whereWords(learned === "own" ? null : name)} as learned for "${r.place_kind}"`;
+    }
     // A reminder needs no item: one about a name not found is added without the link (live check 2026-12-22).
     if (missing && r.do !== "remind")
       return this.#addSays(
@@ -1094,11 +1153,14 @@ class Voice {
         true,
       );
     const projectId = projectIdOf(item);
-    const of = item
-      ? `, about ${item.kind} ${item.name}`
-      : missing
-        ? `, "${missing}" not found in this talk: not linked`
-        : "";
+    const where = whereWords(projectId ? this.#projectName(projectId, item) : null);
+    const placeKind = r.do === "remind" || r.do === "task_add" ? r.place_kind : undefined;
+    const of =
+      (item
+        ? `, about ${item.kind} ${item.name}`
+        : missing
+          ? `, "${missing}" not found in this talk: not linked`
+          : "") + why;
     try {
       if (r.do === "note_add") {
         const e = await callThisPc<{ id: string; title: string }>("memory_save", {
@@ -1124,7 +1186,7 @@ class Voice {
             `When shall I remind you about ${r.text}?`,
             true,
           );
-        return this.#addTask(heard, "remind", reminderTask(r.text, schedule, projectId), of, now);
+        return this.#addTask(heard, "remind", reminderTask(r.text, schedule, projectId), of, now, where, placeKind);
       }
       if (!schedule)
         return this.#addSays(
@@ -1138,11 +1200,11 @@ class Voice {
       if (runsByItself(schedule) || r.elsewhere) {
         const first = schedule.kind === "once" ? schedule.at : schedule.kind === "every" ? schedule.from : null;
         const question = taskQuestion(r.title, whenWords(first, now), repeatWords(schedule), r.elsewhere);
-        this.#held = { task, at: now };
+        this.#held = { task, at: now, where, placeKind };
         this.pending = { act: "add", target: r.title, question };
         return this.#addSays(heard, r.do, `asked first${of}: ${question}`, question, true);
       }
-      return this.#addTask(heard, "task_add", task, of, now);
+      return this.#addTask(heard, "task_add", task, of, now, where, placeKind);
     } catch (e) {
       const why = e instanceof Error ? e.message : String(e);
       return this.#addSays(heard, r.do, `not added: ${why}`, `I could not add that: ${why}`, false);
@@ -1165,7 +1227,7 @@ class Voice {
       ).say;
     if (!yes) return this.#addSays(heard, "task_add", `no: "${title}" not added`, "OK, I did not add it.", false).say;
     try {
-      return (await this.#addTask(heard, "task_add", held.task, " (after a yes)", now)).say;
+      return (await this.#addTask(heard, "task_add", held.task, " (after a yes)", now, held.where, held.placeKind)).say;
     } catch (e) {
       const why = e instanceof Error ? e.message : String(e);
       return this.#addSays(heard, "task_add", `not added: ${why}`, `I could not add that: ${why}`, false).say;
@@ -1179,10 +1241,13 @@ class Voice {
     task: NewTask,
     of: string,
     now: number,
+    where = "",
+    placeKind?: string,
   ): Promise<{ say: string; listen: boolean }> {
     const t = await callThisPc<Task>("tasks_add", { task });
     const kind = t.kind === "reminder" ? "reminder" : "task";
     this.lastAdded = { kind, id: t.id, title: t.title };
+    this.#lastTask = { ...t, placeKind };
     const when = whenWords(t.nextAt, now);
     const repeat = repeatWords(t.schedule);
     const line = `${kind} "${t.title}"${when ? `, ${when}` : ""}${repeat ? `, ${repeat}` : ""}`;
@@ -1190,8 +1255,8 @@ class Voice {
     return this.#addSays(
       heard,
       route,
-      `added ${kind} "${t.title}" (id ${t.id})${when ? `, ${when}` : ""}${repeat ? `, ${repeat}` : ""}${of}`,
-      addedSay(kind, t.title, when, repeat),
+      `added ${kind} "${t.title}" (id ${t.id})${when ? `, ${when}` : ""}${repeat ? `, ${repeat}` : ""}${where ? `, ${where}` : ""}${of}`,
+      addedSay(kind, t.title, when, repeat, where),
       false,
     );
   }
@@ -1221,12 +1286,128 @@ class Voice {
       );
     }
     this.lastAdded = null;
+    this.#lastTask = null;
     this.#added = this.#added.filter((a) => a.id !== last.id);
     return this.#addSays(
       heard,
       "take_back",
       `removed ${last.kind} "${last.title}" (id ${last.id})`,
       `OK, I removed the ${last.kind} ${last.title}.`,
+      false,
+    );
+  }
+
+  /** A project's name as this talk knows it (a plan's item names the plan, so its project is looked for). */
+  #projectName(projectId: string, item: FoundItem | undefined): string {
+    if (item?.kind === "project") return item.name;
+    return this.known.find((k) => k.kind === "project" && k.id === projectId)?.name ?? item?.name ?? "";
+  }
+
+  /**
+   * PLAN-VOICE-HANDS 30 (owner 2026-12-22): the user's answer to "Shall I put this with X, or keep it on its own?":
+   * the held reminder or task is added there, and the answer is learned under the judge's kind of thing (no question
+   * next time). An answer naming neither choice asks again. Gives the words to say and whether an answer is awaited.
+   */
+  async placeAnswer(answer: string, heard = "", now = Date.now()): Promise<{ say: string; listen: boolean }> {
+    const held = this.#placeHeld;
+    const asked = this.pending?.act === "question" && this.pending.target === PLACE_ASK ? this.pending : null;
+    if (!held || !asked)
+      return this.#addSays(
+        heard,
+        "place",
+        "no place question waiting",
+        "That question has gone, so nothing was added.",
+        false,
+      );
+    const place = placePicked(answer, held.options);
+    if (!place)
+      return this.#addSays(
+        heard,
+        "place",
+        `answer unclear ("${answer}"), asked again`,
+        `Sorry, I did not catch that. ${asked.question}`,
+        true,
+      );
+    this.pending = null;
+    this.#placeHeld = null;
+    const kind = held.r.place_kind;
+    if (kind) void this.set({ places: withPlace(this.status?.settings.places, { kind, place }) }).catch(() => {});
+    const r = place === "own" ? { ...held.r, about: "" } : held.r;
+    return this.add(
+      r,
+      heard,
+      now,
+      ` (answered: ${place === "own" ? "on its own" : "with the project"}${kind ? `; kept for "${kind}"` : ""})`,
+    );
+  }
+
+  /**
+   * PLAN-VOICE-HANDS 30: "no, put it with X" or "keep it on its own" right after adding: the last reminder or task is
+   * moved (tasks_update, as the Tasks page edits it), logged with its id, and the move is learned under its kind.
+   */
+  async #place(about: string, heard: string): Promise<{ say: string; listen: boolean }> {
+    const last = this.lastAdded;
+    const task = this.#lastTask;
+    if (!last || !task || task.id !== last.id)
+      return this.#addSays(
+        heard,
+        "place",
+        "nothing added in this talk to move",
+        last?.kind === "note"
+          ? "I can only move a reminder or a task. Say remove it if the note is wrong."
+          : "There is no reminder or task I added just now to move.",
+        false,
+      );
+    const { item, missing } = aboutOf(about, this.known);
+    if (missing)
+      return this.#addSays(
+        heard,
+        "place",
+        `"${missing}" is not found in this talk: ${last.kind} ${last.id} not moved`,
+        `I have not found ${missing} in this talk yet. Name it once more and I will look it up.`,
+        true,
+      );
+    const projectId = projectIdOf(item);
+    if (item && !projectId)
+      return this.#addSays(
+        heard,
+        "place",
+        `${item.kind} ${item.name} is not a project: ${last.kind} ${last.id} not moved`,
+        `${item.name} is not a project, so I left the ${last.kind} where it is.`,
+        false,
+      );
+    const where = whereWords(projectId ? this.#projectName(projectId, item) : null);
+    if ((task.projectId ?? null) === projectId)
+      return this.#addSays(
+        heard,
+        "place",
+        `${last.kind} "${last.title}" (id ${last.id}) already ${where}`,
+        `The ${last.kind} ${last.title} is already ${where}.`,
+        false,
+      );
+    try {
+      const moved = await callThisPc<Task>("tasks_update", { id: task.id, task: movedTask(task, projectId) });
+      this.#lastTask = { ...(moved ?? { ...task, projectId }), placeKind: task.placeKind };
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      return this.#addSays(
+        heard,
+        "place",
+        `could not move ${last.kind} ${last.id}: ${why}`,
+        `I could not move it: ${why}`,
+        false,
+      );
+    }
+    const kind = task.placeKind;
+    if (kind)
+      void this.set({
+        places: withPlace(this.status?.settings.places, { kind, place: projectId ? "project" : "own" }),
+      }).catch(() => {});
+    return this.#addSays(
+      heard,
+      "place",
+      `moved ${last.kind} "${last.title}" (id ${last.id}) ${where}${kind ? `; kept for "${kind}"` : ""}`,
+      `OK, the ${last.kind} ${last.title} is now ${where}.`,
       false,
     );
   }
@@ -2354,7 +2535,7 @@ class Voice {
     const strong = asking ? `\nA stronger model can be asked: ${asking.name}.` : "";
     const prompt = `${manner}${mood}${stay}${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said; bring it up only when the user asks about it or about that work):\n${chat}\n` : ""}\nThe user's language: ${language}.\n${clockLine(new Date())}${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
 What you can open in the app (id: what it opens):
-${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? (this.pending.act === "question" ? `\nYou asked the user a question with choices (${(this.pending.options ?? []).join("; ") || "their own words"}): ${this.pending.question}` : `\nYou asked the user (yes/no): ${this.pending.question}`) : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${facts ? "" : searchLine(this.status?.settings.search, this.have.searchKey)}${this.have.cloudflareUrl ? "\nPictures: set up (free through Cloudflare, saved in the project's pictures folder)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe}${misheardForVoice(this.status?.settings)}${notesForVoice(this.status?.settings.notes)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}${knownForVoice(known, foundNow)}${this.addedLine()}${foundNow ? `\nFound just now in Jagnar's lists for these words (answer from it; do not find it again): ${foundNow}` : ""}${strong}
+${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? (this.pending.act === "question" ? `\nYou asked the user a question with choices (${(this.pending.options ?? []).join("; ") || "their own words"}): ${this.pending.question}` : `\nYou asked the user (yes/no): ${this.pending.question}`) : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${facts ? "" : searchLine(this.status?.settings.search, this.have.searchKey)}${this.have.cloudflareUrl ? "\nPictures: set up (free through Cloudflare, saved in the project's pictures folder)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe}${misheardForVoice(this.status?.settings)}${this.placesLine()}${notesForVoice(this.status?.settings.notes)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}${knownForVoice(known, foundNow)}${this.addedLine()}${foundNow ? `\nFound just now in Jagnar's lists for these words (answer from it; do not find it again): ${foundNow}` : ""}${strong}
 The user says now: ${text}${
       recalled
         ? `

@@ -16,6 +16,7 @@
   import Mic from "@lucide/svelte/icons/mic";
   import { voice, type PcAct, type VoiceReply } from "$lib/stores/voice.svelte";
   import { handOffSay, jobToHand, sentLine, workerBrief } from "$lib/voiceHandOff";
+  import { PLACE_ASK } from "$lib/voiceAdd";
   import { listenAsks, nextAsk, type Ask } from "$lib/stores/chatFront";
   import { questionWords, spokenAsk, sureWords } from "$lib/stores/voiceAsks";
   import type { Question } from "$lib/agent/events";
@@ -663,6 +664,12 @@
     // A yes/no question stands only for the next words (a reply that is something else drops it).
     if (await answerAsk(r)) return;
     const asked = voice.pending;
+    // PLAN-VOICE-HANDS 30: a plain yes or no to "with the project, or on its own?" names neither: it is asked again
+    // (the held reminder or task is never dropped silently, nor taken as a computer action).
+    if (r.do === "confirm" && asked?.act === "question" && asked.target === PLACE_ASK && !asked.session) {
+      const a = await voice.placeAnswer(text, text);
+      return void voice.speak(a.say, a.listen).catch(() => {});
+    }
     // A job on the screen keeps its question until it gets a yes or no (or ends): other talk in between leaves it.
     // A worker's approval card and a chat's ask wait too: the question stays until it is answered (here or on the card).
     const waits = asked?.act === "screen" || asked?.act === "approval" || asked?.act === "question";
@@ -818,6 +825,11 @@
       void voice.speak(reply ?? "There is no reply in the chat to read.", false).catch(() => {});
       return;
     }
+    // PLAN-VOICE-HANDS 30: the answer to "with the project, or on its own": the held reminder or task is added there.
+    if (r.do === "pick" && asked?.act === "question" && asked.target === PLACE_ASK && !asked.session) {
+      const a = await voice.placeAnswer(r.answer, text);
+      return void voice.speak(a.say, a.listen).catch(() => {});
+    }
     // A pick with no chat question read now (it was answered on its card meanwhile).
     if (r.do === "pick") return void voice.speak("There is no question waiting for that now.", false).catch(() => {});
     // A look back at earlier talks is answered inside voice.respond (never reaches here).
@@ -827,7 +839,7 @@
     // A hard question for the paid model is asked and answered inside voice.respond as well.
     if (r.do === "ask") return;
     // PLAN-VOICE-HANDS 26: a note suggestion, a reminder or a task added (or the last one taken back), and said.
-    if (r.do === "note_add" || r.do === "remind" || r.do === "task_add" || r.do === "take_back") {
+    if (r.do === "note_add" || r.do === "remind" || r.do === "task_add" || r.do === "take_back" || r.do === "place") {
       const a = await voice.add(r, text);
       return void voice.speak(a.say, a.listen).catch(() => {});
     }
