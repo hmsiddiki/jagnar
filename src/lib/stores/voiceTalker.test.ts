@@ -66,7 +66,10 @@ describe("who talks for the voice", () => {
   });
 
   it("a hand pick decides by itself only when strong; a light one gets the picked or the cleverest strong judge", () => {
-    const strongOnly = (...ok: string[]) => (t: string) => ok.includes(t);
+    const strongOnly =
+      (...ok: string[]) =>
+      (t: string) =>
+        ok.includes(t);
     const have = { geminiKey: true, claude: true, nvidiaKey: true, cloudflareUrl: CF_URL, free: true };
     // Strong (a big local model, the paid agent): talks and decides.
     expect(judgeOf({ thinker: "local", thinker_model: "llama3.3:70b" }, have, strongOnly("local"))).toBe("local");
@@ -99,7 +102,8 @@ describe("who talks for the voice", () => {
 
   it("an unknown model picked by hand gets the quiet short check, saved by its id", async () => {
     const answers: Record<string, string> = {
-      "open the Dhaka Post website": '{"do":"pc","act":"open_url","target":"https://www.dhakapost.com","say":"Opening"}',
+      "open the Dhaka Post website":
+        '{"do":"pc","act":"open_url","target":"https://www.dhakapost.com","say":"Opening"}',
       "how are you doing today?": '{"do":"answer","say":"Fine, thanks!"}',
       "what is the capital of Japan?": '{"do":"answer","say":"Tokyo."}',
       "what is 17 times 23?": '{"do":"answer","say":"It is 391."}',
@@ -698,6 +702,32 @@ describe("the talker passes every action to the judge (PLAN-VOICE-HANDS 14)", ()
     await voice.respond("please keep on listening to me", "");
     vi.useRealTimers();
     expect(calls.map((c) => c.who)).toEqual(["cloudflare", "gemini", "cloudflare"]);
+  });
+
+  it("a project named word for word but not looked up: the judge steps in and finds it; known or no name = no judge", async () => {
+    const { calls } = fakes(
+      () => '{"do":"answer","say":"It is going well."}',
+      () => '{"do":"find","name":"Jagnar","kind":"project","say":"Give me a moment."}',
+    );
+    const answer = callThisPc.getMockImplementation()!;
+    let named: unknown = [{ kind: "project", id: "p1", name: "Jagnar", detail: "/p/jagnar" }];
+    callThisPc.mockImplementation(async (cmd: string, a: unknown) => (cmd === "voice_named" ? named : answer(cmd, a)));
+    await voice.respond("how far along is jagnar", "");
+    // The judge's "find" is run: Jagnar's lists are looked up for the name.
+    expect(callThisPc.mock.calls.find((c) => c[0] === "voice_find")?.[1]).toMatchObject({ name: "Jagnar" });
+    expect(calls.map((c) => c.who)).toEqual(["cloudflare", "gemini"]);
+    expect(calls[1].prompt).toContain("the user named Jagnar (project) and it was not looked up");
+    const logged = callThisPc.mock.calls.filter((c) => c[0] === "voice_log_add").map((c) => c[1].turn);
+    expect(logged.at(-1).judge).toMatch(/^stepped in: the user named Jagnar \(project\)/);
+    // Known in this talk already: the talker's answer stands.
+    voice.known = [{ kind: "project", id: "p1", name: "Jagnar", key: "jagnar" }];
+    await voice.respond("and what is left in jagnar", "");
+    expect(calls.map((c) => c.who)).toEqual(["cloudflare", "gemini", "cloudflare"]);
+    // Nothing named: no judge.
+    voice.known = [];
+    named = [];
+    await voice.respond("tell me a short joke", "");
+    expect(calls.map((c) => c.who)).toEqual(["cloudflare", "gemini", "cloudflare", "cloudflare"]);
   });
 
   it("nearly the same: most words in common, two words or more, any script", async () => {

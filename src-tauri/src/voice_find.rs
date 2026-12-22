@@ -340,6 +340,41 @@ pub fn find(db: &Db, settings: &Value, name: &str, kind: &str) -> Result<Found, 
     Ok(pick(name, kind, &all, &learned))
 }
 
+/// At most this many named items are given back for one turn.
+pub const NAMED_MAX: usize = 3;
+
+/// The projects, tasks and reminders whose whole name is in what the user said, word for word (filler words left
+/// out on both sides; a name shorter than 4 letters never counts). No model tokens: the voice uses it to see that a
+/// talk named one of these without a lookup, and the judge then looks it up (PLAN-VOICE-HANDS 27). Plans and notes are
+/// left to the talker's own lookup: their names are titles the user rarely says word for word.
+pub fn named_in(heard: &str, items: &[Item]) -> Vec<Item> {
+    let words = name_words(heard);
+    let mut out: Vec<Item> = Vec::new();
+    for i in items {
+        if !matches!(i.kind.as_str(), "project" | "task" | "reminder") {
+            continue;
+        }
+        let name = name_words(&i.name);
+        if name.is_empty() || name.concat().chars().count() < 4 || name.len() > words.len() {
+            continue;
+        }
+        if words.windows(name.len()).any(|w| w == name.as_slice())
+            && !out.iter().any(|o| o.id == i.id)
+        {
+            out.push(i.clone());
+            if out.len() == NAMED_MAX {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// The voice's check for names said without a lookup (`voice_named`).
+pub fn named(db: &Db, heard: &str) -> Result<Vec<Item>, String> {
+    Ok(named_in(heard, &items(db, "task")?))
+}
+
 #[cfg(test)]
 #[path = "voice_find_tests.rs"]
 mod tests;

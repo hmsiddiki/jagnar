@@ -65,3 +65,18 @@ describe("finding things by name (PLAN-VOICE-HANDS 23)", () => {
     expect(k).not.toContain("/p/jagnar");
   });
 });
+
+describe("names said without a lookup (PLAN-VOICE-HANDS 27)", () => {
+  it("a named item neither known nor found just now is missed; anything else is not", async () => {
+    const { unlookedOf } = await import("./voiceFind");
+    const j = { kind: "project" as const, id: "p1", name: "Jagnar" };
+    const bank = { kind: "reminder" as const, id: "r1", name: "Call the bank" };
+    expect(unlookedOf([j], [], "")).toContain("the user named Jagnar (project)");
+    expect(unlookedOf([j, bank], [], "")).toContain("Jagnar (project), Call the bank (reminder)");
+    expect(unlookedOf([j], [j], "")).toBe("");
+    expect(unlookedOf([j], [], "project Jagnar (/p/jagnar)")).toBe("");
+    expect(unlookedOf([], [], "")).toBe("");
+    expect(unlookedOf(null, [], "")).toBe("");
+    expect(unlookedOf([{ id: 3 }, "x"], [], "")).toBe("");
+  });
+});

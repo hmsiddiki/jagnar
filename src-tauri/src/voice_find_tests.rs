@@ -183,3 +183,33 @@ fn the_lists_come_from_jagnars_own_store() {
     assert_eq!((f.result, f.items[0].kind.as_str()), ("found", "plan"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn named_in_finds_whole_names_said_word_for_word() {
+    let l = lists();
+    let ids = |heard: &str| {
+        named_in(heard, &l)
+            .into_iter()
+            .map(|i| i.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids("how far is the Jagnar project"), vec!["p1"]);
+    assert_eq!(ids("what is left in jagnar mobile?"), vec!["p1", "p2"]);
+    assert_eq!(ids("did I call the bank yet"), vec!["r1"]);
+    assert_eq!(ids("check the VPS disks again"), vec!["t1"]);
+    // Part of a name, plans and notes, and unrelated words: nothing.
+    assert!(ids("how is amirul doing").is_empty());
+    assert!(ids("plan voice hands").is_empty());
+    assert!(ids("how to deploy to basevm376").is_empty());
+    assert!(ids("what time is it").is_empty());
+}
+
+#[test]
+fn named_in_skips_short_names_and_keeps_at_most_three() {
+    let mut l = vec![item("project", "x", "Qa")];
+    for n in 0..5 {
+        l.push(item("task", &format!("t{n}"), "water plants"));
+    }
+    assert!(named_in("qa", &l).is_empty());
+    assert_eq!(named_in("water plants", &l).len(), NAMED_MAX);
+}

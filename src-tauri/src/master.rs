@@ -2819,6 +2819,9 @@ impl Master {
                 &s(args, "name"),
                 &s(args, "kind"),
             )),
+            // The projects, tasks and reminders named word for word in what the user said: a talk that named one
+            // without a lookup has the judge look it up (PLAN-VOICE-HANDS 27).
+            "voice_named" => to(crate::voice_find::named(&self.db, &s(args, "heard"))),
             _ => Err(format!("This master does not know the command {cmd}.")),
         }
     }

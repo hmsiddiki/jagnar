@@ -142,3 +142,24 @@ export function knownForVoice(known: FoundItem[], foundNow: string): string {
     ? `\nKnown in this talk (found in Jagnar's lists earlier; never find these again):\n${lines.map((l) => `- ${l}`).join("\n")}`
     : "";
 }
+
+/**
+ * PLAN-VOICE-HANDS 27: why the judge should take a turn in which the user named one of their projects, tasks or
+ * reminders word for word (voice_named, matched in This PC's core) that was neither looked up this turn nor known in
+ * this talk; "" when nothing was missed. Anything not shaped like a found item is passed over.
+ */
+export function unlookedOf(named: unknown, known: FoundItem[], foundNow: string): string {
+  const items = (Array.isArray(named) ? named : []).filter(
+    (i): i is FoundItem =>
+      !!i &&
+      typeof i === "object" &&
+      typeof (i as FoundItem).id === "string" &&
+      typeof (i as FoundItem).name === "string",
+  );
+  const missed = items.filter(
+    (i) => !known.some((k) => k.kind === i.kind && k.id === i.id) && !foundNow.includes(`${i.kind} ${i.name}`),
+  );
+  if (!missed.length) return "";
+  const names = missed.map((i) => `${i.name} (${i.kind})`).join(", ");
+  return `the user named ${names} and it was not looked up: reply with "find" for it, or answer only if it plainly is not what they mean`;
+}

@@ -43,6 +43,7 @@ import {
   findResultOf,
   foundLine,
   knownForVoice,
+  unlookedOf,
   pickedItem,
   withFoundName,
   type FindKind,
@@ -2353,6 +2354,10 @@ The user says now: ${text}${
     // PLAN-VOICE-HANDS 15: the user said nearly the same a moment ago: the judge answers this turn, the talker is not asked.
     const repeated = this.#repeated;
     this.#repeated = false;
+    // PLAN-VOICE-HANDS 27: the user's own projects, tasks and reminders named word for word, matched in This PC's core
+    // while the talker thinks (no model tokens); one not looked up has the judge step in below.
+    const named: Promise<unknown> =
+      split && !repeated ? callThisPc<unknown>("voice_named", { heard: text }).catch(() => []) : Promise.resolve([]);
     try {
       if (split && repeated) {
         const j = await this.#judgeTurn(
@@ -2401,7 +2406,7 @@ The user says now: ${text}${
           // PLAN-VOICE-HANDS 15: the talker kept the turn but its reply shows trouble (the user corrects it or repeats,
           // it is not sure, or plain talk says something was done): the judge answers instead, its answer replaces the
           // talker's (a new answer cuts in on one being spoken).
-          const why = troubleOf(raw);
+          const why = troubleOf(raw) || unlookedOf(await named, known, foundNow);
           if (why) {
             const said = spoken ? turnSaid(parseReply(raw)) : "";
             const j = await this.#judgeTurn(prompt, turn, stepInNote(why, said), "kept it", project);
