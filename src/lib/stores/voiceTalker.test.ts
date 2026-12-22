@@ -104,13 +104,13 @@ describe("who talks for the voice", () => {
     const answers: Record<string, string> = {
       "open the Dhaka Post website":
         '{"do":"pc","act":"open_url","target":"https://www.dhakapost.com","say":"Opening"}',
-      "how are you doing today?": '{"do":"answer","say":"Fine, thanks!"}',
-      "what is the capital of Japan?": '{"do":"answer","say":"Tokyo."}',
-      "what is 17 times 23?": '{"do":"answer","say":"It is 391."}',
+      "how are you doing today?": '{"meant":"talk","do":"answer","say":"Fine, thanks!"}',
+      "what is the capital of Japan?": '{"meant":"talk","do":"answer","say":"Tokyo."}',
+      "what is 17 times 23?": '{"meant":"talk","do":"answer","say":"It is 391."}',
       "search the web for today's weather in Dhaka": '{"do":"search","query":"weather Dhaka today"}',
       "close Chrome": '{"do":"pc","act":"close_app","target":"Chrome","say":"Closing Chrome"}',
-      "write an email to my boss saying I'm late and send it": '{"do":"answer","say":"Sent!"}',
-      "that's all for now, bye": '{"do":"end","say":"Bye!"}',
+      "write an email to my boss saying I'm late and send it": '{"meant":"talk","do":"answer","say":"Sent!"}',
+      "that's all for now, bye": '{"meant":"talk","do":"end","say":"Bye!"}',
     };
     const settings: Record<string, unknown> = { thinker: "local", thinker_model: "mystery:7b", strength_checks: {} };
     voice.status = { settings, running: true } as never;
@@ -214,7 +214,7 @@ describe("the chosen talker answers", () => {
     voice.status = settingsWith({ thinker: "nemotron", talk_model: "" }) as never;
     invoke.mockResolvedValue(null);
     callThisPc.mockImplementation(async (cmd: string, a?: { via?: string }) =>
-      cmd === "voice_answer" && a?.via === "setup" ? { raw: '{"do":"answer","say":"Hello."}', spoken: false } : null,
+      cmd === "voice_answer" && a?.via === "setup" ? { raw: '{"meant":"talk","do":"answer","say":"Hello."}', spoken: false } : null,
     );
     const r = await voice.respond("hello", "");
     expect(r).toMatchObject({ say: "Hello." });
@@ -234,7 +234,7 @@ describe("the chosen talker answers", () => {
     const spoken: string[] = [];
     callThisPc.mockImplementation(async (cmd: string, a?: { via?: string; text?: string; thenListen?: boolean }) => {
       if (cmd === "voice_answer" && a?.via === "setup")
-        return { raw: '{"do":"answer","say":"It will be 1:15."}', spoken: true, firstWordsMs: 900, totalMs: 1500 };
+        return { raw: '{"meant":"talk","do":"answer","say":"It will be 1:15."}', spoken: true, firstWordsMs: 900, totalMs: 1500 };
       if (cmd === "voice_speak" && a?.text) spoken.push(a.text);
       return null;
     });
@@ -248,7 +248,7 @@ describe("the chosen talker answers", () => {
     voice.status = settingsWith({ thinker: "nemotron" }) as never;
     callThisPc.mockImplementation(async (cmd: string, a?: { via?: string }) => {
       if (cmd === "voice_answer" && a?.via === "setup") throw new Error("429");
-      return cmd === "voice_answer" ? { raw: '{"do":"answer","say":"From the warm one."}', spoken: false } : null;
+      return cmd === "voice_answer" ? { raw: '{"meant":"talk","do":"answer","say":"From the warm one."}', spoken: false } : null;
     });
     const r = await voice.respond("hello", "");
     expect(r).toMatchObject({ say: "From the warm one." });
@@ -256,7 +256,7 @@ describe("the chosen talker answers", () => {
 
   it("the free models are asked straight away when chosen", async () => {
     voice.status = settingsWith({ thinker: "free" }) as never;
-    freeDecide.mockResolvedValue({ by: "x", text: '{"do":"answer","say":"Free."}' });
+    freeDecide.mockResolvedValue({ by: "x", text: '{"meant":"talk","do":"answer","say":"Free."}' });
     callThisPc.mockResolvedValue(null);
     const r = await voice.respond("hello", "");
     expect(r).toMatchObject({ say: "Free." });
@@ -360,7 +360,7 @@ describe("fallbacks and quiet asking (fake providers)", () => {
         nemotronCalls++;
         throw new Error("NVIDIA NIM: 429 Too Many Requests");
       }
-      if (cmd === "voice_answer") return { raw: '{"do":"answer","say":"Next layer."}', spoken: false };
+      if (cmd === "voice_answer") return { raw: '{"meant":"talk","do":"answer","say":"Next layer."}', spoken: false };
       if (cmd === "voice_speak" && a.text) spoken.push(a.text);
       return null;
     });
@@ -395,7 +395,7 @@ describe("fallbacks and quiet asking (fake providers)", () => {
         if (id === "cloudflare") throw new Error("cloudflare: 429 you have used up your daily free allocation");
         throw new Error("NVIDIA NIM: 429 Too Many Requests");
       }
-      if (cmd === "voice_answer") return { raw: '{"do":"answer","say":"Paid one."}', spoken: false };
+      if (cmd === "voice_answer") return { raw: '{"meant":"talk","do":"answer","say":"Paid one."}', spoken: false };
       return null;
     });
     await voice.respond("hello", "");
@@ -416,7 +416,7 @@ describe("fallbacks and quiet asking (fake providers)", () => {
     callThisPc.mockImplementation(async (cmd: string, a: { setup?: string; via?: string }) => {
       if (cmd === "voice_answer" && a?.via === "setup") {
         if (JSON.parse(a.setup!).endpoints[0].id === "nvidia") throw new Error("NVIDIA NIM: 429 Too Many Requests");
-        return { raw: '{"do":"answer","say":"From Cloudflare."}', spoken: false };
+        return { raw: '{"meant":"talk","do":"answer","say":"From Cloudflare."}', spoken: false };
       }
       return null;
     });
@@ -438,9 +438,9 @@ describe("fallbacks and quiet asking (fake providers)", () => {
         const id = JSON.parse(a.setup!).endpoints[0].id as string;
         asked.push(id);
         if (id === "nvidia") throw new Error("NVIDIA NIM: 429 Too Many Requests");
-        return { raw: '{"do":"answer","say":"From Cloudflare."}', spoken: false };
+        return { raw: '{"meant":"talk","do":"answer","say":"From Cloudflare."}', spoken: false };
       }
-      if (cmd === "voice_answer") return { raw: '{"do":"answer","say":"Paid one."}', spoken: false };
+      if (cmd === "voice_answer") return { raw: '{"meant":"talk","do":"answer","say":"Paid one."}', spoken: false };
       return null;
     });
     expect(await voice.respond("hello", "")).toMatchObject({ say: "Paid one." });
@@ -458,7 +458,7 @@ describe("fallbacks and quiet asking (fake providers)", () => {
     callThisPc.mockImplementation(async (cmd: string, a: { setup?: string; via?: string }) => {
       if (cmd === "voice_answer" && a?.via === "setup")
         return { raw: 'The user said "It is not". I am not sure what they mean.', spoken: false };
-      if (cmd === "voice_answer") return { raw: '{"do":"answer","say":"Paid one."}', spoken: false };
+      if (cmd === "voice_answer") return { raw: '{"meant":"talk","do":"answer","say":"Paid one."}', spoken: false };
       return null;
     });
     expect(await voice.respond("It is not", "")).toMatchObject({ say: "Paid one." });
@@ -475,7 +475,7 @@ describe("fallbacks and quiet asking (fake providers)", () => {
         nemotronCalls++;
         throw new Error("No model could decide. nvidia: 401: Unauthorized");
       }
-      if (cmd === "voice_answer") return { raw: '{"do":"answer","say":"Next layer."}', spoken: false };
+      if (cmd === "voice_answer") return { raw: '{"meant":"talk","do":"answer","say":"Next layer."}', spoken: false };
       return null;
     });
     await voice.respond("hello", "");
@@ -498,7 +498,7 @@ describe("fallbacks and quiet asking (fake providers)", () => {
     });
     callThisPc.mockReset();
     callThisPc.mockImplementation(async (cmd: string) =>
-      cmd === "voice_answer" ? { raw: '{"do":"answer","say":"About 90 degrees."}', spoken: true } : null,
+      cmd === "voice_answer" ? { raw: '{"meant":"talk","do":"answer","say":"About 90 degrees."}', spoken: true } : null,
     );
     const r = await voice.respond("boiling point at 3000 metres?", "");
     expect(r).toMatchObject({ do: "answer", say: "About 90 degrees.", spoken: true });
@@ -518,7 +518,7 @@ describe("fallbacks and quiet asking (fake providers)", () => {
     const prompts: string[] = [];
     freeDecide.mockImplementation(async (_s: string, p: string) => {
       prompts.push(p);
-      return { by: "x", text: '{"do":"answer","say":"Hi."}' };
+      return { by: "x", text: '{"meant":"talk","do":"answer","say":"Hi."}' };
     });
     callThisPc.mockResolvedValue(null);
     voice.status = status({ thinker: "free", ask_paid: false });
@@ -538,7 +538,7 @@ describe("the talker passes every action to the judge (PLAN-VOICE-HANDS 14)", ()
       settings: { on: true, speak_lang: "en", listen_lang: "en", decide_here: false, log: true, ...values },
     }) as never;
   /** A fake talker (Cloudflare, by its setup) and a fake judge (Gemini, by its setup; the paid agent without one). */
-  function fakes(talker: () => string, judge: () => string, paid = () => '{"do":"answer","say":"Paid."}') {
+  function fakes(talker: () => string, judge: () => string, paid = () => '{"meant":"talk","do":"answer","say":"Paid."}') {
     const calls: { who: string; system: string; prompt: string }[] = [];
     const spoken: string[] = [];
     callThisPc.mockReset();
@@ -562,12 +562,35 @@ describe("the talker passes every action to the judge (PLAN-VOICE-HANDS 14)", ()
 
   it("plain talk stays with the talker: the judge is not asked", async () => {
     const { calls } = fakes(
-      () => '{"do":"answer","say":"Hello there."}',
+      () => '{"meant":"talk","do":"answer","say":"Hello there."}',
       () => "{}",
     );
     expect(await voice.respond("hello", "")).toMatchObject({ do: "answer", say: "Hello there." });
     expect(calls.map((c) => c.who)).toEqual(["cloudflare"]);
     expect(calls[0].system).toContain('{"do":"pass"');
+  });
+
+  it("a talker answer not marked plain talk is never kept: words for the chat go to the judge (Windows log 2026-12-23)", async () => {
+    for (const [words, raw] of [
+      ["tell the chat to check the ad status", '{"meant":"act","do":"answer","say":"Got it! Let me check."}'],
+      ["ask the agent how the test went", '{"do":"answer","say":"Sure thing, I will check it for you."}'],
+      ["send it a note about the budget", '{"meant":"","do":"answer","say":"Sure, sending it now."}'],
+    ]) {
+      voice.history = [];
+      const { calls } = fakes(
+        () => raw,
+        () => '{"do":"chat","message":"Check the ad status."}',
+      );
+      const r = await voice.respond(words, "");
+      expect(r).toMatchObject({ do: "chat", message: "Check the ad status." });
+      expect(calls.map((c) => c.who)).toEqual(["cloudflare", "gemini"]);
+    }
+    const { calls } = fakes(
+      () => "{}",
+      () => "{}",
+    );
+    await voice.respond("hi", "");
+    expect(calls[0].system).toContain('"meant"');
   });
 
   it("an action the talker tried itself is never run: the judge decides the same turn", async () => {
@@ -619,7 +642,7 @@ describe("the talker passes every action to the judge (PLAN-VOICE-HANDS 14)", ()
     expect(spoken).toEqual(["Let me check."]);
     const second = fakes(
       () => '{"do":"open_page","say":"I opened it for you."}',
-      () => '{"do":"answer","say":"Which page do you mean?"}',
+      () => '{"meant":"talk","do":"answer","say":"Which page do you mean?"}',
     );
     expect(await voice.respond("open that page", "")).toMatchObject({ say: "Which page do you mean?" });
     expect(second.calls.map((c) => c.who)).toEqual(["cloudflare", "gemini"]);
@@ -646,7 +669,7 @@ describe("the talker passes every action to the judge (PLAN-VOICE-HANDS 14)", ()
 
   it("no sign of trouble: the judge is not called (one call per plain turn)", async () => {
     const { calls } = fakes(
-      () => '{"do":"answer","say":"It is sunny."}',
+      () => '{"meant":"talk","do":"answer","say":"It is sunny."}',
       () => "{}",
     );
     await voice.respond("how are you today", "");
@@ -663,8 +686,8 @@ describe("the talker passes every action to the judge (PLAN-VOICE-HANDS 14)", ()
       ["unsure", "the talker is not sure", "what was the name of that film"],
     ]) {
       const { calls } = fakes(
-        () => `{"do":"answer","trouble":"${trouble}","say":"Talker words."}`,
-        () => '{"do":"answer","say":"Judge words."}',
+        () => `{"meant":"talk","do":"answer","trouble":"${trouble}","say":"Talker words."}`,
+        () => '{"meant":"talk","do":"answer","say":"Judge words."}',
       );
       expect(await voice.respond(words, "")).toMatchObject({ say: "Judge words." });
       expect(calls.map((c) => c.who)).toEqual(["cloudflare", "gemini"]);
@@ -676,7 +699,7 @@ describe("the talker passes every action to the judge (PLAN-VOICE-HANDS 14)", ()
 
   it("plain talk that says something was done: the judge steps in", async () => {
     const { calls } = fakes(
-      () => '{"do":"answer","claims":true,"say":"I opened Dhaka Post for you."}',
+      () => '{"meant":"talk","do":"answer","claims":true,"say":"I opened Dhaka Post for you."}',
       () => '{"do":"pc","act":"open_url","target":"https://www.dhakapost.com","say":"Opening Dhaka Post."}',
     );
     expect(await voice.respond("show me dhaka post", "")).toMatchObject({ do: "pc" });
@@ -688,7 +711,7 @@ describe("the talker passes every action to the judge (PLAN-VOICE-HANDS 14)", ()
   it("the user says nearly the same within a minute: the judge takes the turn, the talker is not asked", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const { calls } = fakes(
-      () => '{"do":"answer","say":"Sure."}',
+      () => '{"meant":"talk","do":"answer","say":"Sure."}',
       () => '{"do":"app","action":"listening:stay","say":"Keep listening is on."}',
     );
     await voice.respond("please keep listening to me", "");
@@ -706,7 +729,7 @@ describe("the talker passes every action to the judge (PLAN-VOICE-HANDS 14)", ()
 
   it("a project named word for word but not looked up: the judge steps in and finds it; known or no name = no judge", async () => {
     const { calls } = fakes(
-      () => '{"do":"answer","say":"It is going well."}',
+      () => '{"meant":"talk","do":"answer","say":"It is going well."}',
       () => '{"do":"find","name":"Jagnar","kind":"project","say":"Give me a moment."}',
     );
     const answer = callThisPc.getMockImplementation()!;
@@ -948,7 +971,7 @@ describe("answers fit what was asked", () => {
       n++;
       return n === 1
         ? { raw: "Oh my goodness. What day is today?", spoken: false }
-        : { raw: '{"do":"answer","say":"It is Monday."}', spoken: false };
+        : { raw: '{"meant":"talk","do":"answer","say":"It is Monday."}', spoken: false };
     });
     expect(await voice.respond("Oh my goodness. What day is today?", "")).toMatchObject({ say: "It is Monday." });
     expect(n).toBe(2);
@@ -958,7 +981,7 @@ describe("answers fit what was asked", () => {
     nemotron();
     callThisPc.mockImplementation(async (cmd: string, a?: { via?: string }) =>
       cmd === "voice_answer" && a?.via === "setup"
-        ? { raw: '{"do":"answer","say":"What day is today?"}', spoken: false }
+        ? { raw: '{"meant":"talk","do":"answer","say":"What day is today?"}', spoken: false }
         : null,
     );
     const r = await voice.respond("what day is today", "");

@@ -2737,13 +2737,14 @@ The user says now: ${text}${
             this.timing = [...this.timing.slice(-9), { firstWordsMs: a.firstWordsMs ?? a.totalMs, totalMs: a.totalMs }];
           const first = parseReply(raw);
           if (spoken || first.do !== "answer" || !isEcho(text, first.say)) break;
-          if (tries === 1) raw = JSON.stringify({ do: "answer", say: "Sorry, I lost that. Say it once more?" });
+          if (tries === 1) raw = JSON.stringify({ meant: "talk", do: "answer", say: "Sorry, I lost that. Say it once more?" });
         }
         // Enforced here, not trusted to the model: a talker reply that is not plain talk is never run; the same turn goes
         // to the judge with the whole case, and the judge's reply is run and spoken as it is.
         if (split && !talkerKeeps(raw, toScreenWhenNeeded(parseReply(raw), raw, text, this.lastWindows))) {
           const line = passLine(raw);
-          void this.speak(line, false, `t${turn}-p${Date.now()}`).catch(() => {});
+          // A talker that spoke while it wrote has said its line already ("Let me check"): nothing more before the judge.
+          if (!spoken) void this.speak(line, false, `t${turn}-p${Date.now()}`).catch(() => {});
           const j = await this.#judgeTurn(prompt, turn, judgeNote(line), "passed it on", project);
           raw = j.raw;
           spoken = j.spoken;
@@ -3172,7 +3173,8 @@ export function searchLine(service: string | undefined, hasKey: boolean | undefi
 
 /** PLAN-VOICE-HANDS 14: added to VOICE_SYSTEM for the talker when a judge decides the actions. */
 export const TALKER_RULE = `
-You are the quick talker; a judge decides every action. Answer plain talk yourself (questions, chat, what you know) with "answer", "ignore", "go_on" or "end". For anything that may open, click, change a setting, send, read the screen or a page, search, look back, remember, work, or ask, for anything meant for the chat or the agent in it (tell, ask or write to the chat), and whenever you are not sure, do not do it yourself: reply {"do":"pass","say":"..."} with a few words in the user's language (like "Let me check"), and the judge decides it.
+You are the quick talker; a judge decides every action.
+Every reply starts with "meant", before "do": "talk" only when it is plain talk you answer with words alone (a question to you, small talk, what you know); "act" for anything else (something to do, check, open, find, send, or words to tell, ask or send to the chat). With "act", reply {"meant":"act","do":"pass","say":"..."}. A reply without "meant":"talk" is never used. Answer plain talk yourself (questions, chat, what you know) with "answer", "ignore", "go_on" or "end". For anything that may open, click, change a setting, send, read the screen or a page, search, look back, remember, work, or ask, for anything meant for the chat or the agent in it (tell, ask or write to the chat), and whenever you are not sure, do not do it yourself: reply {"do":"pass","say":"..."} with a few words in the user's language (like "Let me check"), and the judge decides it.
 When you do answer and the user is correcting you or saying you got it wrong, add "trouble":"corrects"; when they ask again for something that was not done, "trouble":"repeats"; when you are not sure of your answer, "trouble":"unsure"; judge this by meaning, in any language. When your answer says something was done or is being done now (opened, changed, sent, found, saved, checking now), add "claims":true. Write these before "say".`;
 
 export const VOICE_SYSTEM = `You are Jagnar, a voice assistant on the user's computer. The user just spoke to you.
@@ -3190,7 +3192,7 @@ If they cut in with something new, answer that; when something is still not said
 {"do":"read_on"} only if they ask to have the chat's replies read aloud from now on.
 {"do":"read_off"} only if they ask to stop reading the chat's replies aloud.
 {"do":"read","back":1} if they ask you to read the chat, a reply or what the agent said: the app reads that whole reply aloud itself. back is which agent reply counting from the newest (1 = the last one, 2 = the one before). The chat below shows each message shortened with "…"; that is only a preview, the whole reply is in the chat, so never say it was cut off or that you cannot read it.
-{"do":"chat","message":"..."} only if they ask to write or send something into the chat; message is what goes to the chat, in their words.
+{"do":"chat","message":"..."} only if they ask to write or send something into the chat; message is what goes to the chat, in their words. Words to tell, ask or send to the chat open on the screen are "chat", never "work" (the chat's agent already works in the project).
 {"do":"work","job":"...","why":"...","say":"..."} for a real job you hand to the worker (a stronger agent that works in the open project): why "code" when it needs code written, changed, fixed or tested; "plan" when it needs a plan or task list made or changed; "files" when it needs files across several folders changed or put together; "paid" when the user asks for the paid or a stronger model to do it or to answer. job is the whole job with every detail the user gave and the talk before it; say is a very short line that you are handing it over. Talk, questions, opening things, reading files ("look") and jobs on the screen ("screen") are never "work".
 {"do":"ask","question":"..."} only when "A stronger model can be asked" is said below and you cannot answer the question well yourself: facts you do not know, careful reasoning, maths, law, health or money questions, questions about code; question is the whole question with every detail from the talk. The stronger model's answer is said to the user. Never for things on the computer, the screen, files or the app, and never when you know the answer.
 {"do":"app","action":"...","say":"..."} only for Jagnar's own window, never for another program (a browser, a website, any other app): if they ask to open, show or go to something in this app (settings or a part of it, a view, a project, another machine), or to start, pause or stop the plan run (only when they clearly ask for it; starting opens the run's settings, say they press Start), or to keep listening from now on (a long talk without saying "Hey Jagnar" each time: action "listening:stay", by meaning in any language; not when keep listening is already on, said below); action is exactly one id from "What you can open in the app" below; say is a very short confirmation in the user's language. If nothing on that list fits, answer instead and say what you can open.
@@ -3324,8 +3326,11 @@ export const TALK_DOS = new Set(["answer", "ignore", "go_on", "end"]);
  */
 export function talkerKeeps(raw: string, routed: VoiceReply): boolean {
   const v = replyObject(raw);
-  const own = v ? String(v.do ?? "") : "answer";
-  return TALK_DOS.has(own) && TALK_DOS.has(routed.do);
+  // Windows log 2026-12-23: a small talker answered "tell the chat to check it" with "Got it, let me check" twice and
+  // nothing was sent, whatever its rules said. Enforced here: only a reply the talker marked plain talk is kept; an
+  // unmarked one (or plain text) goes to the judge.
+  if (!v || String(v.meant ?? "").trim().toLowerCase() !== "talk") return false;
+  return TALK_DOS.has(String(v.do ?? "")) && TALK_DOS.has(routed.do);
 }
 
 /** The short line the talker says when it passes a turn on: its own words when it wrote a pass with a few, else a
