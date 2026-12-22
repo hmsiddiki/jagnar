@@ -36,6 +36,7 @@
     type Talker,
   } from "$lib/stores/voice.svelte";
   import { TALKER_NAMES } from "$lib/voiceFallback";
+  import { PROJECT_MODEL_PICKS, projectModelsOf } from "$lib/voiceStudy";
   import { gradeWords } from "$lib/voiceStrength";
   import { PERSONALITIES, type Personality } from "$lib/voiceMood";
 
@@ -884,6 +885,32 @@
           <button type="button" class="link" onclick={() => voice.forgetFoundName()}>Forget all names</button>
         </div>
       {/if}
+      <!-- PLAN-VOICE-HANDS 25: which models may get project details (studies, kept summaries, found projects). -->
+      <div class="row">
+        <span>
+          <strong>Project details go to</strong>
+          <span class="muted"
+            >A project's summary and details go only to the models ticked here; a turn about a project is handed to one
+            of them. Nemotron free is off by default: NVIDIA keeps what is said under its trial terms. The free models
+            are off too: many free providers keep or log what is sent to them.</span
+          >
+        </span>
+      </div>
+      <div class="misheard">
+        {#each PROJECT_MODEL_PICKS as t (t)}
+          <label class="pair check">
+            <input
+              type="checkbox"
+              checked={projectModelsOf(s).includes(t)}
+              onchange={(e) => {
+                const now = projectModelsOf(s).filter((x) => x !== t);
+                set({ project_models: e.currentTarget.checked ? [...now, t] : now });
+              }}
+            />
+            <span>{t === "claude" ? "the paid agent" : t === "local" ? "this computer" : TALKER_NAMES[t]}</span>
+          </label>
+        {/each}
+      </div>
       <VoiceKnows />
       <label class="row">
         <span>

@@ -813,6 +813,10 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
     // and the short checks of models the strength table does not know, by model id.
     v["judge"] = json!("");
     v["strength_checks"] = json!({});
+    // PLAN-VOICE-HANDS 25 (owner 2026-12-22): the models that may get project details (studies, kept summaries, found
+    // projects' details). Not Nemotron free (NVIDIA keeps what is said under its trial terms) and not the free models
+    // (many free providers log what is sent); the user can change both in Settings, Voice.
+    v["project_models"] = json!(["claude", "local", "gemini", "cloudflare"]);
     // PLAN-VOICE-HANDS 17: learning the misheard words is on unless the user turned it off in Settings, Voice (the
     // switch writes learn_misheard_set; a saved false from before, written with the other settings, is not a choice).
     v["learn_misheard"] = json!(true);
@@ -1531,6 +1535,10 @@ mod tests {
         assert_eq!(v["found_names"], json!([]));
         assert_eq!(v["judge"], json!(""));
         assert_eq!(v["strength_checks"], json!({}));
+        assert_eq!(
+            v["project_models"],
+            json!(["claude", "local", "gemini", "cloudflare"])
+        );
         assert_eq!(v["learn_misheard"], true, "on for new installs");
         assert_eq!(v["worker"], "auto");
         assert_eq!(v["ask_paid"], true);
@@ -1541,10 +1549,12 @@ mod tests {
         all.insert(
             SETTINGS_KEY.into(),
             json!({"thinker": "nemotron", "talk_model": "nvidia/x", "worker": "same", "ask_paid": false,
-                "judge": "gemini", "strength_checks": {"local/x:7b": {"score": 5, "of": 8, "grade": "light"}}}),
+                "judge": "gemini", "strength_checks": {"local/x:7b": {"score": 5, "of": 8, "grade": "light"}},
+                "project_models": ["local", "nemotron"]}),
         );
         let v = settings_of(&all);
         assert_eq!(v["judge"], "gemini");
+        assert_eq!(v["project_models"], json!(["local", "nemotron"]));
         assert_eq!(v["strength_checks"]["local/x:7b"]["grade"], "light");
         assert_eq!(v["thinker"], "nemotron");
         assert_eq!(v["talk_model"], "nvidia/x");

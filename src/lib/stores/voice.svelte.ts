@@ -58,6 +58,13 @@ import {
   restudyPrompt,
   studiedDetail,
   studyChain,
+  carriesProject,
+  projectModelsOf,
+  projectOrder,
+  projectSay,
+  PROJECT_NONE_SAY,
+  STUDY_NONE_SAY,
+  withoutProjectDetail,
   studyLogLine,
   studyOf,
   studyPrompt,
@@ -157,6 +164,8 @@ export type VoiceSettings = {
   /** PLAN-VOICE-HANDS 23: the user's answers to "which one did you mean", heard form -> meant item, newest first (the
    * user sees and deletes them in Settings, Voice). */
   found_names?: FoundName[];
+  /** PLAN-VOICE-HANDS 25: the models that may get project details (missing = PROJECT_MODELS_DEFAULT). */
+  project_models?: Talker[];
   /** Names and words the user says that a listener may not know ("Dhaka Post"): hints for online hearing. */
   hear_names?: string[];
   /** Per microphone + speaker pair ("mic | speaker"): the voice check's settings, numbers and when (V5). */
@@ -988,6 +997,7 @@ class Voice {
   /** The talk ended: what was found in it is forgotten, and a "which one" question left unanswered is dropped. */
   endFinds(): void {
     this.known = [];
+    this.#projectSaid.clear();
     this.findAsk = null;
     if (this.pending?.act === "question" && this.pending.target === FIND_ASK && !this.pending.session)
       this.pending = null;
@@ -1555,10 +1565,20 @@ class Voice {
     background = false,
     needReply = false,
     role: Role = "judge",
+    project?: readonly Talker[],
   ): Promise<{ raw: string; spoken: boolean; firstWordsMs?: number; totalMs?: number }> {
-    const s = this.status?.settings;
-    const chosen = role === "talk" ? talkerOf(s, this.have) : judgeOf(s, this.#talkHave, this.#strong);
-    const chain = talkChain(chosen, this.#can(role), role);
+    const chain = this.#chain(role, project);
+    if (!chain.length) throw new Error("no model allowed to get project details can answer");
+    // With project details, a chosen one not allowed is never asked: the first allowed takes its place (its switch
+    // is said by #projectHandOver, not as a failure).
+    const chosen = chain[0];
+    const first = project ? this.#chain(role)[0] : chosen;
+    if (project && first !== chosen && !background)
+      this.#projectOnce(
+        `to>${chosen}`,
+        projectSay(chosen),
+        `project details: ${TALKER_NAMES[first]} not allowed, ${TALKER_NAMES[chosen]} took the turn`,
+      );
     const live = chain.filter((t) => !this.#fallbacks.skipped(t));
     const order = live.length ? live : chain;
     let why = "";
@@ -1606,6 +1626,30 @@ class Voice {
     this.lastFell = tries.join("; ");
     if (plain) return plain;
     throw firstErr ?? new Error("nobody can answer");
+  }
+
+  /**
+   * The models to try for a role, in order (talkChain). PLAN-VOICE-HANDS 25: a turn that carries project details
+   * (`project` = the allowed models) only goes to allowed ones, the judge first when the chosen one is not allowed.
+   */
+  #chain(role: Role, project?: readonly Talker[]): Talker[] {
+    const s = this.status?.settings;
+    const judge = judgeOf(s, this.#talkHave, this.#strong);
+    const chain = talkChain(role === "talk" ? talkerOf(s, this.have) : judge, this.#can(role), role);
+    return project ? projectOrder(chain, judge, project) : chain;
+  }
+
+  /** PLAN-VOICE-HANDS 25: switches and gaps for project details already said in this talk (each once). */
+  #projectSaid = new Set<string>();
+  /** A line for the next voice log entry about who got (or did not get) project details. */
+  #projectNote = "";
+
+  /** Says `line` once a talk (by `key`) and notes it for the voice log. */
+  #projectOnce(key: string, line: string, note: string): void {
+    if (!this.#projectNote.includes(note)) this.#projectNote = [this.#projectNote, note].filter(Boolean).join("; ");
+    if (this.#projectSaid.has(key)) return;
+    this.#projectSaid.add(key);
+    void this.speak(line, false).catch(() => {});
   }
 
   /**
@@ -1900,10 +1944,17 @@ class Voice {
       let made = false;
       let tries: string[] = [];
       let by = "";
+      // PLAN-VOICE-HANDS 25: a study only goes to the models allowed project details; none set up = no study.
+      const chain = studyChain(this.#can("judge"), projectModelsOf(this.status?.settings));
+      if (st.state !== "same" && !chain.length) {
+        this.#projectOnce("study", STUDY_NONE_SAY, "");
+        this.logTurn(words, "study", `${item.name}: not studied: no model allowed to get project details is set up`);
+        return item;
+      }
       if (st.state !== "same") {
         if (st.built) moments();
         const done = await this.#quietSummary(
-          studyChain(this.#can("judge")),
+          chain,
           STUDY_SYSTEM,
           st.state === "new" ? studyPrompt(st) : restudyPrompt(st),
           `study-${started}`,
@@ -1980,9 +2031,45 @@ class Voice {
     facts: string,
     recalled: string,
     foundNow = "",
+    bare = false,
   ): Promise<VoiceReply & { spoken?: boolean }> {
     // The talk this answers: the helper does not speak it if the user went on talking meanwhile.
     const turn = this.turn;
+    // PLAN-VOICE-HANDS 25 (owner 2026-12-22), enforced here and not asked of the model: a turn whose prompt carries
+    // project details (a found project's folder or studied summary) only goes to the models the user allows them to.
+    // A talker not allowed hands the whole turn to the judge (or the next allowed model), said once a talk; with no
+    // allowed model able to answer, the turn is answered without the details (`bare`), and that is said once too.
+    const st = this.status?.settings;
+    let split = talkerOf(st, this.have) !== judgeOf(st, this.#talkHave, this.#strong);
+    let known: FoundItem[] = this.known;
+    let project: Talker[] | undefined;
+    if (!bare && carriesProject(known, foundNow)) {
+      const allowed = projectModelsOf(st);
+      const lead: Role = split ? "talk" : "judge";
+      const first = this.#chain(lead)[0];
+      const order = this.#chain(lead, allowed);
+      if (!order.length) bare = true;
+      else {
+        project = allowed;
+        if (!allowed.includes(first)) {
+          // The judge (or whoever is first allowed) takes the whole turn, talking and deciding: a talker reply to
+          // check would only send it to the same model again.
+          // A judge not allowed either is passed over in #think, which says so itself.
+          split = false;
+          const judge = this.#chain("judge")[0];
+          if (allowed.includes(judge))
+            this.#projectOnce(
+              `to>${judge}`,
+              projectSay(judge),
+              `project details: ${TALKER_NAMES[first]} not allowed, ${TALKER_NAMES[judge]} took the turn`,
+            );
+        }
+      }
+    }
+    if (bare && carriesProject(known, foundNow)) {
+      ({ known, foundNow } = withoutProjectDetail(known, foundNow));
+      this.#projectOnce("none", PROJECT_NONE_SAY, "project details left out: no allowed model can answer");
+    }
     const past = talkSoFar(this.history);
     // Answers come in the language the user picked for speaking (Settings, Voice), not in whatever script the
     // listener wrote: with the language found by itself it wrote English as Chinese or Arabic and the answers
@@ -2001,11 +2088,11 @@ class Voice {
     );
     const mood = this.status?.settings.hear_mood === false ? "" : moodLine(this.heardMood);
     // PLAN-VOICE-HANDS 9: hard questions may go quietly to the paid model (on in Settings, Voice; not when it talks).
-    const asking = this.#canAskPaid();
+    const asking = project && !project.includes("claude") ? null : this.#canAskPaid();
     const strong = asking ? `\nA stronger model can be asked: ${asking.name}.` : "";
     const prompt = `${manner}${mood}${stay}${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said; bring it up only when the user asks about it or about that work):\n${chat}\n` : ""}\nThe user's language: ${language}.\n${clockLine(new Date())}${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
 What you can open in the app (id: what it opens):
-${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? (this.pending.act === "question" ? `\nYou asked the user a question with choices (${(this.pending.options ?? []).join("; ") || "their own words"}): ${this.pending.question}` : `\nYou asked the user (yes/no): ${this.pending.question}`) : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${facts ? "" : searchLine(this.status?.settings.search, this.have.searchKey)}${this.have.cloudflareUrl ? "\nPictures: set up (free through Cloudflare, saved in the project's pictures folder)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe}${misheardForVoice(this.status?.settings)}${notesForVoice(this.status?.settings.notes)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}${knownForVoice(this.known, foundNow)}${foundNow ? `\nFound just now in Jagnar's lists for these words (answer from it; do not find it again): ${foundNow}` : ""}${strong}
+${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? (this.pending.act === "question" ? `\nYou asked the user a question with choices (${(this.pending.options ?? []).join("; ") || "their own words"}): ${this.pending.question}` : `\nYou asked the user (yes/no): ${this.pending.question}`) : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${facts ? "" : searchLine(this.status?.settings.search, this.have.searchKey)}${this.have.cloudflareUrl ? "\nPictures: set up (free through Cloudflare, saved in the project's pictures folder)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe}${misheardForVoice(this.status?.settings)}${notesForVoice(this.status?.settings.notes)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}${knownForVoice(known, foundNow)}${foundNow ? `\nFound just now in Jagnar's lists for these words (answer from it; do not find it again): ${foundNow}` : ""}${strong}
 The user says now: ${text}${
       recalled
         ? `
@@ -2024,9 +2111,8 @@ The user says now: ${text}${
     let raw = "";
     let spoken = false;
     // PLAN-VOICE-HANDS 14: the talker (free and quick) leads the turn and answers plain talk; every action goes to the
-    // judge. One model in both roles (no free talker here, or the same picked twice) answers the turn as before.
-    const st = this.status?.settings;
-    const split = talkerOf(st, this.have) !== judgeOf(st, this.#talkHave, this.#strong);
+    // judge. One model in both roles (no free talker here, or the same picked twice) answers the turn as before
+    // (`split` is worked out above, with project details in mind).
     // PLAN-VOICE-HANDS 20: a talker picked by hand that is not graded yet gets its short check (it has a judge until then).
     if (st?.thinker) {
       const tk = talkerOf(st, this.have);
@@ -2037,7 +2123,13 @@ The user says now: ${text}${
     this.#repeated = false;
     try {
       if (split && repeated) {
-        const j = await this.#judgeTurn(prompt, turn, stepInNote("the user said nearly the same a moment ago", ""));
+        const j = await this.#judgeTurn(
+          prompt,
+          turn,
+          stepInNote("the user said nearly the same a moment ago", ""),
+          "",
+          project,
+        );
         raw = j.raw;
         spoken = j.spoken;
         this.lastJudge = "stepped in: the user said nearly the same a moment ago";
@@ -2054,6 +2146,7 @@ The user says now: ${text}${
             false,
             true,
             split ? "talk" : "judge",
+            project,
           );
           raw = a.raw;
           spoken = a.spoken;
@@ -2068,7 +2161,7 @@ The user says now: ${text}${
         if (split && !talkerKeeps(raw, toScreenWhenNeeded(parseReply(raw), raw, text, this.lastWindows))) {
           const line = passLine(raw);
           void this.speak(line, false, `t${turn}-p${Date.now()}`).catch(() => {});
-          const j = await this.#judgeTurn(prompt, turn, judgeNote(line), "passed it on");
+          const j = await this.#judgeTurn(prompt, turn, judgeNote(line), "passed it on", project);
           raw = j.raw;
           spoken = j.spoken;
           this.lastJudge = "decided";
@@ -2079,7 +2172,7 @@ The user says now: ${text}${
           const why = troubleOf(raw);
           if (why) {
             const said = spoken ? turnSaid(parseReply(raw)) : "";
-            const j = await this.#judgeTurn(prompt, turn, stepInNote(why, said), "kept it");
+            const j = await this.#judgeTurn(prompt, turn, stepInNote(why, said), "kept it", project);
             raw = j.raw;
             spoken = j.spoken;
             this.lastJudge = `stepped in: ${why}`;
@@ -2087,6 +2180,8 @@ The user says now: ${text}${
         }
       }
     } catch (e) {
+      // Every allowed model failed this turn: answered once more without the project details.
+      if (project) return this.#respond(text, place, chat, now, facts, recalled, foundNow, true);
       return { do: "fail", say: `I could not think about that: ${e instanceof Error ? e.message : String(e)}` };
     }
     // The routing guard: a request in a named app, on something already open, or an empty app action goes to the
@@ -2095,7 +2190,15 @@ The user says now: ${text}${
       ...toScreenWhenNeeded(parseReply(raw), raw, text, this.lastWindows),
       spoken,
     };
-    if (r.do === "ask") return this.#askPaid(text, r.question, prompt, turn);
+    if (r.do === "ask") {
+      // The paid model may not get project details (Settings, Voice): it is not asked with them.
+      if (project && !project.includes("claude"))
+        return {
+          do: "answer",
+          say: "I may not send project details to the paid model, so I cannot ask it about this.",
+        };
+      return this.#askPaid(text, r.question, prompt, turn);
+    }
     if (spoken && r.do === "answer") {
       this.said = r.say;
       this.lines = withLine(this.lines, "jagnar", r.say);
@@ -2117,6 +2220,7 @@ The user says now: ${text}${
     turn: number,
     note: string,
     talkerDid = "",
+    project?: readonly Talker[],
   ): Promise<{ raw: string; spoken: boolean; firstWordsMs?: number; totalMs?: number }> {
     const [talkBy, talkFell] = [this.lastBy, this.lastFell];
     const j = await this.#think(
@@ -2127,6 +2231,7 @@ The user says now: ${text}${
       false,
       true,
       "judge",
+      project,
     );
     // PLAN-VOICE-HANDS 16: what the judge wrote down for next time is kept (a failure to keep it is never in the way).
     const learned = noteOf(j.raw);
@@ -2186,6 +2291,11 @@ The user says now: ${text}${
 
   /** Keeps a turn in the voice's log on This PC (nothing when the log is off; a failure is never in the way). */
   logTurn(heard: string, route: string, said: string, by = "", fell = "", judge = ""): void {
+    // PLAN-VOICE-HANDS 25: who got (or did not get) project details in this turn goes with the failed tries.
+    if (this.#projectNote) {
+      fell = [fell, this.#projectNote].filter(Boolean).join("; ");
+      this.#projectNote = "";
+    }
     const st = this.status?.settings;
     const listener = st?.online || st?.listener || "";
     // PLAN-VOICE-HANDS 21: how strong a talker picked by hand is, and where that came from.
