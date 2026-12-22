@@ -21,6 +21,7 @@
   import { tabDrag } from "$lib/stores/tabDrag.svelte";
   import PreviewTab from "./PreviewTab.svelte";
   import PlanView from "./PlanView.svelte";
+  import OrganiserView from "./OrganiserView.svelte";
   import FolderGone from "./FolderGone.svelte";
   import SourceControl from "./SourceControl.svelte";
   import TerminalView from "./TerminalView.svelte";
@@ -183,7 +184,9 @@
         </div>
 
         <div class="content" role="tabpanel">
-          {#if !project}
+          {#if ui.view === "organiser"}
+            <OrganiserView />
+          {:else if !project}
             <div class="placeholder">
               <FileCode size={22} />
               <h3>No project</h3>

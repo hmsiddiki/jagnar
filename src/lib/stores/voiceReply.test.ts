@@ -291,7 +291,7 @@ describe("live check 2026-12-22: the reminders screen and a project opened by vo
   it("opens the Tasks and Reminders pages, and a project it opens counts as found in the talk", async () => {
     vi.resetModules();
     const voice = { knowOpened: vi.fn() };
-    const ui = { openSettings: vi.fn(), closeSettings: vi.fn() };
+    const ui = { openSettings: vi.fn(), closeSettings: vi.fn(), openOrganiser: vi.fn() };
     const projects = { list: [{ id: "p7", name: "fbadds", missing: false }], select: vi.fn() };
     vi.doMock("$lib/stores/voice.svelte", () => ({ voice }));
     vi.doMock("$lib/stores/ui.svelte", () => ({ ui }));
@@ -304,10 +304,14 @@ describe("live check 2026-12-22: the reminders screen and a project opened by vo
     vi.doMock("$lib/stores/switcher.svelte", () => ({ switcher: { shown: null } }));
     vi.doMock("$lib/stores/runner.svelte", () => ({ runner: { running: false } }));
     const { actionsForVoice, runVoiceAction } = await import("$lib/voiceActions");
-    expect(actionsForVoice()).toContain("settings:reminders:");
-    expect(actionsForVoice()).toContain("settings:tasks:");
-    expect(runVoiceAction("settings:reminders")).toBe(true);
-    expect(ui.openSettings).toHaveBeenLastCalledWith("reminders");
+    expect(actionsForVoice()).toContain("organiser:reminders:");
+    expect(actionsForVoice()).toContain("organiser:tasks:");
+    expect(actionsForVoice()).not.toContain("settings:reminders");
+    expect(runVoiceAction("organiser:reminders")).toBe(true);
+    expect(ui.openOrganiser).toHaveBeenLastCalledWith("reminders");
+    expect(runVoiceAction("organiser:tasks")).toBe(true);
+    expect(ui.openOrganiser).toHaveBeenLastCalledWith("tasks");
+    expect(runVoiceAction("organiser:nope")).toBe(false);
     expect(runVoiceAction("project:p7")).toBe(true);
     expect(projects.select).toHaveBeenCalledWith("p7");
     expect(voice.knowOpened).toHaveBeenCalledWith("p7", "fbadds");

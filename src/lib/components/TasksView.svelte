@@ -31,7 +31,6 @@
     type Job,
     type Task,
     type TaskRun,
-    type ServiceState,
     type NewTask,
     type Schedule,
   } from "$lib/stores/tasks.svelte";
@@ -107,50 +106,6 @@
     if (!form) return;
     void tasks.sending().then((s) => (ready = s));
   });
-
-  /** T4: whether the shown machine's master starts by itself when the machine starts (Linux: nobody signed in). */
-  let service = $state<ServiceState | null>(null);
-  let serviceBusy = $state(false);
-  let serviceError = $state("");
-  // A Mac restarted from afar: its password, typed here and sent once (never kept).
-  let restartOpen = $state(false);
-  let restartPassword = $state("");
-  let restartNote = $state("");
-
-  async function restartMac(): Promise<void> {
-    serviceBusy = true;
-    serviceError = "";
-    try {
-      restartNote = (await tasks.restartMac(restartPassword)).note;
-      restartOpen = false;
-    } catch (e) {
-      gate.ask(e);
-      serviceError = errorText(e);
-    }
-    restartPassword = "";
-    serviceBusy = false;
-  }
-  $effect(() => {
-    void settings.machine;
-    service = null;
-    serviceError = "";
-    const asked = settings.machine;
-    void tasks.service().then((s) => {
-      if (settings.machine === asked) service = s;
-    });
-  });
-
-  async function setService(on: boolean): Promise<void> {
-    serviceBusy = true;
-    serviceError = "";
-    try {
-      service = await tasks.setService(on);
-    } catch (e) {
-      gate.ask(e);
-      serviceError = errorText(e);
-    }
-    serviceBusy = false;
-  }
 
   const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
@@ -472,52 +427,6 @@
       each run leaves a report in the Inbox and its history here. Ask in a chat too: "every night run PLAN.md".
     {/if}
   </p>
-
-  {#if service}
-    <div class="service" class:on={service.on}>
-      <span
-        ><strong>{service.on ? "Starts by itself" : "Start at boot"}</strong>
-        <span class="muted">{service.note}</span></span
-      >
-      {#if service.way !== "signin"}
-        <span class="spacer"></span>
-        <button
-          type="button"
-          class="btn"
-          class:primary={!service.set}
-          disabled={serviceBusy}
-          onclick={() => void setService(!service?.set)}>{service.set ? "Turn off" : `Start ${place} at boot`}</button
-        >
-      {:else if !service.on}
-        <button type="button" class="link" onclick={() => ui.openSettings("startup")}>Settings, Start-up</button>
-      {/if}
-      {#if service.platform === "macos" && !restartOpen}
-        <button type="button" class="btn" disabled={serviceBusy} onclick={() => (restartOpen = true)}
-          >Restart this Mac</button
-        >
-      {/if}
-    </div>
-    {#if restartOpen}
-      <form
-        class="service restart"
-        onsubmit={(e) => {
-          e.preventDefault();
-          void restartMac();
-        }}
-      >
-        <span class="muted"
-          >Restarts {place}; with FileVault on it unlocks once by itself, so it comes back with nobody signed in. Its
-          password is sent once and never kept.</span
-        >
-        <input type="password" autocomplete="off" placeholder="This Mac's password" bind:value={restartPassword} />
-        <button type="submit" class="btn primary" disabled={serviceBusy || !restartPassword}>Restart</button>
-        <button type="button" class="btn" onclick={() => ((restartOpen = false), (restartPassword = ""))}>Cancel</button
-        >
-      </form>
-    {/if}
-    {#if restartNote}<p class="muted">{restartNote}</p>{/if}
-    {#if serviceError}<p class="error">{serviceError}</p>{/if}
-  {/if}
 
   {#if reminders && waiting.length}
     <h3>Due now</h3>
@@ -1052,25 +961,6 @@
 
   .entry.off {
     opacity: 0.7;
-  }
-
-  .service {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    margin: var(--qx-space-2) 0;
-    padding: 6px var(--qx-space-2);
-    border: 1px solid var(--qx-border);
-    border-radius: var(--qx-radius-card);
-  }
-
-  .service.restart input {
-    flex: 1 1 180px;
-  }
-
-  .service.on {
-    border-color: color-mix(in srgb, var(--qx-status-done, var(--qx-accent)) 50%, var(--qx-border));
   }
 
   .due {

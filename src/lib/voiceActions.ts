@@ -15,8 +15,6 @@ const SETTINGS: [SettingsTab, string][] = [
   ["team", "Team"],
   ["servers", "Servers (other computers, pairing, remote access)"],
   ["memory", "Memory"],
-  ["tasks", "Tasks (jobs Jagnar does by itself, now, later or again and again)"],
-  ["reminders", "Reminders (the user's reminders)"],
   ["backups", "Backups"],
   ["account", "Account (sign in or out)"],
   ["layout", "Layout"],
@@ -60,6 +58,9 @@ export function actionsForVoice(): string {
     "hearing:deepgram: hear the user online with Deepgram (the user's own key)",
     "listening:stay: keep listening for a long conversation (no Hey Jagnar needed, quiet does not end it) until the user says stop",
     "listening:normal: stop keeping listening; wait for Hey Jagnar again",
+    "organiser:today: open the Organiser at Today (what is due and running)",
+    "organiser:reminders: open the Organiser at the user's reminders",
+    "organiser:tasks: open the Organiser at the tasks (jobs Jagnar does by itself, now, later or again and again)",
     ...VIEWS.map(([id, what]) => `view:${id}: show ${what}`),
     ...projects.list.filter((p) => !p.missing).map((p) => `project:${p.id}: open the project "${p.name}"`),
     // A1 part 2: the machines in the switcher (connected first when needed, as a click there does).
@@ -98,6 +99,12 @@ export function runVoiceAction(action: string): boolean {
     const tab = SETTINGS.find(([id]) => id === arg)?.[0];
     if (!tab) return false;
     ui.openSettings(tab);
+    return true;
+  }
+  if (kind === "organiser") {
+    if (arg !== "today" && arg !== "reminders" && arg !== "tasks") return false;
+    ui.closeSettings();
+    ui.openOrganiser(arg);
     return true;
   }
   if (kind === "hearing") {

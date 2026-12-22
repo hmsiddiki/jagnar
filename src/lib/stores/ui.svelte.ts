@@ -2,10 +2,13 @@ import { panel } from "./panel.svelte";
 import { layout } from "$lib/layout/layout.svelte";
 
 /** What the work pane shows and which overlays are open. */
-export type WorkView = "editor" | "preview" | "plan" | "search" | "diff" | "inbox";
+export type WorkView = "editor" | "preview" | "plan" | "search" | "diff" | "inbox" | "organiser";
 
 /** Where a link can lead: a view of the work area, or a part of the settings page. */
 export type Place = WorkView | "agents" | "servers" | "memory" | "account" | "tasks" | "reminders" | "mac";
+
+/** The tabs of the Organiser page (PLAN-VOICE-HANDS 28, owner 2026-12-22). */
+export type OrganiserTab = "today" | "reminders" | "tasks";
 
 /** The parts of the settings page (15h). */
 export type SettingsTab =
@@ -14,8 +17,7 @@ export type SettingsTab =
   | "team"
   | "servers"
   | "memory"
-  | "tasks"
-  | "reminders"
+  | "organiser"
   | "backups"
   | "account"
   | "layout"
@@ -33,8 +35,6 @@ const SETTINGS_VIEWS: Record<string, SettingsTab> = {
   servers: "servers",
   memory: "memory",
   account: "account",
-  tasks: "tasks",
-  reminders: "reminders",
   mac: "mac",
 };
 
@@ -49,11 +49,19 @@ class UiStore {
   settingsFor = $state<string | null>(null);
   section = $state("home");
 
+  /** The Organiser page's open tab (PLAN-VOICE-HANDS 28, owner 2026-12-22). */
+  organiserTab = $state<OrganiserTab>("reminders");
+
   /** The settings page, open at this part; null: closed. */
   settings = $state<SettingsTab | null>(null);
 
   /** Shows a view of the work area; the former settings views open the settings page instead. */
   show(view: Place): void {
+    // Tasks and Reminders have their own Organiser page, not a part of the settings (PLAN-VOICE-HANDS 28).
+    if (view === "tasks" || view === "reminders") {
+      this.openOrganiser(view);
+      return;
+    }
     const tab = SETTINGS_VIEWS[view];
     if (tab) {
       this.openSettings(tab);
@@ -86,6 +94,12 @@ class UiStore {
   machineWanted = $state<{ id: string | null } | null>(null);
   /** A1 part 2: the voice asked to start or resume a run: the plan view opens its Run settings (Start stays a click). */
   runWanted = $state(false);
+
+  /** Opens the Organiser page at a tab and closes the settings page. */
+  openOrganiser(tab: OrganiserTab = this.organiserTab): void {
+    this.organiserTab = tab;
+    this.show("organiser");
+  }
 
   openSettings(tab: SettingsTab = "agents"): void {
     this.settings = tab;

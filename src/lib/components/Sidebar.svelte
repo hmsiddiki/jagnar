@@ -100,28 +100,29 @@
   let lit = $derived(
     ui.inboxOpen
       ? "inbox"
-      : ui.settings === "agents" ||
-          ui.settings === "memory" ||
-          ui.settings === "servers" ||
-          ui.settings === "tasks" ||
-          ui.settings === "reminders"
+      : ui.settings === "agents" || ui.settings === "memory" || ui.settings === "servers"
         ? ui.settings
         : ui.settings
           ? null
           : ui.view === "plan"
             ? "plans"
-            : "home",
+            : ui.view === "organiser" && ui.organiserTab !== "today"
+              ? ui.organiserTab
+              : "home",
   );
 
   function navigate(id: string) {
     ui.section = id;
     if (id === "home") {
       ui.closeSettings();
-      if (ui.view === "plan") ui.show("editor");
+      if (ui.view === "plan" || ui.view === "organiser") ui.show("editor");
     }
     if (id === "plans") ui.show("plan");
-    if (id === "agents" || id === "memory" || id === "servers" || id === "tasks" || id === "reminders")
-      ui.openSettings(id);
+    if (id === "agents" || id === "memory" || id === "servers") ui.openSettings(id);
+    if (id === "tasks" || id === "reminders") {
+      ui.closeSettings();
+      ui.openOrganiser(id);
+    }
     if (id === "inbox") {
       const el = document.querySelector<HTMLElement>('[data-nav="inbox"]');
       const r = el?.getBoundingClientRect();
