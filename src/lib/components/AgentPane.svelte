@@ -192,6 +192,13 @@
     void agent.selectedId;
     return () => readAloud.stop();
   });
+  // The pane closing while a chat the voice ran works: the face no longer counts it.
+  $effect(() => () => {
+    if (voiceChat) {
+      voiceChat = false;
+      voice.chatEnded();
+    }
+  });
 
   $effect(() => {
     let stop: (() => void) | null = null;
@@ -351,6 +358,8 @@
   let dictating = $state(false);
   /** The last message went in by "Hey Jagnar": after its reply is read, it listens for a follow-up. */
   let talkTurn = false;
+  /** The turn running is a chat or job the voice ran, counted for the face being busy. */
+  let voiceChat = false;
   /** PLAN-VOICE-HANDS 8: the turn running is a job the voice handed over: its result is said aloud when it ends. */
   let workTurn = $state(false);
   /** The worker's approvals the voice asked about already. */
@@ -533,11 +542,8 @@
         else if (why === "wake" || !listenFor) listenFor = { kind: "talk", window: "main" };
         dictating = listenFor.kind === "dictate" && listenFor.window === myWindow;
       } else if (e.ev === "wake") {
-        // "Hey Jagnar" while dictating: the words are for the voice now ("stop" ends keep listening).
-        if (dictateKeep) {
-          dictateKeep = false;
-          voice.keepJobEnd();
-        }
+        // "Hey Jagnar" while dictating: the words are for the voice now, and the dictation ends.
+        dictateOn = false;
         listenFor = { kind: "talk", window: "main" };
         if (myWindow === "main") voice.warm();
         // Called three times in five minutes: keep listening goes on by itself (owner 2026-12-22).
@@ -551,8 +557,8 @@
         if (to.kind === "dictate") {
           agent.draft = agent.draft.trim() ? `${agent.draft.trimEnd()} ${text}` : text;
           void tick().then(() => agent.input?.focus());
-          // The voice on: dictation goes on (keep listening holds it) until the user stops it (owner 2026-12-22).
-          if (dictateKeep) return void voice.listen(`dictate:${myWindow}`).catch(() => {});
+          // The voice on: dictation goes on until the user stops it (owner 2026-12-22).
+          if (dictateOn) return void voice.listen(`dictate:${myWindow}`).catch(() => {});
           dictating = false;
           listenFor = null;
           void voice.stop().catch(() => {});
@@ -564,12 +570,9 @@
         } else void spoken(text);
       } else if (e.ev === "nothing" || e.ev === "off" || e.ev === "idle") {
         // Dictation that goes on: a quiet spell does not end it; the voice switched off does.
-        if (dictateKeep && e.ev === "nothing" && listenFor?.kind === "dictate" && listenFor.window === myWindow)
+        if (dictateOn && e.ev === "nothing" && listenFor?.kind === "dictate" && listenFor.window === myWindow)
           return void voice.listen(`dictate:${myWindow}`).catch(() => {});
-        if (dictateKeep && e.ev === "off") {
-          dictateKeep = false;
-          void voice.keepDictateEnd();
-        }
+        if (e.ev === "off") dictateOn = false;
         dictating = false;
         if (e.ev !== "idle") listenFor = null;
       }
@@ -902,7 +905,11 @@
       if (!wasRunning) {
         turnStart = items.length;
         // A chat or job the voice handed over began: it holds keep listening until it ends.
-        if (untrack(() => talkTurn || workTurn)) voice.keep.jobBegan();
+        // The face shows it is busy while it works (owner 2026-12-22).
+        if (untrack(() => talkTurn || workTurn)) {
+          voiceChat = true;
+          voice.chatBegan();
+        }
       }
       wasRunning = true;
       return;
@@ -916,6 +923,10 @@
       workTurn = false;
       // A chat or job the voice ran ended: the quiet of keep listening counts from now.
       if (followUp || handed) voice.keepJobEnd();
+      if (voiceChat) {
+        voiceChat = false;
+        voice.chatEnded();
+      }
       // The paid agent's usage limit, for where the voice's next job goes (Automatic: the free models meanwhile).
       const result = items.at(-1);
       if (result?.kind === "result" && agent.provider.id !== "jagnar")
@@ -951,17 +962,15 @@
   let systemDictation: Dictation | null = null;
   let systemHearing = $state(false);
 
-  /** Dictation with the voice on goes on until stopped, holding keep listening (owner 2026-12-22). */
-  let dictateKeep = false;
+  /** Dictation with the voice on goes on until stopped (owner 2026-12-22). The chat's microphone is not the voice:
+   * it does not touch keep listening or the face. */
+  let dictateOn = false;
 
   async function micClick() {
-    if (dictating || dictateKeep) {
+    if (dictating || dictateOn) {
       dictating = false;
+      dictateOn = false;
       listenFor = null;
-      if (dictateKeep) {
-        dictateKeep = false;
-        await voice.keepDictateEnd();
-      }
       if (systemDictation) {
         systemDictation.stop();
         systemDictation = null;
@@ -1003,19 +1012,13 @@
     }
     listenFor = { kind: "dictate", window: myWindow };
     dictating = true;
-    // The voice on: dictation goes on, keep listening holding it, until the user stops it by hand or with
-    // "Hey Jagnar, stop". Off: the listener starts just for this and stops when the words are in.
-    if (voice.on && voice.ready) {
-      dictateKeep = true;
-      await voice.keepDictateStart();
-    }
+    // The voice on: dictation goes on until the user stops it by hand or with "Hey Jagnar". Off: the listener starts
+    // just for this and stops when the words are in.
+    dictateOn = !!(voice.on && voice.ready);
     await voice.dictate(`dictate:${myWindow}`).catch((e) => {
       dictating = false;
       agent.error = String(e);
-      if (dictateKeep) {
-        dictateKeep = false;
-        void voice.keepDictateEnd();
-      }
+      dictateOn = false;
     });
   }
   /** The model at work, as the agent named it (Jagnar's brain names each pick and handover). */

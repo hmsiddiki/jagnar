@@ -771,8 +771,10 @@ class Voice {
   get assistantMode(): string {
     if (!this.on) return "off";
     if (this.state === "muted") return "muted";
-    if (this.working && this.state !== "speaking" && this.state !== "listening") return "working";
-    return this.state;
+    // The chat's microphone dictating is not the voice: the face does not listen or think for it.
+    const state = this.dictation && (this.state === "listening" || this.state === "waiting") ? "idle" : this.state;
+    if ((this.working || this.chatsWorking > 0) && state !== "speaking" && state !== "listening") return "working";
+    return state;
   }
   /** idle, listening, waiting (thinking), speaking, muted, setup, starting, off */
   state = $state("off");
@@ -844,6 +846,7 @@ class Voice {
       case "listening":
         this.state = "listening";
         this.heard = "";
+        this.listenWhy = String(e.why ?? "");
         break;
       case "level":
         this.level = Number(e.v ?? 0);
@@ -855,7 +858,7 @@ class Voice {
         }
         break;
       case "partial":
-        this.heard = String(e.text ?? "");
+        if (!this.dictation) this.heard = String(e.text ?? "");
         break;
       case "look":
         // A step of "look into it", while the look is still on.
@@ -863,6 +866,12 @@ class Voice {
         break;
       case "heard":
         this.state = "waiting";
+        // Words dictated into a chat box are the chat's, not a talk with the voice.
+        if (this.dictation) {
+          this.level = 0;
+          if (typeof e.turn === "number") this.turn = e.turn;
+          break;
+        }
         // Voice hands step 6: a one-time code said for a job is not shown or kept.
         this.heard = this.wantsCode() ? "(code)" : String(e.text ?? "");
         this.lines = withLine(this.lines, "you", this.heard);
@@ -900,6 +909,13 @@ class Voice {
         if (e.interrupted && typeof e.unsaid === "string" && e.unsaid.trim()) this.unsaid = e.unsaid.trim();
         break;
       case "nothing":
+        // A quiet spell while dictating into a chat box: not the end of a talk with the voice.
+        if (this.dictation) {
+          this.state = "idle";
+          this.listenWhy = "";
+          this.level = 0;
+          break;
+        }
         if (this.history.length) void this.learn();
         this.history = [];
         this.unsaid = "";
@@ -908,10 +924,12 @@ class Voice {
         // A question not answered before the talk ended is a no; a worker's approval card waits for its answer.
         if (this.pending?.act !== "approval" && this.pending?.act !== "question") this.pending = null;
         this.state = "idle";
+        this.listenWhy = "";
         this.level = 0;
         break;
       case "idle":
         this.state = "idle";
+        this.listenWhy = "";
         this.level = 0;
         break;
       case "muted":
@@ -920,6 +938,7 @@ class Voice {
         break;
       case "off":
         this.state = "off";
+        this.listenWhy = "";
         void this.refresh();
         break;
       case "lesson": {
@@ -1069,20 +1088,25 @@ class Voice {
     this.keep.jobEnd();
   }
 
-  /** The user dictates with the chat's microphone (the voice on): keep listening holds until they stop; nothing is
-   * said, so no words of its own go into the box. */
-  keepDictateStart(): Promise<void> {
-    return this.#keepSwitch(this.keep.jobStart(!!this.status?.settings.stay, true), true);
+  /** Chats and jobs the voice ran that are working now: the face shows it is busy while any is (owner 2026-12-22). */
+  chatsWorking = $state(0);
+
+  /** The turn of a chat or job the voice ran began. */
+  chatBegan(): void {
+    this.keep.jobBegan();
+    this.chatsWorking++;
   }
 
-  /** Dictation stopped by hand: its keep listening ends with it (the user's own keep listening, or another chat run
-   * by voice still holding it, stays). */
-  async keepDictateEnd(): Promise<void> {
-    this.keep.jobEnd();
-    const st = this.status?.settings;
-    if (!st?.stay || st.stay_by !== "job" || this.keep.jobs > 0) return;
-    await this.set({ stay: false, stay_by: "" });
-    this.logTurn("", "keep listening", "dictation stopped: keep listening switched off with it");
+  /** That turn ended (or its chat went away while working). */
+  chatEnded(): void {
+    this.chatsWorking = Math.max(0, this.chatsWorking - 1);
+  }
+
+  /** The chat's microphone is dictating: the listener is used, but it is not the voice (no face, no talk lines, no
+   * listening sign), as in other editors (owner 2026-12-22). */
+  listenWhy = $state("");
+  get dictation(): boolean {
+    return this.listenWhy.startsWith("dictate:");
   }
 
   /** Looked at now and then: the voice's own keep listening ends after ten quiet minutes (the user's never does). */
@@ -3473,6 +3497,9 @@ export function startListeningSign(isFront: () => boolean): () => void {
   let shown = false;
   return voice.onEvent((e) => {
     const sign = voice.status?.settings.sign ?? "notice";
+    // The chat's microphone dictating is not the voice: no bubble or notice for it (the mic button shows it).
+    const dict = e.ev === "listening" ? String(e.why ?? "").startsWith("dictate:") : voice.dictation;
+    if (dict && e.ev !== "wake" && !shown) return;
     const busy = ["wake", "listening", "speech", "heard", "speaking"].includes(e.ev);
     const done = ["idle", "nothing", "off", "muted"].includes(e.ev);
     if (sign === "bubble") {
