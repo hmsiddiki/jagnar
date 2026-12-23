@@ -122,6 +122,8 @@ pub struct Master {
     /// The tray's Quit question while it is up (t1): asked in Jagnar's own dialog, answered on `app_quit_answer`.
     quit_question: quit_question::QuitQuestion,
     remote_errors: Mutex<std::collections::HashMap<String, String>>,
+    /// PLAN-ACCOUNT-DEVICES 5: the account's devices that are yours (account_list.rs), as the last trust check saw them.
+    account_list: Mutex<crate::account_list::Kept>,
     /// Servers disconnected on purpose (finding z2): not connected again every minute until a connect asks for them
     /// (their "connect by itself" setting stays as it is; the next start of the master tries them again).
     held_off: Mutex<std::collections::HashSet<String>>,
@@ -337,6 +339,7 @@ impl Master {
             windows: Default::default(),
             quit_question: Default::default(),
             remote_errors: Mutex::default(),
+            account_list: Mutex::default(),
             held_off: Mutex::default(),
             retrying: Mutex::default(),
             relay: {
@@ -670,6 +673,11 @@ impl Master {
                 let (site, client) = crate::account::home();
                 to(self.accounts.devices(&site, &client))
             }
+            // PLAN-ACCOUNT-DEVICES 5: your devices for the machine list (This PC first), and opening one of them.
+            "account_list" => to(Ok(self.account_list())),
+            "account_device_open" => {
+                Ok(json!({"server": self.open_account_device(&s(args, "id"))?}))
+            }
             "account_device_rename" => {
                 let (site, client) = crate::account::home();
                 to(self
@@ -690,6 +698,8 @@ impl Master {
                 let (site, client) = crate::account::home();
                 let out = self.accounts.sign_out(&site, &client);
                 self.signed_changed();
+                // PLAN-ACCOUNT-DEVICES 5: signed out, no devices are yours here.
+                self.keep_account_list(Vec::new());
                 to(out)
             }
             "secrets_store" => Ok(json!(crate::secrets::kind())),
@@ -3105,22 +3115,76 @@ impl Master {
             accounts: &self.accounts,
             site,
             client,
+            last: Default::default(),
         };
         let teller = self.inbox_teller();
         let tell = move |v: &Value| teller(v);
-        Some(f(&crate::device_trust::Ctx {
+        let out = f(&crate::device_trust::Ctx {
             db: &self.db,
             dir: &self.dir,
             site: &live,
             keys: &keys,
             tell: &tell,
-        }))
+        });
+        // PLAN-ACCOUNT-DEVICES 5: the list the trust check read (after it wrote what it trusts) is your devices' list.
+        if let Some(v) = live.last.take() {
+            let trust = crate::device_trust::Trust::read(&self.dir);
+            let servers = crate::servers::list(&self.db).unwrap_or_default();
+            self.keep_account_list(crate::account_list::build(
+                &v,
+                &trust,
+                &servers,
+                crate::store::now(),
+            ));
+        }
+        Some(out)
     }
 
     /// PLAN-ACCOUNT-DEVICES 4: one look at the account's devices (approve itself when first, cards for new ones).
+    /// Not signed in (or no device key): your devices' list is empty.
     pub fn check_account_devices(&self) -> Result<(), String> {
-        self.with_device_trust(|c| crate::device_trust::check(c).map(|_| ()))
-            .unwrap_or(Ok(()))
+        match self.with_device_trust(|c| crate::device_trust::check(c).map(|_| ())) {
+            Some(r) => r,
+            None => {
+                self.keep_account_list(Vec::new());
+                Ok(())
+            }
+        }
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 5: keeps your devices' list; a change is told to the windows on `remote_watch`.
+    fn keep_account_list(&self, list: Vec<crate::account_list::Device>) {
+        let mut kept = self.account_list.lock().unwrap_or_else(|e| e.into_inner());
+        if kept.list.as_ref() == Some(&list) {
+            return;
+        }
+        let v = json!({ "accountDevices": list });
+        kept.list = Some(list);
+        drop(kept);
+        self.remote_watchers.send(&v);
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 5: your devices as last seen (This PC first). Before the first look (a minute after start)
+    /// one look is started now and the list comes on `remote_watch`.
+    fn account_list(&self) -> Vec<crate::account_list::Device> {
+        let mut kept = self.account_list.lock().unwrap_or_else(|e| e.into_inner());
+        if kept.list.is_none() && !kept.asked {
+            kept.asked = true;
+            if let Some(me) = self.me.get().and_then(|w| w.upgrade()) {
+                std::thread::spawn(move || {
+                    let _ = me.check_account_devices();
+                });
+            }
+        }
+        kept.list.clone().unwrap_or_default()
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 5: opens one of your devices: answers the id of the server entry that reaches it.
+    /// For now that is an existing pairing with it; step 6 fills in the link by device keys (no pairing needed).
+    pub fn open_account_device(&self, id: &str) -> Result<String, String> {
+        let list = self.account_list();
+        let servers = crate::servers::list(&self.db)?;
+        crate::account_list::open(&list, &servers, id)
     }
 
     /// O1-M: runs `f` with this machine's account, memory key store and Inbox.
@@ -3988,16 +4052,31 @@ struct DeviceSite<'a> {
     accounts: &'a crate::account::Accounts,
     site: String,
     client: String,
+    /// PLAN-ACCOUNT-DEVICES 5: the last device list the site answered (your devices' list is built from it).
+    last: std::cell::RefCell<Option<Value>>,
+}
+
+impl DeviceSite<'_> {
+    fn keep(&self, got: Result<Value, String>) -> Result<Value, String> {
+        if let Ok(v) = &got
+            && v.is_array()
+        {
+            *self.last.borrow_mut() = Some(v.clone());
+        }
+        got
+    }
 }
 
 impl crate::device_trust::Site for DeviceSite<'_> {
     fn devices(&self) -> Result<Value, String> {
-        self.accounts.devices(&self.site, &self.client)
+        self.keep(self.accounts.devices(&self.site, &self.client))
     }
 
     fn approve(&self, id: &str, at: i64, signature: &str) -> Result<Value, String> {
-        self.accounts
-            .device_approve(&self.site, &self.client, id, at, signature)
+        self.keep(
+            self.accounts
+                .device_approve(&self.site, &self.client, id, at, signature),
+        )
     }
 
     fn user_id(&self) -> Result<String, String> {
@@ -4975,6 +5054,81 @@ mod tests {
         let heard = heard.lock().unwrap();
         assert_eq!(heard.len(), 2);
         assert_eq!(heard[1], json!({"values": {"notifyEmail": "a@b.test"}}));
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 5: your devices' list reaches the windows on `remote_watch` when it changes, `account_list`
+    /// answers it, and opening one of your devices goes through its pairing or says it is not reachable yet.
+    #[test]
+    fn your_devices_reach_the_windows_and_open_through_a_pairing() {
+        let data = tempfile::tempdir().unwrap();
+        let m = Master::open(data.path()).unwrap();
+        assert_eq!(call(&m, "account_list", json!({})).unwrap(), json!([]));
+        let heard: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let h = heard.clone();
+        let streams = move |_: &str| {
+            let h = h.clone();
+            Sink::new(move |v: Value| {
+                h.lock().unwrap().push(v);
+                true
+            })
+        };
+        m.dispatch(
+            "remote_watch",
+            &json!({"onEvent": "w1"}),
+            &streams,
+            &Mutex::new(HashSet::new()),
+        )
+        .unwrap();
+        let mut trust = crate::device_trust::Trust {
+            me: "k-me".into(),
+            ..Default::default()
+        };
+        trust
+            .keys
+            .insert("k-mac".into(), crate::device_trust::Known::default());
+        let site = json!([
+            {"id": "s-1", "name": "Test PC", "signKey": "k-me", "this": true},
+            {"id": "s-2", "name": "Test Mac", "machine": "m-mac", "signKey": "k-mac", "seen": 1},
+            {"id": "s-3", "name": "Test Laptop", "machine": "m-lap", "signKey": "k-other"},
+        ]);
+        let list = crate::account_list::build(&site, &trust, &[], crate::store::now());
+        m.keep_account_list(list.clone());
+        m.keep_account_list(list);
+        {
+            let heard = heard.lock().unwrap();
+            assert_eq!(heard.len(), 1, "an unchanged list tells nobody");
+            let ids: Vec<&str> = heard[0]["accountDevices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|d| d["id"].as_str().unwrap())
+                .collect();
+            assert_eq!(ids, ["s-1", "s-2"]);
+        }
+        assert_eq!(
+            call(&m, "account_list", json!({})).unwrap()[1]["name"],
+            "Test Mac"
+        );
+        let e = call(&m, "account_device_open", json!({"id": "s-2"})).unwrap_err();
+        assert_eq!(e, "Test Mac is not reachable yet.");
+        call(
+            &m,
+            "servers_save",
+            json!({"server": {"id": "p-mac", "name": "Mac", "machineId": "m-mac", "target": "root@mac.test"}}),
+        )
+        .unwrap();
+        assert_eq!(
+            call(&m, "account_device_open", json!({"id": "s-2"})).unwrap(),
+            json!({"server": "p-mac"})
+        );
+        assert!(call(&m, "account_device_open", json!({"id": "s-3"})).is_err());
+        // Signed out (here not signed in at all): the list empties and the windows hear it.
+        m.check_account_devices().unwrap();
+        assert_eq!(call(&m, "account_list", json!({})).unwrap(), json!([]));
+        assert_eq!(
+            heard.lock().unwrap().last().unwrap(),
+            &json!({"accountDevices": []})
+        );
     }
 
     fn call(m: &Master, cmd: &str, args: Value) -> Result<Value, String> {

@@ -8,6 +8,9 @@
    * Migration M3c: the machines a master connects to itself show under it, indented on a guide line (at most three
    * levels), and behave as This PC's servers do: their state, picking one connects it first, a right-click opens it
    * in a window of its own. The button shows the way to a nested machine ("VPS › build-box").
+   * PLAN-ACCOUNT-DEVICES 5: your account's devices follow This PC in one flat list (never nested), each with how it
+   * stands (connected, online, last seen); the machines that are only paired come after, under "Other people's
+   * machines". Opening one of your devices goes through `accountDevices.open` (an existing pairing for now).
    */
   import AppWindow from "@lucide/svelte/icons/app-window";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
@@ -16,6 +19,11 @@
   import Monitor from "@lucide/svelte/icons/monitor";
   import Server from "@lucide/svelte/icons/server";
   import Settings2 from "@lucide/svelte/icons/settings-2";
+  import Laptop from "@lucide/svelte/icons/laptop";
+  import Smartphone from "@lucide/svelte/icons/smartphone";
+  import { accountDevices } from "$lib/stores/accountDevices.svelte";
+  import { deviceState, machineGroups, type AccountDevice } from "$lib/accountDevices";
+  import { errorText } from "$lib/api";
   import { masters, displayName, parentOf } from "$lib/stores/masters.svelte";
   import { inbox } from "$lib/stores/inbox.svelte";
   import { pick } from "$lib/stores/machines";
@@ -29,6 +37,36 @@
   let { collapsed = false, onmanage }: { collapsed?: boolean; onmanage: () => void } = $props();
 
   let open = $state(false);
+  /** Why the last of your devices picked could not be opened (shown under the list). */
+  let deviceError = $state("");
+
+  /** Your devices (flat, after This PC) and the machines left for "Other people's machines". */
+  let groups = $derived(
+    machineGroups(accountDevices.list, masters.tree, (key) => masters.statusOf(key).info?.machineId),
+  );
+
+  /** One of your devices picked: opened through the master (its pairing for now), then shown as any machine is. */
+  async function chooseDevice(d: AccountDevice) {
+    deviceError = "";
+    let server: string;
+    try {
+      server = await accountDevices.open(d.id);
+    } catch (e) {
+      deviceError = errorText(e);
+      return;
+    }
+    await choose(server);
+  }
+
+  const deviceTitle = (d: AccountDevice, text: string) =>
+    [
+      d.name || "A device",
+      [d.system, d.kind].filter(Boolean).join(" "),
+      text,
+      d.server ? workingText(working.of(d.server)) : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
   /** The right-click menu of a machine ("" is This PC), with where it opened. */
   let menuFor = $state<{ id: string; x: number; y: number } | null>(null);
 
@@ -220,7 +258,46 @@
           >{#if switcher.shown === null}<Check size={13} />{/if}</span
         >
       </button>
-      {#each masters.tree as { m, depth } (m.id)}
+      {#each groups.yours as d (d.id)}
+        {@const st = deviceState(d, d.server ? masters.statusOf(d.server) : undefined)}
+        <button
+          type="button"
+          class="machine"
+          role="option"
+          aria-selected={!!d.server && switcher.shown === d.server}
+          title={deviceTitle(d, st.text)}
+          disabled={st.dot === "connecting"}
+          onclick={() => chooseDevice(d)}
+          oncontextmenu={(e) => {
+            if (!d.server) return;
+            e.preventDefault();
+            menuFor = { id: d.server, x: e.clientX, y: e.clientY };
+          }}
+        >
+          <span class="swatch" style:background={(d.server && masters.find(d.server)?.color) || undefined}
+            >{#if d.kind === "phone"}<Smartphone size={12} />{:else if d.kind === "server"}<Server
+                size={12}
+              />{:else}<Laptop size={12} />{/if}</span
+          >
+          <span class="label">{d.name || "A device"}</span>
+          {#if d.server && windows.windowOfMachine(d.server)}<span class="elsewhere" aria-label="Open in another window"
+              ><AppWindow size={12} /></span
+            >{/if}
+          {#if d.server && working.of(d.server)}<span class="working" aria-label={workingText(working.of(d.server))}
+              ><LoaderCircle size={13} /></span
+            >{/if}
+          <span class="state {st.dot}" aria-label={st.text}></span>
+          {#if d.server && unread[d.server]}<span class="pill" title="{unread[d.server]} not read"
+              >{unread[d.server]}</span
+            >{/if}
+          <span class="tick"
+            >{#if d.server && switcher.shown === d.server}<Check size={13} />{/if}</span
+          >
+        </button>
+      {/each}
+      {#if deviceError}<p class="device-error" role="alert">{deviceError}</p>{/if}
+      {#if groups.others.length}<p class="group">Other people's machines</p>{/if}
+      {#each groups.others as { m, depth } (m.id)}
         {@const st = masters.statusOf(m.id)}
         <button
           type="button"
@@ -547,6 +624,25 @@
     display: block;
     padding: 5px 8px;
     color: var(--qx-text-secondary);
+  }
+
+  /* One of your devices the site saw lately, not connected from here. */
+  .state.online {
+    background: transparent;
+    box-shadow: inset 0 0 0 1.5px #3fb950;
+  }
+
+  .group {
+    margin: 6px 8px 2px;
+    color: var(--qx-text-secondary);
+    font-size: 11px;
+    font-weight: 600;
+  }
+
+  .device-error {
+    margin: 2px 8px 4px;
+    color: var(--qx-text-secondary);
+    font-size: 12px;
   }
 
   .manage {

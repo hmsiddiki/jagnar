@@ -2,6 +2,7 @@
 //! desktop app (feature `desktop`, desktop.rs) and the master without a window (master.rs, Milestone 16) both use it.
 
 pub mod account;
+pub mod account_list;
 pub mod agent;
 pub mod agent_config;
 pub mod agent_exit;

@@ -33,6 +33,7 @@ const { masters, appHeld, THIS_PC_STOPPED } = await import("./masters.svelte");
 const { settings } = await import("./settings.svelte");
 const { switcher } = await import("./switcher.svelte");
 const { onLinkEnd, showMachine } = await import("$lib/remote");
+const { accountDevices } = await import("./accountDevices.svelte");
 
 type Call = {
   master: string;
@@ -84,6 +85,7 @@ beforeEach(async () => {
         return thisPcStates;
       }
       if (a.cmd === "servers_list") return { imported: true, servers: settings.value.masters };
+      if (a.cmd === "account_list") return [{ id: "s-1", name: "Test PC", this: true }];
     }
     return /list|sessions|status|runs|active/.test(a.cmd) ? [] : null;
   }) as never);
@@ -123,6 +125,25 @@ describe("This PC's servers are held by This PC's master", () => {
     expect(masters.statusOf("vps").state).toBe("on");
     // The test master is the window's own: what This PC's master says of it is not used.
     expect(masters.statusOf("loc").state).toBe("off");
+  });
+
+  it("reads your devices when it starts following, and takes their changes from the watch (PLAN-ACCOUNT-DEVICES 5)", async () => {
+    accountDevices.set([]);
+    await masters.followThisPc();
+    await flush();
+    expect(accountDevices.list.map((d) => d.id)).toEqual(["s-1"]);
+    thisPcWatch!({
+      accountDevices: [
+        { id: "s-1", this: true },
+        { id: "s-2", name: "Test Mac" },
+      ],
+    });
+    await flush();
+    expect(accountDevices.list.map((d) => d.id)).toEqual(["s-1", "s-2"]);
+    // Signed out: none.
+    thisPcWatch!({ accountDevices: [] });
+    await flush();
+    expect(accountDevices.list).toEqual([]);
   });
 
   it("follows its watch: a connection ended by itself is said, and a terminal on it is told", async () => {

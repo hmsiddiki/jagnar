@@ -1,0 +1,281 @@
+//! PLAN-ACCOUNT-DEVICES 5: your devices in one list, no pairing.
+//!
+//! The master keeps the account's devices that are "yours" here: a device whose signing key this device trusts
+//! (device_trust.rs: its own key, keys it approved, keys whose approval checks out) AND that is on the account's list
+//! on jagnar.com. A device the site lists but this device does not trust is left out, and a machine that is only paired
+//! (another person's, or one of yours not signed in) is not in it: the window shows those under "Other people's
+//! machines". The list is built from the same device list the five-minute trust check reads (master.rs), so there is
+//! no second poller, and windows hear of a change on the `remote_watch` stream as `{"accountDevices": [...]}`.
+
+use crate::device_trust::{Trust, rows};
+use serde::Serialize;
+use serde_json::Value;
+
+/// A device seen by the site within this long counts as online (the trust check asks every five minutes, and any
+/// call a device makes to the site counts as seen).
+pub const ONLINE_FOR: i64 = 15 * 60;
+
+/// One of your devices, for the window's machine list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Device {
+    /// The site's device id ("s-…" or "p-…").
+    pub id: String,
+    pub name: String,
+    pub system: String,
+    /// "desktop", "server" or "phone".
+    pub kind: String,
+    pub version: String,
+    /// The device's lasting machine id (the same as its master's hello says).
+    pub machine: String,
+    /// When the site last saw it, and when it signed in (unix seconds; 0 unknown).
+    pub seen: i64,
+    pub signed_in: i64,
+    /// Seen by the site within `ONLINE_FOR`.
+    pub online: bool,
+    /// This device itself (always first).
+    pub this: bool,
+    /// The id of a server entry on this machine that reaches it already (a pairing), if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+}
+
+/// The server entry (pairing) on this machine that is the same computer as a device: the same machine id, or for an
+/// entry that never said its machine id, the same name.
+pub fn server_for(servers: &[Value], machine: &str, name: &str) -> Option<String> {
+    let id = |s: &Value| s["id"].as_str().unwrap_or("").to_string();
+    let field = |s: &Value, k: &str| s[k].as_str().unwrap_or("").trim().to_string();
+    if !machine.is_empty()
+        && let Some(s) = servers.iter().find(|s| field(s, "machineId") == machine)
+    {
+        return Some(id(s));
+    }
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    servers
+        .iter()
+        .find(|s| field(s, "machineId").is_empty() && field(s, "name").eq_ignore_ascii_case(name))
+        .map(id)
+}
+
+/// Your devices from the site's list (`v`, GET devices) and what this device trusts: this device first, then the
+/// others by name. `servers` is this machine's server list (to note an existing pairing); `now` in unix seconds.
+pub fn build(v: &Value, trust: &Trust, servers: &[Value], now: i64) -> Vec<Device> {
+    let trusted = |k: &str| !k.is_empty() && (k == trust.me || trust.keys.contains_key(k));
+    let keys: std::collections::HashMap<String, String> =
+        rows(v).into_iter().map(|r| (r.id, r.sign_key)).collect();
+    let num = |r: &Value, k: &str| r[k].as_i64().unwrap_or(0);
+    let text = |r: &Value, k: &str| r[k].as_str().unwrap_or("").trim().to_string();
+    let mut out: Vec<Device> = v
+        .as_array()
+        .map(|a| a.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|r| {
+            let id = text(r, "id");
+            let this = r["this"].as_bool().unwrap_or(false);
+            // This device is on its own list as itself; another only with a key it trusts.
+            if id.is_empty() || !(this || keys.get(&id).is_some_and(|k| trusted(k))) {
+                return None;
+            }
+            let (name, machine, seen) = (text(r, "name"), text(r, "machine"), num(r, "seen"));
+            Some(Device {
+                server: if this {
+                    None
+                } else {
+                    server_for(servers, &machine, &name)
+                },
+                id,
+                system: text(r, "system"),
+                kind: text(r, "kind"),
+                version: text(r, "version"),
+                signed_in: num(r, "signed_in"),
+                online: this || (seen > 0 && now - seen <= ONLINE_FOR),
+                seen,
+                this,
+                machine,
+                name,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        b.this
+            .cmp(&a.this)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    out
+}
+
+/// What the master keeps: the last list (None until the first look) and whether a first look was started.
+#[derive(Debug, Default)]
+pub struct Kept {
+    pub list: Option<Vec<Device>>,
+    pub asked: bool,
+}
+
+/// The server entry to open one of your devices by (its site id), or why it cannot be opened. For now a device is
+/// opened through an existing pairing with it (matched against this machine's server list as it is now);
+/// PLAN-ACCOUNT-DEVICES 6 fills in the link by device keys (sealed relay sessions between devices of one account), and
+/// then any of your devices opens without a pairing.
+pub fn open(list: &[Device], servers: &[Value], id: &str) -> Result<String, String> {
+    let d = list
+        .iter()
+        .find(|d| d.id == id)
+        .ok_or("That device is not one of yours (or the list is not read yet).")?;
+    if d.this {
+        return Err("That is this computer.".into());
+    }
+    server_for(servers, &d.machine, &d.name).ok_or_else(|| {
+        let name = if d.name.is_empty() {
+            "That device"
+        } else {
+            d.name.as_str()
+        };
+        format!("{name} is not reachable yet.")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device_trust::Known;
+    use serde_json::json;
+
+    const NOW: i64 = 1_800_000_000;
+
+    fn trust() -> Trust {
+        let mut t = Trust {
+            me: "k-me".into(),
+            uid: "7".into(),
+            ..Default::default()
+        };
+        for k in ["k-mac", "k-win"] {
+            t.keys.insert(k.into(), Known::default());
+        }
+        t
+    }
+
+    fn row(id: &str, name: &str, key: &str, machine: &str, seen: i64, this: bool) -> Value {
+        json!({"id": id, "name": name, "system": "Linux", "kind": "desktop", "version": "0.1.117",
+            "machine": machine, "seen": seen, "signed_in": 5, "signKey": key, "sealKey": "s", "this": this})
+    }
+
+    fn site() -> Value {
+        json!([
+            row("s-3", "windows-pc", "k-win", "m-win", NOW - 3600, false),
+            row("s-1", "Zorin", "k-me", "m-zorin", NOW, true),
+            row("s-2", "Mac-mini", "k-mac", "m-mac", NOW - 60, false),
+            row("s-4", "Stranger", "k-other", "m-other", NOW, false),
+            row("p-5", "phone", "", "m-phone", NOW, false),
+        ])
+    }
+
+    #[test]
+    fn trusted_and_listed_are_yours_this_first_then_by_name() {
+        let got = build(&site(), &trust(), &[], NOW);
+        let ids: Vec<&str> = got.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, ["s-1", "s-2", "s-3"]);
+        assert!(got[0].this);
+        assert_eq!(got[1].name, "Mac-mini");
+        assert_eq!(got[1].machine, "m-mac");
+        assert_eq!(got[1].signed_in, 5);
+    }
+
+    #[test]
+    fn listed_but_not_trusted_is_not_yours() {
+        let got = build(&site(), &trust(), &[], NOW);
+        assert!(got.iter().all(|d| d.id != "s-4" && d.id != "p-5"));
+        // A trusted key the site no longer lists is not shown either: the list is the site's AND trust.
+        let mut t = trust();
+        t.keys.insert("k-gone".into(), Known::default());
+        assert_eq!(build(&site(), &t, &[], NOW).len(), 3);
+        // Nothing trusted yet (a new device): only itself.
+        let t = Trust {
+            me: "k-me".into(),
+            ..Default::default()
+        };
+        let got = build(&site(), &t, &[], NOW);
+        assert_eq!(got.len(), 1);
+        assert!(got[0].this);
+    }
+
+    #[test]
+    fn online_is_seen_recently() {
+        let got = build(&site(), &trust(), &[], NOW);
+        let by = |id: &str| got.iter().find(|d| d.id == id).unwrap().clone();
+        assert!(by("s-1").online, "this device is online");
+        assert!(by("s-2").online, "seen a minute ago");
+        assert!(!by("s-3").online, "seen an hour ago");
+        let never = build(
+            &json!([
+                row("s-1", "Zorin", "k-me", "", NOW, true),
+                row("s-2", "Mac", "k-mac", "", 0, false)
+            ]),
+            &trust(),
+            &[],
+            NOW,
+        );
+        assert!(!never[1].online, "never seen");
+    }
+
+    #[test]
+    fn a_paired_machine_is_noted_on_its_device_and_paired_only_stays_out() {
+        let servers = vec![
+            json!({"id": "srv-mac", "name": "Mac", "machineId": "m-mac", "target": "relay"}),
+            json!({"id": "srv-win", "name": "Windows-PC", "target": "relay"}),
+            json!({"id": "srv-friend", "name": "Friend", "machineId": "m-friend", "target": "relay"}),
+        ];
+        let got = build(&site(), &trust(), &servers, NOW);
+        let by = |id: &str| got.iter().find(|d| d.id == id).unwrap().clone();
+        assert_eq!(
+            by("s-2").server.as_deref(),
+            Some("srv-mac"),
+            "by machine id"
+        );
+        assert_eq!(
+            by("s-3").server.as_deref(),
+            Some("srv-win"),
+            "by name when no machine id"
+        );
+        assert_eq!(by("s-1").server, None, "this device has no pairing");
+        // The friend's machine is paired only: not one of yours.
+        assert!(
+            got.iter()
+                .all(|d| d.server.as_deref() != Some("srv-friend"))
+        );
+        assert_eq!(got.len(), 3);
+    }
+
+    #[test]
+    fn name_match_never_overrides_another_machine_id() {
+        let servers = vec![json!({"id": "x", "name": "Mac-mini", "machineId": "m-elsewhere"})];
+        assert_eq!(server_for(&servers, "m-mac", "Mac-mini"), None);
+        assert_eq!(server_for(&servers, "", ""), None);
+    }
+
+    #[test]
+    fn open_uses_a_pairing_or_says_not_reachable_yet() {
+        let servers = vec![json!({"id": "srv-mac", "machineId": "m-mac"})];
+        // The list was read before the pairing was made: opening looks at the server list as it is now.
+        let list = build(&site(), &trust(), &[], NOW);
+        assert_eq!(open(&list, &servers, "s-2").unwrap(), "srv-mac");
+        assert_eq!(
+            open(&list, &servers, "s-3").unwrap_err(),
+            "windows-pc is not reachable yet."
+        );
+        assert!(open(&list, &servers, "s-1").is_err(), "this computer");
+        assert!(open(&list, &servers, "s-4").is_err(), "not one of yours");
+    }
+
+    #[test]
+    fn the_window_gets_camel_case() {
+        let list = build(&site(), &trust(), &[], NOW);
+        let v = serde_json::to_value(&list[1]).unwrap();
+        assert_eq!(v["signedIn"], 5);
+        assert_eq!(v["online"], true);
+        assert!(v.get("server").is_none());
+    }
+}

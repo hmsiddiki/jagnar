@@ -36,6 +36,8 @@ import { terminals } from "./terminals.svelte";
 import { gate } from "./gate.svelte";
 import { settings, type MasterSettings } from "./settings.svelte";
 import { nameProblem, pickColor, uniqueName } from "$lib/machineNames";
+import { accountDevices } from "./accountDevices.svelte";
+import type { AccountDevice } from "$lib/accountDevices";
 
 /** Waits between tries to reach a lost machine (seconds); the last one repeats. */
 export const RETRY_WAITS = [2, 4, 8, 15, 30];
@@ -80,6 +82,8 @@ export interface WatchEvent {
   /** S3: this server's connection moved to a direct link (direct) or back to the relay. */
   road?: string;
   direct?: boolean;
+  /** PLAN-ACCOUNT-DEVICES 5 (This PC's master only): your devices' list changed. */
+  accountDevices?: AccountDevice[];
 }
 
 /**
@@ -579,6 +583,8 @@ class MastersStore {
           const ch = new Channel<WatchEvent>();
           ch.onmessage = (e) => void this.#thisPcWatched(e);
           const states = await callThisPc<Record<string, MasterStatus>>("remote_watch", { onEvent: ch });
+          // Your devices (PLAN-ACCOUNT-DEVICES 5): read now, their changes come on the same stream.
+          void accountDevices.load();
           await Promise.all(Object.entries(states).map(([id, st]) => this.#thisPcState(id, st)));
           return;
         } catch {
@@ -641,6 +647,7 @@ class MastersStore {
 
   /** One of This PC's servers came or went, as This PC's master says. */
   async #thisPcWatched(e: WatchEvent): Promise<void> {
+    if (e.accountDevices) return accountDevices.set(e.accountDevices);
     if (e.road) return this.#road(e.road, !!e.direct);
     const id = e.connected ?? e.closed;
     if (!id) return;
