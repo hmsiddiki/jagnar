@@ -2,8 +2,8 @@
   /**
    * PLAN-ASSISTANT 6c (owner 2026-12-20): the assistant as a layer in the main window over the right side (plan and
    * console), instead of a tab in the console. No extra window, no extra web process. Its size follows what goes on
-   * (rules in $lib/assistant/layer.ts): Full (the whole right side, glass with the plan faintly behind while the voice
-   * is quiet, solid while it talks or works), Docked (console size, bottom right), Mini (a corner card: orb and one
+   * (rules in $lib/assistant/layer.ts): Full (the whole right side, always solid: nothing behind shows through,
+   * owner 2026-12-23), Docked (console size, bottom right), Mini (a corner card: orb and one
    * line, a click grows it), Hidden. It never covers the place being typed in and never takes the keyboard. Owner 2026-12-22: no click goes through it
    * and no click on it shrinks it (the plan's buttons showed through the glass and a click there shrank the face); it
    * gets smaller only by its own buttons or by voice. Full screen: a toggle button, Esc or the voice leaves it. A size picked with its own buttons
@@ -70,9 +70,6 @@
   );
 
   let size = $derived(layer.size);
-  /** The voice is busy (listening, thinking, talking, working): the layer is solid then. */
-  let solid = $derived(!["idle", "off", "muted", "setup", "starting"].includes(mode));
-  let glass = $derived(size === "full" && !solid);
   // Docked covers the console below its own bar (its tabs and buttons stay in reach).
   let dockH = $derived(Math.max(160, (consoleHeight || 290) - 34));
   let askScreen = $derived(size === "mini" && layer.monitors > 1 && settings.value.assistantOtherScreen === "");
@@ -153,7 +150,6 @@
   <div
     class="layer {size}"
     class:high={layer.spot === "high"}
-    class:glass
     class:screen={layer.screenFull}
     style:--dock-h="{dockH}px"
     style:--strip-end="{toolsW ? toolsW + 22 : 18}px"
@@ -204,7 +200,6 @@
         talker={voice.talkerNow}
         showTasks={size === "full"}
         compact={size === "docked"}
-        {glass}
         corners
         onopen={openPlace}
       >
@@ -320,11 +315,6 @@
       right 0.35s ease,
       bottom 0.35s ease,
       border-radius 0.35s ease;
-  }
-
-  /* Glass: the plan shows faintly behind; clicks never go through to it (owner 2026-12-22). */
-  .layer.glass {
-    background: transparent;
   }
 
   /* Full screen: the face fills the whole window, which fills the screen. */

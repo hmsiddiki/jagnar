@@ -26,7 +26,6 @@
     run,
     showTasks = true,
     compact = false,
-    glass = false,
     corners = false,
     empty,
     talker = "",
@@ -45,8 +44,6 @@
     showTasks?: boolean;
     /** The panel: smaller type and gaps. */
     compact?: boolean;
-    /** Glass (the main window's layer while the voice is quiet): see-through, clicks go through except on panels. */
-    glass?: boolean;
     /** The main window's layer: the widgets sit in the bottom left corner, off the face (the own window has room
      *  around the face, so there they stay in the middle of the left side). */
     corners?: boolean;
@@ -108,7 +105,6 @@
   class="stage fit-{fit}"
   class:compact
   class:busy
-  class:glass
   class:corners
   class:slim
   bind:clientWidth={w}
@@ -248,21 +244,6 @@
     font:
       13px/1.45 system-ui,
       sans-serif;
-  }
-
-  .stage.glass {
-    background:
-      radial-gradient(ellipse at 50% 45%, rgba(11, 24, 32, 0.55), rgba(3, 6, 8, 0.82) 72%),
-      repeating-linear-gradient(0deg, rgba(95, 212, 255, 0.04) 0 1px, transparent 1px 32px),
-      repeating-linear-gradient(90deg, rgba(95, 212, 255, 0.04) 0 1px, transparent 1px 32px);
-    backdrop-filter: blur(2px);
-    pointer-events: none;
-  }
-
-  .stage.glass section,
-  .stage.glass .credits,
-  .stage.glass :global(button) {
-    pointer-events: auto;
   }
 
   .stage.compact {
@@ -771,9 +752,5 @@
 
   button.chip:hover {
     border-color: rgba(240, 168, 64, 0.7);
-  }
-
-  .stage.glass .chip {
-    pointer-events: auto;
   }
 </style>
