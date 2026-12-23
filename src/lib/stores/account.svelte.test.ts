@@ -123,3 +123,36 @@ describe("your devices (O1-D)", () => {
     expect(account.devices).toEqual([]);
   });
 });
+
+describe("two-step sign-in (account devices step 12)", () => {
+  it("reads it per machine, and keeps an unknown answer quiet", async () => {
+    answers["vps account_two_step"] = { on: true, backupLeft: 9, manage: "https://jagnar.com/account/two-step" };
+    await account.loadTwoStep("vps");
+    expect(account.twoStep).toEqual({ on: true, backupLeft: 9, manage: "https://jagnar.com/account/two-step" });
+    switcher.shown = null;
+    expect(account.twoStep, "This PC's account is asked on its own").toBeNull();
+    switcher.shown = "vps";
+    answers["vps account_two_step"] = new Error("The site's answer was not understood.");
+    await account.loadTwoStep("vps");
+    expect(account.twoStep).toBeNull();
+    expect(account.error).toBe("");
+    answers["vps account_two_step"] = { enabled: 1 };
+    await account.loadTwoStep("vps");
+    expect(account.twoStep, "an answer without on/off is not taken for off").toBeNull();
+  });
+
+  it("signed out on the website: the account goes and says why; signing out forgets the state", async () => {
+    answers["vps account_finish"] = owner;
+    answers["vps account_begin"] = { url: "u", state: "st" };
+    await account.signIn("vps");
+    answers["vps account_two_step"] = new Error("Signed out by the site: Authentication failed.");
+    await account.loadTwoStep("vps");
+    expect(account.accountOn("vps")).toBeNull();
+    expect(account.error).toMatch(/Signed out by the site/);
+    answers["vps account_two_step"] = { on: false, backupLeft: 0, manage: "https://jagnar.com/account/two-step" };
+    await account.loadTwoStep("vps");
+    expect(account.twoStep?.on).toBe(false);
+    await account.signOut("vps");
+    expect(account.twoStep).toBeNull();
+  });
+});

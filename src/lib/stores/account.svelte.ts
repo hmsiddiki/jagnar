@@ -37,6 +37,15 @@ export interface Device {
   this: boolean;
 }
 
+/** PLAN-ACCOUNT-DEVICES 12: two-step sign-in (an authenticator app code) of the account, as jagnar.com tells it. */
+export interface TwoStep {
+  on: boolean;
+  /** Unused backup codes (0 while off). */
+  backupLeft: number;
+  /** The site's page to turn it on or off. */
+  manage: string;
+}
+
 interface Begun {
   url: string;
   state: string;
@@ -121,6 +130,7 @@ class AccountStore {
       if (!machine) gateForget();
       this.#set(machine, null);
       this.#devices = { ...this.#devices, [key(machine)]: [] };
+      this.#twoStep = { ...this.#twoStep, [key(machine)]: null };
     } catch (e) {
       this.#errors = { ...this.#errors, [key(machine)]: errorText(e) };
     }
@@ -174,6 +184,28 @@ class AccountStore {
   /** Signs another device out (this one signs out with signOut). */
   async signOutDevice(id: string, machine: string | null = switcher.shown): Promise<void> {
     await this.#devicesCall(machine, "account_device_sign_out", { id });
+  }
+
+  // ---------------------------------------------------------------- PLAN-ACCOUNT-DEVICES 12: two-step sign-in
+
+  #twoStep = $state<Record<string, TwoStep | null>>({});
+
+  /** Two-step sign-in of the shown machine's account; null while not known (an older site, offline, signed out). */
+  get twoStep(): TwoStep | null {
+    return this.#twoStep[key(switcher.shown)] ?? null;
+  }
+
+  /** Asks the machine's sign-in whether two-step is on. Quiet when it cannot tell; signed out by the site: as above. */
+  async loadTwoStep(machine: string | null = switcher.shown): Promise<void> {
+    const k = key(machine);
+    try {
+      const t = await callOn<TwoStep>(machine, "account_two_step", {});
+      this.#twoStep = { ...this.#twoStep, [k]: t && typeof t.on === "boolean" ? t : null };
+    } catch (e) {
+      const why = errorText(e);
+      this.#twoStep = { ...this.#twoStep, [k]: null };
+      if (why.startsWith("Signed out by the site")) this.#set(machine, null, why);
+    }
   }
 }
 

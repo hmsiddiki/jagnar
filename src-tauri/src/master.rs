@@ -686,6 +686,11 @@ impl Master {
                 let (site, client) = crate::account::home();
                 to(self.accounts.me_at(&site, &client))
             }
+            // PLAN-ACCOUNT-DEVICES 12: whether two-step sign-in is on for the account, and the site's page for it.
+            "account_two_step" => {
+                let (site, client) = crate::account::home();
+                to(self.accounts.two_step(&site, &client))
+            }
             "account_sign_out" => {
                 let (site, client) = crate::account::home();
                 let out = self.accounts.sign_out(&site, &client);
