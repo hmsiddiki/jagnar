@@ -44,3 +44,21 @@ mod tests {
         assert!(read_pairing_code("K7QF".into()).is_err());
     }
 }
+
+#[cfg(test)]
+mod version_tests {
+    /// The version the phone reports to jagnar.com is the core's: it must be the app's own (pubspec `version:`
+    /// without the build number), or the device list shows a version that was never released.
+    #[test]
+    fn the_core_version_is_the_apps_version() {
+        let pubspec =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../pubspec.yaml"))
+                .unwrap();
+        let app = pubspec
+            .lines()
+            .find_map(|l| l.strip_prefix("version:"))
+            .map(|v| v.trim().split('+').next().unwrap_or("").to_string())
+            .unwrap();
+        assert_eq!(super::core_version(), app);
+    }
+}
