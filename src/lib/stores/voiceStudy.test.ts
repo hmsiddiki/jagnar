@@ -81,7 +81,8 @@ beforeEach(() => {
   voice.history = [];
   voice.pending = null;
   voice.endFinds();
-  voice.status = null;
+  // One model talks and decides here (PLAN-VOICE-HANDS 39: the paid talker's reviewer is switched off).
+  voice.status = { running: false, settings: { claude_review_model: "off", decide_here: false } } as never;
   voice.have = { nvidiaKey: false, claude: true, models: [] } as never;
 });
 

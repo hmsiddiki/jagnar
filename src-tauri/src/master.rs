@@ -2420,7 +2420,7 @@ impl Master {
                     &s(args, "words"),
                     &s(args, "language"),
                     &from,
-                    &crate::voice::claude_talk_model(&self.voice_settings()),
+                    &crate::voice::claude_model_asked(&s(args, "claudeModel"), &self.voice_settings()),
                     &tell,
                 )?;
                 // Bit by bit: every place the look touched goes into the index for the next look.
@@ -2507,7 +2507,7 @@ impl Master {
                 &self.dir,
                 &s(args, "system"),
                 &s(args, "prompt"),
-                &crate::voice::claude_talk_model(&self.voice_settings()),
+                &crate::voice::claude_model_asked(&s(args, "claudeModel"), &self.voice_settings()),
             )),
             // S2: the voice was woken; its thinking session starts while the user talks.
             "voice_warm" => {
@@ -2517,7 +2517,7 @@ impl Master {
                     std::thread::spawn(move || crate::voice_think::warm_local(&url, &model));
                 } else if crate::voice_think::possible() {
                     let (dir, system) = (self.dir.clone(), s(args, "system"));
-                    let model = crate::voice::claude_talk_model(&self.voice_settings());
+                    let model = crate::voice::claude_model_asked(&s(args, "claudeModel"), &self.voice_settings());
                     std::thread::spawn(move || crate::voice_think::warm_up(&dir, &system, &model));
                 }
                 Ok(Value::Null)
@@ -2742,7 +2742,7 @@ impl Master {
                 } else if local {
                     crate::voice_think::answer_local(&s(args, "url"), &s(args, "model"), &system, &prompt, &mut speak_so_far)
                 } else {
-                    let model = crate::voice::claude_talk_model(&self.voice_settings());
+                    let model = crate::voice::claude_model_asked(&s(args, "claudeModel"), &self.voice_settings());
                     crate::voice_think::answer(&self.dir, &system, &model, &prompt, &mut speak_so_far)
                 }?;
                 if started {

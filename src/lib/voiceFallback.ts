@@ -13,8 +13,9 @@ export const TALKER_ORDER: Talker[] = ["cloudflare", "nemotron", "free", "local"
 /** The judges, in order: the cleverest free one, then the paid agent last. */
 export const JUDGE_ORDER: Talker[] = ["gemini", "claude"];
 
-/** A model's role in a voice turn: it talks, or it decides. */
-export type Role = "talk" | "judge";
+/** A model's role in a voice turn: it talks, or it decides; "review" is the paid agent's reviewer deciding a light
+ * paid talker's action (PLAN-VOICE-HANDS 39: only that agent's reviewer model, never a free one). */
+export type Role = "talk" | "judge" | "review";
 
 /** How long a talker that failed is skipped before it is tried again. */
 export const SKIP_MS = 5 * 60_000;

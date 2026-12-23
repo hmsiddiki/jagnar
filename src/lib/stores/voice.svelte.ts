@@ -155,6 +155,9 @@ export type VoiceSettings = {
   /** The Claude model "claude" talks with through Claude Code ("" = Claude Code's quick model, as before). Offered in
    * Settings, Voice; never switched by Jagnar itself. */
   claude_talk_model?: string;
+  /** PLAN-VOICE-HANDS 39: the model that reviews a light paid talker's actions ("" = the agent's reviewer, Opus for
+   * Claude Code; REVIEW_OFF = none, the light talker acts alone as the user chose). Never switched by Jagnar. */
+  claude_review_model?: string;
   /** Where real jobs go: "auto" (the paid agent when there is one and its limit allows, else a free agent the user
    * set up), "paid", "free", or "same" (all on the voice's own model). */
   worker?: Worker;
@@ -658,6 +661,39 @@ export function strengthIdOf(
   if (t === "cloudflare") return s?.cf_model?.trim() || CLOUDFLARE_TALK;
   if (t === "local") return s?.thinker_model?.trim() || NEMOTRON_LOCAL;
   return firstFree;
+}
+
+/** "Reviewed by: Off" (Settings, Voice, Paid). */
+export const REVIEW_OFF = "off";
+
+/**
+ * PLAN-VOICE-HANDS 39: the model that reviews the paid talker's actions, or "" when it acts alone: a strong talker
+ * (Sonnet, Opus, Fable, picked by hand) and a reviewer switched off act alone; else the reviewer picked in Settings,
+ * Voice, else the agent's reviewer role. A reviewer that is the talker itself is no review.
+ */
+export function paidReviewerOf(
+  s: Pick<VoiceSettings, "claude_review_model"> | undefined,
+  talkerModel: string,
+  roleReviewer: string,
+  talkerStrong: boolean,
+): string {
+  const pick = s?.claude_review_model?.trim() ?? "";
+  if (pick === REVIEW_OFF || talkerStrong) return "";
+  const reviewer = pick || roleReviewer;
+  return reviewer && reviewer !== talkerModel ? reviewer : "";
+}
+
+/** What the review did with the talker's action, for the voice log: the same action approved, another one in its
+ * place corrected, or no action at all (an answer, a question) stopped. */
+export function reviewDecision(talkerRaw: string, reviewRaw: string): "approved" | "corrected" | "stopped" {
+  const a = parseReply(talkerRaw);
+  const b = parseReply(reviewRaw);
+  if (["answer", "ask", "ignore", "fail"].includes(b.do)) return "stopped";
+  const key = (r: VoiceReply) => {
+    const x = r as unknown as Record<string, unknown>;
+    return JSON.stringify(["do", "act", "target", "action", "message", "goal"].map((k) => String(x[k] ?? "")));
+  };
+  return key(a) === key(b) ? "approved" : "corrected";
 }
 
 /** A turn's words for the short strength check: the voice's own turn, with nothing else open. */
@@ -1662,7 +1698,12 @@ class Voice {
     };
     later(true);
     try {
-      return await callThisPc<{ say: string }>("voice_look", { question, words: words || question, language });
+      return await callThisPc<{ say: string }>("voice_look", {
+        question,
+        words: words || question,
+        language,
+        claudeModel: this.#paidTalkModel(),
+      });
     } finally {
       clearTimeout(timer);
       this.working = "";
@@ -1906,7 +1947,11 @@ class Voice {
     // The warm session is started when the talker or the judge is the paid agent or the model on this computer.
     const s = this.status?.settings;
     if ([talkerOf(s, this.have), judgeOf(s, this.#talkHave, this.#strong)].some((t) => t === "claude" || t === "local"))
-      void callThisPc<void>("voice_warm", { system: VOICE_SYSTEM, ...this.#thinker() }).catch(() => {});
+      void callThisPc<void>("voice_warm", {
+        system: VOICE_SYSTEM,
+        claudeModel: this.#paidTalkModel(),
+        ...this.#thinker(),
+      }).catch(() => {});
     // S5: the meaning model loads and reads the choices while the user is still talking.
     if (this.status?.settings.decide_here !== false)
       void callThisPc<void>("voice_meaning_warm", { choices: meaningChoices(actionsForVoice(), !!this.unsaid) }).catch(
@@ -2004,6 +2049,18 @@ class Voice {
     return { ...gradeOf(id, strengthRelease.rows, s?.strength_checks), id };
   }
 
+  /** The Claude model the voice talks with: the one picked, else the agent's talker role, else Claude Code's quick one. */
+  #paidTalkModel(): string {
+    return strengthIdOf("claude", this.status?.settings, "", paidAgent()?.voiceRoles?.talker ?? "");
+  }
+
+  /** PLAN-VOICE-HANDS 39: who reviews the paid talker's actions now ("" = the paid agent does not talk, or acts alone). */
+  paidReviewer(): string {
+    const s = this.status?.settings;
+    if (talkerOf(s, this.have) !== "claude") return "";
+    return paidReviewerOf(s, this.#paidTalkModel(), paidAgent()?.voiceRoles?.reviewer ?? "", this.#strong("claude"));
+  }
+
   /** Whether a talker decides by itself when picked by hand (not yet graded counts as light: it gets a judge). */
   #strong = (t: Talker): boolean => this.gradeFor(t).grade === "strong";
 
@@ -2061,7 +2118,7 @@ class Voice {
     if (t === "gemini") return GEMINI_TALK;
     if (t === "local") return this.#localModel();
     if (t === "free") return this.lastFreeModel;
-    if (t === "claude") return this.status?.settings.claude_talk_model?.trim() || "";
+    if (t === "claude") return role === "review" ? this.paidReviewer() : this.#paidTalkModel();
     return "";
   }
 
@@ -2134,13 +2191,20 @@ class Voice {
       const ms = Date.now() - started;
       return { raw, spoken: false, firstWordsMs: ms, totalMs: ms };
     }
+    // PLAN-VOICE-HANDS 39: the reviewer is one question to the same agent with its own model (the warm session stays
+    // with the talker's model); its decision is said after it is checked, never while written.
+    if (t === "claude" && role === "review") {
+      const raw = await callThisPc<string>("voice_think", { system, prompt, claudeModel: this.paidReviewer() });
+      const ms = Date.now() - started;
+      return { raw, spoken: false, firstWordsMs: ms, totalMs: ms };
+    }
     return callThisPc<{ raw: string; spoken: boolean; firstWordsMs: number; totalMs: number }>("voice_answer", {
       system,
       prompt,
       id,
       thenListen,
       quiet,
-      ...(t === "local" ? { via: "local", model: this.#localModel() } : {}),
+      ...(t === "local" ? { via: "local", model: this.#localModel() } : { claudeModel: this.#paidTalkModel() }),
     });
   }
 
@@ -2226,6 +2290,8 @@ class Voice {
    * (`project` = the allowed models) only goes to allowed ones, the judge first when the chosen one is not allowed.
    */
   #chain(role: Role, project?: readonly Talker[]): Talker[] {
+    // PLAN-VOICE-HANDS 39: a paid talker's action is reviewed by its own agent's reviewer only, never a free model.
+    if (role === "review") return !project || project.includes("claude") ? ["claude"] : [];
     const s = this.status?.settings;
     const judge = judgeOf(s, this.#talkHave, this.#strong);
     const chain = talkChain(role === "talk" ? talkerOf(s, this.have) : judge, this.#can(role), role);
@@ -2478,7 +2544,7 @@ class Voice {
       return this.respond(text, place, chat, now, "", "", foundLine(known));
     }
     // The talker already said its line when it passed the turn on.
-    if (this.lastJudge !== "decided") void this.speak(r.say || "Give me a moment.", false).catch(() => {});
+    if (!this.lastJudge.startsWith("decided")) void this.speak(r.say || "Give me a moment.", false).catch(() => {});
     const found = findResultOf(
       await callThisPc<unknown>("voice_find", { name: r.name, kind: r.kind }).catch(() => null),
       r.name,
@@ -2639,7 +2705,9 @@ class Voice {
     // A talker not allowed hands the whole turn to the judge (or the next allowed model), said once a talk; with no
     // allowed model able to answer, the turn is answered without the details (`bare`), and that is said once too.
     const st = this.status?.settings;
-    let split = talkerOf(st, this.have) !== judgeOf(st, this.#talkHave, this.#strong);
+    // PLAN-VOICE-HANDS 39: a light paid talker with a reviewer splits too: its actions go to the reviewer.
+    const reviewer = this.paidReviewer();
+    let split = !!reviewer || talkerOf(st, this.have) !== judgeOf(st, this.#talkHave, this.#strong);
     let known: FoundItem[] = this.known;
     let project: Talker[] | undefined;
     if (!bare && carriesProject(known, foundNow)) {
@@ -2755,7 +2823,8 @@ The user says now: ${text}${
             this.timing = [...this.timing.slice(-9), { firstWordsMs: a.firstWordsMs ?? a.totalMs, totalMs: a.totalMs }];
           const first = parseReply(raw);
           if (spoken || first.do !== "answer" || !isEcho(text, first.say)) break;
-          if (tries === 1) raw = JSON.stringify({ meant: "talk", do: "answer", say: "Sorry, I lost that. Say it once more?" });
+          if (tries === 1)
+            raw = JSON.stringify({ meant: "talk", do: "answer", say: "Sorry, I lost that. Say it once more?" });
         }
         // Enforced here, not trusted to the model: a talker reply that is not plain talk is never run; the same turn goes
         // to the judge with the whole case, and the judge's reply is run and spoken as it is.
@@ -2763,10 +2832,11 @@ The user says now: ${text}${
           const line = passLine(raw);
           // A talker that spoke while it wrote has said its line already ("Let me check"): nothing more before the judge.
           if (!spoken) void this.speak(line, false, `t${turn}-p${Date.now()}`).catch(() => {});
+          const talkerRaw = raw;
           const j = await this.#judgeTurn(prompt, turn, judgeNote(line), "passed it on", project);
           raw = j.raw;
           spoken = j.spoken;
-          this.lastJudge = "decided";
+          this.lastJudge = reviewer ? `decided, review ${reviewDecision(talkerRaw, raw)}` : "decided";
         } else if (split) {
           // PLAN-VOICE-HANDS 15: the talker kept the turn but its reply shows trouble (the user corrects it or repeats,
           // it is not sure, or plain talk says something was done): the judge answers instead, its answer replaces the
@@ -2832,7 +2902,7 @@ The user says now: ${text}${
       true,
       false,
       true,
-      "judge",
+      this.paidReviewer() ? "review" : "judge",
       project,
     );
     // PLAN-VOICE-HANDS 16: what the judge wrote down for next time is kept (a failure to keep it is never in the way).
@@ -3347,7 +3417,13 @@ export function talkerKeeps(raw: string, routed: VoiceReply): boolean {
   // Windows log 2026-12-23: a small talker answered "tell the chat to check it" with "Got it, let me check" twice and
   // nothing was sent, whatever its rules said. Enforced here: only a reply the talker marked plain talk is kept; an
   // unmarked one (or plain text) goes to the judge.
-  if (!v || String(v.meant ?? "").trim().toLowerCase() !== "talk") return false;
+  if (
+    !v ||
+    String(v.meant ?? "")
+      .trim()
+      .toLowerCase() !== "talk"
+  )
+    return false;
   return TALK_DOS.has(String(v.do ?? "")) && TALK_DOS.has(routed.do);
 }
 
@@ -3475,7 +3551,8 @@ export function parseReply(raw: string): VoiceReply {
       if (v.do === "lesson_end")
         return { do: "lesson_end", name: typeof v.name === "string" ? v.name.trim() : "", say };
       if (v.do === "lesson_cancel") return { do: "lesson_cancel", say };
-      if (v.do === "confirm" && typeof v.yes === "boolean") return say ? { do: "confirm", yes: v.yes, say } : { do: "confirm", yes: v.yes };
+      if (v.do === "confirm" && typeof v.yes === "boolean")
+        return say ? { do: "confirm", yes: v.yes, say } : { do: "confirm", yes: v.yes };
       if (v.do === "pick" && typeof v.answer === "string" && v.answer.trim())
         return { do: "pick", answer: v.answer.trim() };
       const query = typeof v.query === "string" ? v.query.trim() : "";

@@ -763,6 +763,23 @@ pub fn claude_talk_model(settings: &Value) -> String {
     }
 }
 
+/// The Claude model a voice call names (the talker or the reviewer, worked out in the window from the agent's roles),
+/// else the one chosen in Settings, Voice, else Claude Code's quick model. Only a model name is taken: letters, digits,
+/// "-", ".", "_" and ":", not starting with "-" (it goes to `--model`).
+pub fn claude_model_asked(asked: &str, settings: &Value) -> String {
+    let m = asked.trim();
+    let ok = !m.is_empty()
+        && m.len() <= 64
+        && !m.starts_with('-')
+        && m.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | ':'));
+    if ok {
+        m.to_string()
+    } else {
+        claude_talk_model(settings)
+    }
+}
+
 /// The voice settings with their defaults filled in.
 pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
     let mut v = json!({
@@ -837,6 +854,9 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
     // The Claude model the voice talks with through Claude Code ("" = Claude Code's quick model, "haiku"). Offered in
     // Settings, Voice; never switched by Jagnar itself.
     v["claude_talk_model"] = json!("");
+    // PLAN-VOICE-HANDS 39: the model that reviews a light paid talker's actions ("" = the agent's reviewer, Opus for
+    // Claude Code; "off" = none, the user's choice). Never switched by Jagnar itself.
+    v["claude_review_model"] = json!("");
     if let Some(Value::Object(saved)) = all.get(SETTINGS_KEY) {
         for (k, val) in saved {
             v[k] = val.clone();
@@ -1574,6 +1594,21 @@ mod tests {
             claude_talk_model(&json!({"claude_talk_model": " claude-haiku-5-5 "})),
             "claude-haiku-5-5"
         );
+        assert_eq!(
+            v["claude_review_model"], "",
+            "Automatic: the agent's reviewer"
+        );
+        // A model named by the window wins; anything that is not a model name falls back to the setting.
+        assert_eq!(
+            claude_model_asked(" claude-opus-5-6 ", &v),
+            "claude-opus-5-6"
+        );
+        assert_eq!(claude_model_asked("", &v), "haiku");
+        assert_eq!(
+            claude_model_asked("--dangerously-skip-permissions", &v),
+            "haiku"
+        );
+        assert_eq!(claude_model_asked("opus; rm -rf", &v), "haiku");
         // What was saved comes back as saved (a restart reads the same settings row).
         let mut all = serde_json::Map::new();
         all.insert(

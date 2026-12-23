@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@tauri-apps/api/core", () => ({ Channel: class {}, invoke: vi.fn() }));
 vi.mock("$lib/remote", () => ({ callThisPc: vi.fn(), onThisPcLinkEnd: vi.fn() }));
@@ -9,6 +9,11 @@ vi.mock("$lib/stores/runner.svelte", () => ({ runner: { running: false } }));
 
 const { callThisPc } = await import("$lib/remote");
 const { voice, VOICE_SYSTEM, searchLine, yesNoOf, namesOf } = await import("./voice.svelte");
+
+// One model talks and decides here (PLAN-VOICE-HANDS 39: the paid talker's reviewer is switched off).
+beforeEach(() => {
+  voice.status = { running: false, settings: { claude_review_model: "off", decide_here: false } } as never;
+});
 
 /** The model's replies in turn; the prompts it was given are kept. */
 function model(replies: string[]): string[] {
@@ -61,7 +66,11 @@ describe("go on after an answer that was said in full (Mac 2026-12-05)", () => {
 describe("a question is waiting and the model hears go on (Windows 2026-12-21)", () => {
   it("the reply is judged on its own first, by meaning: a yes opens the browser search, no chat talk", async () => {
     voice.unsaid = "";
-    voice.pending = { act: "open_url", target: "https://example.com/?q=news", question: "Shall I search in your browser?" };
+    voice.pending = {
+      act: "open_url",
+      target: "https://example.com/?q=news",
+      question: "Shall I search in your browser?",
+    };
     const prompts = model(['{"means":"yes"}']);
     const r = await voice.respond("Yes, go on.", "");
     expect(r).toEqual({ do: "confirm", yes: true });
@@ -73,7 +82,11 @@ describe("a question is waiting and the model hears go on (Windows 2026-12-21)",
 
   it("a reply that is something else goes on to the full answer", async () => {
     voice.unsaid = "";
-    voice.pending = { act: "open_url", target: "https://example.com/?q=news", question: "Shall I search in your browser?" };
+    voice.pending = {
+      act: "open_url",
+      target: "https://example.com/?q=news",
+      question: "Shall I search in your browser?",
+    };
     const prompts = model(['{"means":"other"}', '{"do":"answer","say":"It is seven o\'clock."}']);
     const r = await voice.respond("What time is it?", "");
     expect(r).toMatchObject({ do: "answer", say: "It is seven o'clock." });
@@ -83,7 +96,11 @@ describe("a question is waiting and the model hears go on (Windows 2026-12-21)",
 
   it("a full-prompt go on while a question waits is asked again as its answer", async () => {
     voice.unsaid = "";
-    voice.pending = { act: "open_url", target: "https://example.com/?q=news", question: "Shall I search in your browser?" };
+    voice.pending = {
+      act: "open_url",
+      target: "https://example.com/?q=news",
+      question: "Shall I search in your browser?",
+    };
     const prompts = model(["not json", '{"do":"go_on"}', '{"do":"confirm","yes":true}']);
     const r = await voice.respond("Yes, go on.", "");
     expect(r).toMatchObject({ do: "confirm", yes: true });

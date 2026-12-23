@@ -20,6 +20,9 @@ const {
   workSettings,
   voice,
   strengthIdOf,
+  paidReviewerOf,
+  reviewDecision,
+  REVIEW_OFF,
   NEMOTRON_FREE,
   NEMOTRON_LOCAL,
   CLOUDFLARE_TALK,
@@ -228,7 +231,9 @@ describe("the chosen talker answers", () => {
     voice.status = settingsWith({ thinker: "nemotron", talk_model: "" }) as never;
     invoke.mockResolvedValue(null);
     callThisPc.mockImplementation(async (cmd: string, a?: { via?: string }) =>
-      cmd === "voice_answer" && a?.via === "setup" ? { raw: '{"meant":"talk","do":"answer","say":"Hello."}', spoken: false } : null,
+      cmd === "voice_answer" && a?.via === "setup"
+        ? { raw: '{"meant":"talk","do":"answer","say":"Hello."}', spoken: false }
+        : null,
     );
     const r = await voice.respond("hello", "");
     expect(r).toMatchObject({ say: "Hello." });
@@ -248,7 +253,12 @@ describe("the chosen talker answers", () => {
     const spoken: string[] = [];
     callThisPc.mockImplementation(async (cmd: string, a?: { via?: string; text?: string; thenListen?: boolean }) => {
       if (cmd === "voice_answer" && a?.via === "setup")
-        return { raw: '{"meant":"talk","do":"answer","say":"It will be 1:15."}', spoken: true, firstWordsMs: 900, totalMs: 1500 };
+        return {
+          raw: '{"meant":"talk","do":"answer","say":"It will be 1:15."}',
+          spoken: true,
+          firstWordsMs: 900,
+          totalMs: 1500,
+        };
       if (cmd === "voice_speak" && a?.text) spoken.push(a.text);
       return null;
     });
@@ -262,7 +272,9 @@ describe("the chosen talker answers", () => {
     voice.status = settingsWith({ thinker: "nemotron" }) as never;
     callThisPc.mockImplementation(async (cmd: string, a?: { via?: string }) => {
       if (cmd === "voice_answer" && a?.via === "setup") throw new Error("429");
-      return cmd === "voice_answer" ? { raw: '{"meant":"talk","do":"answer","say":"From the warm one."}', spoken: false } : null;
+      return cmd === "voice_answer"
+        ? { raw: '{"meant":"talk","do":"answer","say":"From the warm one."}', spoken: false }
+        : null;
     });
     const r = await voice.respond("hello", "");
     expect(r).toMatchObject({ say: "From the warm one." });
@@ -393,7 +405,7 @@ describe("fallbacks and quiet asking (fake providers)", () => {
     expect(last.fell).toMatch(
       new RegExp(`^Nemotron free \\(${NEMOTRON_FREE}\\) failed after \\d+\\.\\d s: NVIDIA NIM: 429`),
     );
-    expect(last.by).toMatch(/^Claude Code in \d+\.\d s$/);
+    expect(last.by).toMatch(/^Claude Code \(claude-haiku-5-5\) in \d+\.\d s$/);
   });
 
   it("Nemotron free and Cloudflare free both at their limit, no paid agent: Cloudflare is asked second, then the free models", async () => {
@@ -552,7 +564,11 @@ describe("the talker passes every action to the judge (PLAN-VOICE-HANDS 14)", ()
       settings: { on: true, speak_lang: "en", listen_lang: "en", decide_here: false, log: true, ...values },
     }) as never;
   /** A fake talker (Cloudflare, by its setup) and a fake judge (Gemini, by its setup; the paid agent without one). */
-  function fakes(talker: () => string, judge: () => string, paid = () => '{"meant":"talk","do":"answer","say":"Paid."}') {
+  function fakes(
+    talker: () => string,
+    judge: () => string,
+    paid = () => '{"meant":"talk","do":"answer","say":"Paid."}',
+  ) {
     const calls: { who: string; system: string; prompt: string }[] = [];
     const spoken: string[] = [];
     callThisPc.mockReset();
@@ -677,7 +693,7 @@ describe("the talker passes every action to the judge (PLAN-VOICE-HANDS 14)", ()
     });
     expect(calls.map((c) => c.who)).toEqual(["cloudflare", "gemini", "claude"]);
     const logged = callThisPc.mock.calls.filter((c) => c[0] === "voice_log_add").map((c) => c[1].turn);
-    expect(logged.at(-1).by).toMatch(/^Claude Code in .* decided/);
+    expect(logged.at(-1).by).toMatch(/^Claude Code \(claude-haiku-5-5\) in .* decided/);
     expect(logged.at(-1).fell).toMatch(/Gemini free .* failed after \d+\.\d s: Gemini: 429/);
   });
 
@@ -1000,5 +1016,101 @@ describe("answers fit what was asked", () => {
     );
     const r = await voice.respond("what day is today", "");
     expect(r).toMatchObject({ do: "answer", say: "Sorry, I lost that. Say it once more?" });
+  });
+});
+
+describe("a light paid talker's actions go to its reviewer (PLAN-VOICE-HANDS 39)", () => {
+  it("who reviews: the pick, else the agent's reviewer; never for a strong talker, off, or the talker itself", () => {
+    expect(paidReviewerOf({}, "claude-haiku-5-5", "claude-opus-5-6", false)).toBe("claude-opus-5-6");
+    expect(
+      paidReviewerOf({ claude_review_model: "claude-sonnet-5-6" }, "claude-haiku-5-5", "claude-opus-5-6", false),
+    ).toBe("claude-sonnet-5-6");
+    expect(paidReviewerOf({}, "claude-opus-5-6", "claude-opus-5-6", true)).toBe("");
+    expect(paidReviewerOf({ claude_review_model: REVIEW_OFF }, "claude-haiku-5-5", "claude-opus-5-6", false)).toBe("");
+    expect(paidReviewerOf({ claude_review_model: "claude-haiku-5-5" }, "claude-haiku-5-5", "x", false)).toBe("");
+  });
+
+  it("what the review decided: the same action approved, another corrected, no action stopped", () => {
+    const open = '{"do":"pc","act":"open_url","target":"https://a.com","say":"Opening."}';
+    expect(reviewDecision(open, open)).toBe("approved");
+    expect(reviewDecision(open, '{"do":"pc","act":"open_url","target":"https://b.com","say":"Opening."}')).toBe(
+      "corrected",
+    );
+    expect(reviewDecision(open, '{"do":"answer","say":"I will not open that."}')).toBe("stopped");
+  });
+
+  const status = (values: Record<string, unknown>) =>
+    ({
+      running: true,
+      settings: {
+        on: true,
+        speak_lang: "en",
+        listen_lang: "en",
+        decide_here: false,
+        log: true,
+        thinker: "claude",
+        ...values,
+      },
+    }) as never;
+  function fakes(talker: string, reviewer: string) {
+    const calls: { cmd: string; model: string; prompt: string }[] = [];
+    callThisPc.mockReset();
+    callThisPc.mockImplementation(async (cmd: string, a: { claudeModel?: string; prompt?: string; via?: string }) => {
+      if (cmd === "voice_answer" && !a.via) {
+        calls.push({ cmd, model: a.claudeModel ?? "", prompt: a.prompt ?? "" });
+        return { raw: talker, spoken: false };
+      }
+      if (cmd === "voice_think") {
+        calls.push({ cmd, model: a.claudeModel ?? "", prompt: a.prompt ?? "" });
+        return reviewer;
+      }
+      return null;
+    });
+    return calls;
+  }
+  const logged = () => callThisPc.mock.calls.filter((c) => c[0] === "voice_log_add").map((c) => c[1].turn);
+  const act = '{"do":"pc","act":"open_url","target":"https://example.com","say":"Opening it."}';
+  const fixed = '{"do":"pc","act":"open_url","target":"https://www.dhakapost.com","say":"Opening Dhaka Post."}';
+
+  beforeEach(() => {
+    voice.have = { claude: true, models: [] };
+    voice.history = [];
+    voice.keySaved();
+  });
+
+  it("plain talk: Haiku answers alone, no reviewer", async () => {
+    voice.status = status({});
+    const calls = fakes('{"meant":"talk","do":"answer","say":"Hello there."}', "{}");
+    expect(await voice.respond("hello", "")).toMatchObject({ do: "answer", say: "Hello there." });
+    expect(calls.map((c) => [c.cmd, c.model])).toEqual([["voice_answer", "claude-haiku-5-5"]]);
+  });
+
+  it("an action: Opus reviews it before it runs, the code runs the reviewer's answer, the log says so", async () => {
+    voice.status = status({});
+    const calls = fakes(act, fixed);
+    const r = await voice.respond("put the news site up for me", "");
+    expect(r).toMatchObject({ do: "pc", target: "https://www.dhakapost.com" });
+    expect(calls.map((c) => [c.cmd, c.model])).toEqual([
+      ["voice_answer", "claude-haiku-5-5"],
+      ["voice_think", "claude-opus-5-6"],
+    ]);
+    expect(calls[1].prompt.startsWith(calls[0].prompt)).toBe(true);
+    const last = logged().at(-1);
+    expect(last.by).toMatch(
+      /^Claude Code \(claude-opus-5-6\) in .* decided \(Claude Code \(claude-haiku-5-5\) .* passed it on\)$/,
+    );
+    expect(last.judge).toBe("decided, review corrected");
+  });
+
+  it("a strong talker picked by hand acts alone; reviewer off: Haiku acts alone, as the user chose", async () => {
+    voice.status = status({ claude_talk_model: "claude-opus-5-6" });
+    let calls = fakes(act, fixed);
+    expect(await voice.respond("open it", "")).toMatchObject({ do: "pc", target: "https://example.com" });
+    expect(calls.map((c) => [c.cmd, c.model])).toEqual([["voice_answer", "claude-opus-5-6"]]);
+
+    voice.status = status({ claude_review_model: REVIEW_OFF });
+    calls = fakes(act, fixed);
+    expect(await voice.respond("open it", "")).toMatchObject({ do: "pc", target: "https://example.com" });
+    expect(calls.map((c) => c.cmd)).toEqual(["voice_answer"]);
   });
 });

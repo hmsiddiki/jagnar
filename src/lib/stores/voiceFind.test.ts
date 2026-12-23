@@ -22,7 +22,10 @@ function pc(replies: string[], lists: Record<string, FoundItem[]>) {
   const prompts: string[] = [];
   const finds: { name: string; kind: string }[] = [];
   const log: { heard: string; route: string; said: string }[] = [];
-  let settings: { found_names: FoundName[] } = { found_names: [] };
+  let settings: { found_names: FoundName[]; claude_review_model: string } = {
+    found_names: [],
+    claude_review_model: "off",
+  };
   const all = Object.values(lists).flat();
   vi.mocked(callThisPc).mockImplementation((async (cmd: string, args: Record<string, unknown>) => {
     if (cmd === "voice_answer") {
@@ -63,7 +66,8 @@ beforeEach(() => {
   voice.history = [];
   voice.pending = null;
   voice.endFinds();
-  voice.status = null;
+  // One model talks and decides here (PLAN-VOICE-HANDS 39: the paid talker's reviewer is switched off).
+  voice.status = { running: false, settings: { claude_review_model: "off" } } as never;
 });
 
 describe("the voice finds a project, plan, task, reminder or note by name (PLAN-VOICE-HANDS 23)", () => {
@@ -81,10 +85,7 @@ describe("the voice finds a project, plan, task, reminder or note by name (PLAN-
 
   it("one match: the same turn is answered again with it, and the lookup is in the log", async () => {
     const f = pc(
-      [
-        '{"do":"find","name":"jagnar","kind":"project"}',
-        '{"do":"answer","say":"Jagnar is your editor project."}',
-      ],
+      ['{"do":"find","name":"jagnar","kind":"project"}', '{"do":"answer","say":"Jagnar is your editor project."}'],
       { jagnar: [jagnar] },
     );
     const r = await voice.respond("what is the jagnar project", "");

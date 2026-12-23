@@ -157,7 +157,9 @@
   let graded = $derived.by(() => (s?.thinker && talker ? voice.gradeFor(talker) : null));
   /** The strong judges a light talker picked by hand may get here. */
   let judgePicks = $derived(
-    talker && talkHave ? JUDGE_PICKS.filter((t) => t !== talker && talkerSetUp(t, talkHave!) && judgeStrong(t, strong)) : [],
+    talker && talkHave
+      ? JUDGE_PICKS.filter((t) => t !== talker && talkerSetUp(t, talkHave!) && judgeStrong(t, strong))
+      : [],
   );
   /** The judge Automatic gives a light talker picked by hand. */
   let autoJudge = $derived.by(() => (s && talkHave ? judgeOf({ ...s, judge: "" }, talkHave, strong) : null));
@@ -678,8 +680,8 @@
           <span>
             <strong>Claude model</strong>
             <span class="muted"
-              >The model the paid agent (Claude Code) talks with when it is the voice's talker. Every one is paid per use,
-              not a free talker. Automatic: Claude Code's quick model. Jagnar never switches it by itself.</span
+              >The model the paid agent (Claude Code) talks with when it is the voice's talker. Every one is paid per
+              use, not a free talker. Automatic: Claude Code's quick model. Jagnar never switches it by itself.</span
             >
           </span>
           <select value={s.claude_talk_model ?? ""} onchange={(e) => set({ claude_talk_model: e.currentTarget.value })}>
