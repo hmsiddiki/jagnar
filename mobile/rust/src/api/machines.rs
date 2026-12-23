@@ -59,7 +59,10 @@ pub struct PairLink {
 #[flutter_rust_bridge::frb(sync)]
 pub fn read_pair_link(text: String) -> Result<PairLink, String> {
     let (relay, code) = crate::relay_client::read_pair_link(&text)?;
-    Ok(PairLink { relay: shown_relay(&relay), code })
+    Ok(PairLink {
+        relay: shown_relay(&relay),
+        code,
+    })
 }
 
 /// A kept pairing read back (at start); an error when the text is not a whole pairing.
@@ -100,7 +103,10 @@ mod tests {
         let own = crate::relay_client::pair_link("wss://relay.example.org:8443", "K7QF-29MX-T4HD");
         assert_eq!(
             read_pair_link(own).unwrap(),
-            PairLink { relay: "wss://relay.example.org:8443".into(), code: "K7QF-29MX-T4HD".into() }
+            PairLink {
+                relay: "wss://relay.example.org:8443".into(),
+                code: "K7QF-29MX-T4HD".into()
+            }
         );
         let typed = read_pair_link(" k7qf 29mx t4hd ".into()).unwrap();
         assert_eq!(typed.code, "K7QF-29MX-T4HD");

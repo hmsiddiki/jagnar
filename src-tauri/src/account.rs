@@ -1151,6 +1151,23 @@ pub struct DeviceInfo {
     pub sign_key: String,
     #[serde(rename = "sealKey", default, skip_serializing_if = "String::is_empty")]
     pub seal_key: String,
+    /// The signing key's signature of `report_message` at `proof_at`: the site lets a device act on the account's
+    /// other devices (sign out, rename) only when it proves it holds its key, since the public keys are on the list
+    /// for anyone signed in to copy. Empty (left out) when the account id is not known yet.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub proof: String,
+    #[serde(rename = "proofAt", default, skip_serializing_if = "no_time")]
+    pub proof_at: i64,
+}
+
+fn no_time(n: &i64) -> bool {
+    *n == 0
+}
+
+/// What a device signs to prove, in its report, that it holds the signing key it reports (the site checks the same
+/// text, authenticate inc/devices.php qna_device_report_message).
+pub fn report_message(uid: &str, sign_key: &str, seal_key: &str, at: i64) -> String {
+    format!("jagnar-device-report-v1\n{uid}\n{sign_key}\n{seal_key}\n{at}")
 }
 
 impl DeviceInfo {
@@ -1164,6 +1181,8 @@ impl DeviceInfo {
             machine: phone_id.trim().to_string(),
             sign_key: String::new(),
             seal_key: String::new(),
+            proof: String::new(),
+            proof_at: 0,
         }
     }
 
@@ -1188,8 +1207,27 @@ impl DeviceInfo {
             machine: machine_id.into(),
             sign_key: String::new(),
             seal_key: String::new(),
+            proof: String::new(),
+            proof_at: 0,
         }
         .with_keys()
+    }
+
+    /// The proof that this report comes from the holder of its signing key (account `uid`, signed by `keys`, whose
+    /// public halves must be the reported ones); nothing when the account id or the keys are missing.
+    pub fn with_proof(mut self, uid: &str, keys: &crate::device_keys::DeviceKeys, at: i64) -> Self {
+        let p = keys.public();
+        if uid.trim().is_empty()
+            || self.sign_key.is_empty()
+            || p.sign_key != self.sign_key
+            || p.seal_key != self.seal_key
+        {
+            return self;
+        }
+        self.proof =
+            keys.sign(report_message(uid.trim(), &self.sign_key, &self.seal_key, at).as_bytes());
+        self.proof_at = at;
+        self
     }
 
     /// This device's public keys added (none when the store would not give a key).
@@ -2016,6 +2054,8 @@ mod tests {
             machine: "m-1".into(),
             sign_key: String::new(),
             seal_key: String::new(),
+            proof: String::new(),
+            proof_at: 0,
         }
     }
 
@@ -2036,6 +2076,49 @@ mod tests {
         assert!(plain.get("signKey").is_none() && plain.get("sealKey").is_none());
         let back: DeviceInfo = serde_json::from_value(plain).unwrap();
         assert_eq!(back, device());
+    }
+
+    /// A report proves it comes from the holder of its signing key (the text jagnar.com checks), and carries no proof
+    /// without the account id or with keys that are not the reported ones.
+    #[test]
+    fn a_device_report_proves_it_holds_its_key() {
+        let keys = crate::device_keys::DeviceKeys::for_test();
+        let p = keys.public();
+        let mut info = device();
+        info.sign_key = p.sign_key.clone();
+        info.seal_key = p.seal_key.clone();
+        let proven = info.clone().with_proof("7", &keys, 1_766_500_000);
+        assert_eq!(proven.proof_at, 1_766_500_000);
+        let text = format!(
+            "jagnar-device-report-v1\n7\n{}\n{}\n1766500000",
+            p.sign_key, p.seal_key
+        );
+        assert_eq!(
+            report_message("7", &p.sign_key, &p.seal_key, 1_766_500_000),
+            text
+        );
+        assert!(crate::device_keys::verify(
+            &p.sign_key,
+            text.as_bytes(),
+            &proven.proof
+        ));
+        let sent = serde_json::to_value(&proven).unwrap();
+        assert_eq!(
+            (sent["proof"].as_str(), sent["proofAt"].as_i64()),
+            (Some(proven.proof.as_str()), Some(1_766_500_000))
+        );
+
+        assert!(
+            info.clone().with_proof(" ", &keys, 1).proof.is_empty(),
+            "no account id, no proof"
+        );
+        let other = crate::device_keys::DeviceKeys::for_test();
+        assert!(
+            info.clone().with_proof("7", &other, 1).proof.is_empty(),
+            "keys not the reported ones"
+        );
+        let plain = serde_json::to_value(device()).unwrap();
+        assert!(plain.get("proof").is_none() && plain.get("proofAt").is_none());
     }
 
     /// O1-D: a signed-in machine says who it is, lists the account's devices, renames and signs out another one, and

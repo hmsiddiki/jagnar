@@ -64,7 +64,12 @@ fn trust_for(site: &dyn Site, keys: &DeviceKeys, keep: &dyn TrustKeep) -> Result
 
 /// One look at the account's devices: approves this phone when it is the account's first device, keeps what it now
 /// trusts, and answers the list, its own code and the devices waiting for a Yes.
-pub fn refresh(site: &dyn Site, keys: &DeviceKeys, keep: &dyn TrustKeep, at: i64) -> Result<Seen, String> {
+pub fn refresh(
+    site: &dyn Site,
+    keys: &DeviceKeys,
+    keep: &dyn TrustKeep,
+    at: i64,
+) -> Result<Seen, String> {
     let mut v = site.devices()?;
     let mut list = rows(&v);
     let mut trust = trust_for(site, keys, keep)?;
@@ -145,7 +150,12 @@ pub fn answer(
 /// Opens a sealed account link with the device `device` (its id on the account or its signing key) through `relay`.
 /// Only a device this phone trusts and saw on the account's list at the last look; its keys come from what the phone
 /// trusts, never from the app.
-pub fn open_link(relay: &str, keys: &DeviceKeys, trust: &Trust, device: &str) -> Result<Conversation, String> {
+pub fn open_link(
+    relay: &str,
+    keys: &DeviceKeys,
+    trust: &Trust,
+    device: &str,
+) -> Result<Conversation, String> {
     if trust.uid.is_empty() || trust.me != keys.public().sign_key {
         return Err("This phone is not signed in to a Jagnar account yet.".into());
     }
@@ -190,6 +200,15 @@ impl TrustKeep for KeystoreTrust {
 
 static KEYS: Mutex<Option<Arc<DeviceKeys>>> = Mutex::new(None);
 
+/// The account id the phone's trust was kept for (empty before the first look).
+pub fn kept_uid() -> String {
+    let t = KeystoreTrust.read();
+    match keys() {
+        Ok(k) if t.me == k.public().sign_key => t.uid,
+        _ => String::new(),
+    }
+}
+
 /// This phone's keys, made and kept the first time. Asked only after the app handed in its kept items (a key made
 /// before that could not be kept, and is refused rather than used). The Keystore is the phone's own (a backup does
 /// not carry its items to another phone), so no machine id is bound in.
@@ -214,8 +233,21 @@ pub fn refresh_now(site: &dyn Site) -> Result<Seen, String> {
 }
 
 /// An answer to a card now, through the phone's sign-in and Keystore.
-pub fn answer_now(site: &dyn Site, sign_key: &str, seal_key: &str, yes: bool) -> Result<Seen, String> {
-    answer(site, &*keys()?, &KeystoreTrust, sign_key, seal_key, yes, now())
+pub fn answer_now(
+    site: &dyn Site,
+    sign_key: &str,
+    seal_key: &str,
+    yes: bool,
+) -> Result<Seen, String> {
+    answer(
+        site,
+        &*keys()?,
+        &KeystoreTrust,
+        sign_key,
+        seal_key,
+        yes,
+        now(),
+    )
 }
 
 /// The phone's sign-in as device_trust.rs asks the site.
@@ -303,11 +335,18 @@ mod tests {
             Ok(self.list())
         }
         fn approve(&self, id: &str, at: i64, signature: &str) -> Result<Value, String> {
-            let me = self.rows.borrow().iter().find(|r| r["id"] == self.me).cloned().unwrap();
+            let me = self
+                .rows
+                .borrow()
+                .iter()
+                .find(|r| r["id"] == self.me)
+                .cloned()
+                .unwrap();
             for r in self.rows.borrow_mut().iter_mut() {
                 if r["id"] == id {
                     r["approvedAt"] = json!(at);
-                    r["approvedBy"] = json!({"device": self.me, "key": me["signKey"], "signature": signature});
+                    r["approvedBy"] =
+                        json!({"device": self.me, "key": me["signKey"], "signature": signature});
                 }
             }
             self.approved.borrow_mut().push(id.into());
@@ -381,10 +420,19 @@ mod tests {
         let keep = MemTrust::default();
         let seen = refresh(&site, &phone2, &keep, 200).unwrap();
         assert!(!seen.approved && seen.ask.is_empty());
-        assert!(site.approved.borrow().is_empty(), "never approves itself on an account that has devices");
+        assert!(
+            site.approved.borrow().is_empty(),
+            "never approves itself on an account that has devices"
+        );
         let p = phone2.public();
         assert_eq!(seen.code, code(&p.sign_key, &p.seal_key));
-        assert_eq!(seen.devices.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), ["s-2"]);
+        assert_eq!(
+            seen.devices
+                .iter()
+                .map(|d| d.id.as_str())
+                .collect::<Vec<_>>(),
+            ["s-2"]
+        );
         assert!(open_link("ws://127.0.0.1:9", &phone2, &keep.read(), "s-1").is_err());
 
         // The Mac says Yes: the phone asks first whether that was the owner (PLAN-ACCOUNT-DEVICES 13), then takes the
@@ -392,19 +440,32 @@ mod tests {
         site.approved.borrow_mut().clear();
         {
             let sig = {
-                let r = rows(&site.list()).into_iter().find(|r| r.id == "s-2").unwrap();
+                let r = rows(&site.list())
+                    .into_iter()
+                    .find(|r| r.id == "s-2")
+                    .unwrap();
                 sign_approval(&mac, "7", &r, 300)
             };
             let mut all = site.rows.borrow_mut();
             all[1]["approvedAt"] = json!(300);
-            all[1]["approvedBy"] = json!({"device": "s-1", "key": mac.public().sign_key, "signature": sig});
+            all[1]["approvedBy"] =
+                json!({"device": "s-1", "key": mac.public().sign_key, "signature": sig});
         }
         let seen = refresh(&site, &phone2, &keep, 400).unwrap();
-        assert!(!seen.approved && keep.read().keys.is_empty(), "nothing trusted on first sight");
+        assert!(
+            !seen.approved && keep.read().keys.is_empty(),
+            "nothing trusted on first sight"
+        );
         let m = mac.public();
-        assert_eq!(seen.ask.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["s-1"]);
+        assert_eq!(
+            seen.ask.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            ["s-1"]
+        );
         let seen = answer(&site, &phone2, &keep, &m.sign_key, &m.seal_key, true, 400).unwrap();
-        assert!(site.approved.borrow().is_empty(), "the confirmation is no call to the site");
+        assert!(
+            site.approved.borrow().is_empty(),
+            "the confirmation is no call to the site"
+        );
         assert!(seen.approved);
         let ids: Vec<&str> = seen.devices.iter().map(|d| d.id.as_str()).collect();
         assert_eq!(ids, ["s-2", "s-1"]);
@@ -438,7 +499,10 @@ mod tests {
         assert!(seen.approved);
         let asked: Vec<&str> = seen.ask.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(asked, ["s-3", "s-4"]);
-        assert!(!seen.devices.iter().any(|d| d.id == "s-4"), "a forged approval is not trusted");
+        assert!(
+            !seen.devices.iter().any(|d| d.id == "s-4"),
+            "a forged approval is not trusted"
+        );
 
         // A card whose keys changed since: refused.
         let z = zorin.public();

@@ -100,7 +100,11 @@ pub fn account_devices() -> Result<AccountDevices, String> {
 }
 
 /// The owner's answer on a new device's card: Yes approves it with this phone's key, No is not asked again.
-pub fn account_device_answer(sign_key: String, seal_key: String, yes: bool) -> Result<AccountDevices, String> {
+pub fn account_device_answer(
+    sign_key: String,
+    seal_key: String,
+    yes: bool,
+) -> Result<AccountDevices, String> {
     devices::answer_now(&Live, &sign_key, &seal_key, yes).map(answer)
 }
 

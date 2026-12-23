@@ -35,7 +35,10 @@ pub fn link_open(kept: String, changes: StreamSink<LinkChange>) -> Result<String
     let who = id.clone();
     let sink = changes.clone();
     if let Err(e) = links::open(&kept, move |r| {
-        let _ = sink.add(LinkChange { id: who.clone(), road: shown(r) });
+        let _ = sink.add(LinkChange {
+            id: who.clone(),
+            road: shown(r),
+        });
     }) {
         return Ok(told(&changes, e));
     }
@@ -73,7 +76,12 @@ pub fn link_push_token(id: String, token: String) -> Result<(), String> {
 /// Calls a streaming command (`plan_run_watch`, …) on the master `id`. On `events` (JSON text): first
 /// `{"answer": …}`, then `{"event": …}` for each event, until the link ends or the app stops listening. An error comes
 /// on the stream too.
-pub fn link_watch(id: String, cmd: String, args: String, events: StreamSink<String>) -> Result<(), String> {
+pub fn link_watch(
+    id: String,
+    cmd: String,
+    args: String,
+    events: StreamSink<String>,
+) -> Result<(), String> {
     let args = if args.trim().is_empty() {
         serde_json::json!({})
     } else {
@@ -83,12 +91,17 @@ pub fn link_watch(id: String, cmd: String, args: String, events: StreamSink<Stri
         }
     };
     let (tx, rx) = std::sync::mpsc::channel::<String>();
-    let answer =
-        match links::watch(&id, &cmd, args, move |event| tx.send(serde_json::json!({ "event": event }).to_string()).is_ok()) {
-            Ok(a) => a,
-            Err(e) => return Ok(told(&events, e)),
-        };
-    if events.add(serde_json::json!({ "answer": answer }).to_string()).is_err() {
+    let answer = match links::watch(&id, &cmd, args, move |event| {
+        tx.send(serde_json::json!({ "event": event }).to_string())
+            .is_ok()
+    }) {
+        Ok(a) => a,
+        Err(e) => return Ok(told(&events, e)),
+    };
+    if events
+        .add(serde_json::json!({ "answer": answer }).to_string())
+        .is_err()
+    {
         return Ok(());
     }
     // The events, in order after the answer.

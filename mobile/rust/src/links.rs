@@ -43,8 +43,8 @@ fn lock() -> std::sync::MutexGuard<'static, HashMap<String, OpenLink>> {
 
 /// Reads a kept pairing (as `read_kept_machine` keeps it).
 pub fn paired(kept: &str) -> Result<Paired, String> {
-    let p: Paired =
-        serde_json::from_str(kept).map_err(|_| "This kept pairing could not be read.".to_string())?;
+    let p: Paired = serde_json::from_str(kept)
+        .map_err(|_| "This kept pairing could not be read.".to_string())?;
     if p.master_id.is_empty() || p.key.is_empty() || p.pairing.is_empty() {
         return Err("This kept pairing is not whole.".into());
     }
@@ -98,7 +98,10 @@ pub fn link_id(kept: &str) -> Result<String, String> {
 /// Opens the link to a paired master or one of the account's devices (a link already open to it is closed first)
 /// and gives its id. `on_change` hears the road (Relay at once, Direct when the home network is taken, Relay again
 /// when it drops) and Closed when the link ends by itself; never after `close` or a newer `open` for the same master.
-pub fn open(kept: &str, on_change: impl Fn(Road) + Send + Sync + 'static) -> Result<String, String> {
+pub fn open(
+    kept: &str,
+    on_change: impl Fn(Road) + Send + Sync + 'static,
+) -> Result<String, String> {
     let id = link_id(kept)?;
     close(&id);
     let round = {
@@ -128,7 +131,11 @@ pub fn open(kept: &str, on_change: impl Fn(Road) + Send + Sync + 'static) -> Res
         None => Master::connect(&paired(kept)?, changed)?,
     };
     let master = Arc::new(master);
-    let road = if master.is_direct() { Road::Direct } else { Road::Relay };
+    let road = if master.is_direct() {
+        Road::Direct
+    } else {
+        Road::Relay
+    };
     lock().insert(id.clone(), OpenLink { master, round });
     on_change(road);
     Ok(id)
@@ -211,10 +218,19 @@ mod tests {
     #[test]
     fn nothing_open_answers_plainly() {
         assert_eq!(road("nobody"), Road::Closed);
-        assert_eq!(call("nobody", "projects_list", Value::Null).unwrap_err(), NOT_OPEN);
+        assert_eq!(
+            call("nobody", "projects_list", Value::Null).unwrap_err(),
+            NOT_OPEN
+        );
         close("nobody");
         assert!(open("not json", |_| {}).is_err());
-        assert!(open(r#"{"relay":"","master_id":"","master_name":"","pairing":"","key":""}"#, |_| {}).is_err());
+        assert!(
+            open(
+                r#"{"relay":"","master_id":"","master_name":"","pairing":"","key":""}"#,
+                |_| {}
+            )
+            .is_err()
+        );
     }
 
     #[test]

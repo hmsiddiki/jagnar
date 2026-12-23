@@ -3136,7 +3136,13 @@ impl Master {
         if self.accounts.kept_via(&site).is_empty() {
             return Ok(());
         }
-        let info = crate::account::DeviceInfo::this_device(&self.machine_id);
+        let info = proven_report(
+            &self.accounts,
+            &site,
+            &client,
+            &self.dir,
+            crate::account::DeviceInfo::this_device(&self.machine_id),
+        );
         match self.accounts.device_report(&site, &client, &info) {
             Ok(_) => {
                 // Signed in again: an old "signed out" line has had its say.
@@ -4280,8 +4286,40 @@ impl crate::device_trust::Site for DeviceSite<'_> {
 
 pub fn report_device_at(dir: &Path) {
     let (site, client) = crate::account::home();
-    let info = crate::account::DeviceInfo::this_device(&crate::machine::lasting_id(dir));
-    let _ = accounts_at(dir).device_report(&site, &client, &info);
+    let accounts = accounts_at(dir);
+    let info = proven_report(
+        &accounts,
+        &site,
+        &client,
+        dir,
+        crate::account::DeviceInfo::this_device(&crate::machine::lasting_id(dir)),
+    );
+    let _ = accounts.device_report(&site, &client, &info);
+}
+
+/// A device report with the proof that this device holds its signing key (the site lets only such a device act on
+/// the account's other devices). The account id comes from the kept trust, else from the site; without it, or
+/// without keys, the report goes as it is.
+fn proven_report(
+    accounts: &crate::account::Accounts,
+    site: &str,
+    client: &str,
+    dir: &Path,
+    info: crate::account::DeviceInfo,
+) -> crate::account::DeviceInfo {
+    let Ok(keys) = crate::device_keys::this_device() else {
+        return info;
+    };
+    let kept = crate::device_trust::Trust::read(dir);
+    let uid = if kept.me == keys.public().sign_key && !kept.uid.is_empty() {
+        kept.uid
+    } else {
+        match accounts.me_at(site, client) {
+            Ok(who) => who.user_id,
+            Err(_) => return info,
+        }
+    };
+    info.with_proof(&uid, &keys, crate::store::now())
 }
 
 /// Called by the desktop app at start-up on its data folder. A master on it keeps This PC's names and account, and

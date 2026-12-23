@@ -68,7 +68,9 @@ pub fn account_keep(kept: Vec<KeptItem>, changes: StreamSink<KeptChange>) {
     let k = keep();
     *k.items.lock().unwrap_or_else(|e| e.into_inner()) = kept
         .into_iter()
-        .filter(|i| i.name.starts_with(KEPT_PREFIX) || i.name.starts_with(crate::devices::DEVICE_PREFIX))
+        .filter(|i| {
+            i.name.starts_with(KEPT_PREFIX) || i.name.starts_with(crate::devices::DEVICE_PREFIX)
+        })
         .map(|i| (i.name, i.value))
         .collect();
     let _ = changes.add(KeptChange {
@@ -151,6 +153,21 @@ pub fn account_report(name: String, phone_id: String, version: String) -> Result
         let p = k.public();
         info.sign_key = p.sign_key;
         info.seal_key = p.seal_key;
+        // The proof that the phone holds its key: the site lets only such a device act on the account's others.
+        let kept = crate::devices::kept_uid();
+        let uid = if kept.is_empty() {
+            accounts()
+                .me_at(&site, &client)
+                .map(|w| w.user_id)
+                .unwrap_or_default()
+        } else {
+            kept
+        };
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        info = info.with_proof(&uid, &k, at);
     }
     accounts().device_report(&site, &client, &info).map(|_| ())
 }

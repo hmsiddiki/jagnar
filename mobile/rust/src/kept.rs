@@ -63,14 +63,20 @@ impl KeptStore for Given {
 impl PhoneKeep {
     /// A kept item by its whole name (the device's key and trust, PLAN-ACCOUNT-DEVICES 8).
     pub(crate) fn get(&self, name: &str) -> Option<String> {
-        self.items.lock().unwrap_or_else(|e| e.into_inner()).get(name).cloned()
+        self.items
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(name)
+            .cloned()
     }
 
     /// Keeps (or with `None` deletes) an item by its whole name, and tells the app to write it. Nothing changes while
     /// the app's store is not listening: a key kept only in memory would be lost at the next start.
     pub(crate) fn put(&self, name: &str, value: Option<&str>) -> Result<(), String> {
         let sink = self.changes.lock().unwrap_or_else(|e| e.into_inner());
-        let sink = sink.as_ref().ok_or("The app's secret store is not ready.")?;
+        let sink = sink
+            .as_ref()
+            .ok_or("The app's secret store is not ready.")?;
         {
             let mut items = self.items.lock().unwrap_or_else(|e| e.into_inner());
             match value {

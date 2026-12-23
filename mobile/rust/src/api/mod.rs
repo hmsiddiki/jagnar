@@ -5,5 +5,5 @@ pub mod core;
 
 pub mod account;
 pub mod devices;
-pub mod machines;
 pub mod links;
+pub mod machines;
