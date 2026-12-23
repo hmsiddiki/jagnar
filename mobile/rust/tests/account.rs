@@ -168,8 +168,14 @@ fn an_approved_phone_reaches_the_mac_over_an_account_link_and_a_stranger_is_refu
     let seen = desk_trust::look(&mut mt, &desk_trust::rows(&this(&list, "s-1")));
     assert!(seen.approved);
     mt.write(data.path()).unwrap();
-    // The phone's trust, as devices.rs keeps it in the Keystore.
-    let mut pt = phone_trust::Trust { me: phone.public().sign_key, uid: "7".into(), ..Default::default() };
+    // The phone's trust, as devices.rs keeps it in the Keystore, once the owner confirmed there that the Mac let it in
+    // (PLAN-ACCOUNT-DEVICES 13).
+    let mut pt = phone_trust::Trust {
+        me: phone.public().sign_key,
+        uid: "7".into(),
+        confirmed: mac.public().sign_key,
+        ..Default::default()
+    };
     let seen = phone_trust::look(&mut pt, &phone_trust::rows(&this(&list, "s-2")));
     assert!(seen.approved, "the phone takes the chain that approved it");
     let mine = jagnar_phone::account_list::build(&this(&list, "s-2"), &pt, &[], 1000);
