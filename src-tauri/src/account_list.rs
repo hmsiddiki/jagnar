@@ -9,7 +9,7 @@
 
 use crate::device_trust::{Trust, rows};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// A device seen by the site within this long counts as online (the trust check asks every five minutes, and any
 /// call a device makes to the site counts as seen).
@@ -85,7 +85,7 @@ pub fn build(v: &Value, trust: &Trust, servers: &[Value], now: i64) -> Vec<Devic
                 server: if this {
                     None
                 } else {
-                    server_for(servers, &machine, &name)
+                    reach(servers, &id, &machine, &name)
                 },
                 id,
                 system: text(r, "system"),
@@ -116,11 +116,46 @@ pub struct Kept {
     pub asked: bool,
 }
 
-/// The server entry to open one of your devices by (its site id), or why it cannot be opened. For now a device is
-/// opened through an existing pairing with it (matched against this machine's server list as it is now);
-/// PLAN-ACCOUNT-DEVICES 6 fills in the link by device keys (sealed relay sessions between devices of one account), and
-/// then any of your devices opens without a pairing.
-pub fn open(list: &[Device], servers: &[Value], id: &str) -> Result<String, String> {
+/// The server entry kind of one of your devices reached by its device keys (no pairing): `{"target": "account",
+/// "account": {"device": <site id>}}`. The master connects it through the relay as it does a pairing
+/// (master_servers.rs `transport_for`), so its lines, watch, retry after a relay drop and disconnect are a pairing's.
+pub const TARGET: &str = "account";
+
+/// The id of the server entry kept for one of your devices reached by its device keys.
+pub fn entry_id(device: &str) -> String {
+    format!("account-{device}")
+}
+
+/// The server entry that reaches one of your devices by its device keys: connected at start-up and tried again when
+/// it drops, like a pairing.
+pub fn entry(d: &Device) -> Value {
+    let mut e = json!({
+        "id": entry_id(&d.id),
+        "name": if d.name.is_empty() { "A device" } else { d.name.as_str() },
+        "target": TARGET,
+        "program": "",
+        "identity": "",
+        "autoConnect": true,
+        "account": {"device": d.id},
+    });
+    if !d.machine.is_empty() {
+        e["machineId"] = json!(d.machine);
+    }
+    e
+}
+
+/// How one of your devices opens: a server entry this machine has already (a pairing with it, or its device-key
+/// entry), or a new device-key entry to keep first.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Opened {
+    Server(String),
+    New(Value),
+}
+
+/// How to open one of your devices by its site id, or why it cannot be opened. A device with a pairing keeps using
+/// the pairing (PLAN-ACCOUNT-DEVICES 9 moves those over); any other one is reached by its device keys through the
+/// relay (PLAN-ACCOUNT-DEVICES 6), through an entry of kind `TARGET`.
+pub fn open(list: &[Device], servers: &[Value], id: &str) -> Result<Opened, String> {
     let d = list
         .iter()
         .find(|d| d.id == id)
@@ -128,14 +163,33 @@ pub fn open(list: &[Device], servers: &[Value], id: &str) -> Result<String, Stri
     if d.this {
         return Err("That is this computer.".into());
     }
-    server_for(servers, &d.machine, &d.name).ok_or_else(|| {
-        let name = if d.name.is_empty() {
-            "That device"
-        } else {
-            d.name.as_str()
-        };
-        format!("{name} is not reachable yet.")
+    Ok(match reach(servers, &d.id, &d.machine, &d.name) {
+        Some(s) => Opened::Server(s),
+        None => Opened::New(entry(d)),
     })
+}
+
+/// The server entry on this machine that reaches a device already: a pairing with it, else its device-key entry.
+fn reach(servers: &[Value], id: &str, machine: &str, name: &str) -> Option<String> {
+    server_for(servers, machine, name).or_else(|| {
+        let kept = entry_id(id);
+        servers
+            .iter()
+            .any(|s| s["id"].as_str() == Some(kept.as_str()))
+            .then_some(kept)
+    })
+}
+
+/// The list again with each device's server entry as this machine's server list says now.
+pub fn with_servers(list: Vec<Device>, servers: &[Value]) -> Vec<Device> {
+    list.into_iter()
+        .map(|mut d| {
+            if !d.this {
+                d.server = reach(servers, &d.id, &d.machine, &d.name);
+            }
+            d
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -257,15 +311,35 @@ mod tests {
     }
 
     #[test]
-    fn open_uses_a_pairing_or_says_not_reachable_yet() {
+    fn open_uses_a_pairing_or_else_a_device_key_entry() {
         let servers = vec![json!({"id": "srv-mac", "machineId": "m-mac"})];
         // The list was read before the pairing was made: opening looks at the server list as it is now.
         let list = build(&site(), &trust(), &[], NOW);
-        assert_eq!(open(&list, &servers, "s-2").unwrap(), "srv-mac");
         assert_eq!(
-            open(&list, &servers, "s-3").unwrap_err(),
-            "windows-pc is not reachable yet."
+            open(&list, &servers, "s-2").unwrap(),
+            Opened::Server("srv-mac".into())
         );
+        // No pairing: a new entry that reaches it by its device keys, connected like a pairing.
+        let Opened::New(e) = open(&list, &servers, "s-3").unwrap() else {
+            panic!("no new entry");
+        };
+        assert_eq!(e["id"], "account-s-3");
+        assert_eq!(e["target"], TARGET);
+        assert_eq!(e["account"]["device"], "s-3");
+        assert_eq!(e["machineId"], "m-win");
+        assert_eq!(e["name"], "windows-pc");
+        assert_eq!(e["autoConnect"], true);
+        // Kept, it is the one opened from then on, and the list notes it as the device's server.
+        let mut servers = servers;
+        servers.push(json!({"id": "account-s-3", "target": TARGET}));
+        assert_eq!(
+            open(&list, &servers, "s-3").unwrap(),
+            Opened::Server("account-s-3".into())
+        );
+        let again = with_servers(list.clone(), &servers);
+        assert_eq!(again[1].server.as_deref(), Some("srv-mac"));
+        assert_eq!(again[2].server.as_deref(), Some("account-s-3"));
+        assert_eq!(again[0].server, None, "this computer");
         assert!(open(&list, &servers, "s-1").is_err(), "this computer");
         assert!(open(&list, &servers, "s-4").is_err(), "not one of yours");
     }

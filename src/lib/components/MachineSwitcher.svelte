@@ -10,7 +10,8 @@
    * in a window of its own. The button shows the way to a nested machine ("VPS › build-box").
    * PLAN-ACCOUNT-DEVICES 5: your account's devices follow This PC in one flat list (never nested), each with how it
    * stands (connected, online, last seen); the machines that are only paired come after, under "Other people's
-   * machines". Opening one of your devices goes through `accountDevices.open` (an existing pairing for now).
+   * machines". Opening one of your devices goes through `accountDevices.open`: its pairing, or else a link by the
+   * devices' own keys through the relay (an entry of kind "account" in This PC's list, never shown on its own).
    */
   import AppWindow from "@lucide/svelte/icons/app-window";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
@@ -22,7 +23,7 @@
   import Laptop from "@lucide/svelte/icons/laptop";
   import Smartphone from "@lucide/svelte/icons/smartphone";
   import { accountDevices } from "$lib/stores/accountDevices.svelte";
-  import { deviceState, machineGroups, type AccountDevice } from "$lib/accountDevices";
+  import { deviceState, isAccountEntry, machineGroups, type AccountDevice } from "$lib/accountDevices";
   import { errorText } from "$lib/api";
   import { masters, displayName, parentOf } from "$lib/stores/masters.svelte";
   import { inbox } from "$lib/stores/inbox.svelte";
@@ -45,12 +46,27 @@
     machineGroups(accountDevices.list, masters.tree, (key) => masters.statusOf(key).info?.machineId),
   );
 
-  /** One of your devices picked: opened through the master (its pairing for now), then shown as any machine is. */
+  /**
+   * One of your devices picked: This PC's master answers the server entry that reaches it (its pairing, or else an
+   * entry that links by the devices' own keys through the relay, kept just now), then it is shown as any machine is.
+   * A device-key link that cannot be opened says why on the list's error line, and the screen stays as it is.
+   */
   async function chooseDevice(d: AccountDevice) {
     deviceError = "";
     let server: string;
     try {
       server = await accountDevices.open(d.id);
+      // A device-key entry kept just now: This PC's list is read again so the window knows it.
+      if (!masters.find(server)) await masters.load();
+      const m = masters.find(server);
+      if (m && isAccountEntry(m) && masters.statusOf(server).state !== "on") {
+        await masters.connect(m);
+        const st = masters.statusOf(server);
+        if (st.state !== "on") {
+          deviceError = st.error || `${d.name || "That device"} did not answer.`;
+          return;
+        }
+      }
     } catch (e) {
       deviceError = errorText(e);
       return;

@@ -3228,11 +3228,20 @@ impl Master {
     }
 
     /// PLAN-ACCOUNT-DEVICES 5: opens one of your devices: answers the id of the server entry that reaches it.
-    /// For now that is an existing pairing with it; step 6 fills in the link by device keys (no pairing needed).
+    /// An existing pairing with it is used as it is; otherwise an entry that reaches it by its device keys through the
+    /// relay (step 6) is kept first, and the windows hear the list again with that entry as the device's server.
     pub fn open_account_device(&self, id: &str) -> Result<String, String> {
         let list = self.account_list();
         let servers = crate::servers::list(&self.db)?;
-        crate::account_list::open(&list, &servers, id)
+        match crate::account_list::open(&list, &servers, id)? {
+            crate::account_list::Opened::Server(server) => Ok(server),
+            crate::account_list::Opened::New(entry) => {
+                crate::servers::save(&self.db, &entry)?;
+                let servers = crate::servers::list(&self.db)?;
+                self.keep_account_list(crate::account_list::with_servers(list, &servers));
+                Ok(entry["id"].as_str().unwrap_or_default().to_string())
+            }
+        }
     }
 
     /// O1-M: runs `f` with this machine's account, memory key store and Inbox.
@@ -5131,7 +5140,7 @@ mod tests {
     }
 
     /// PLAN-ACCOUNT-DEVICES 5: your devices' list reaches the windows on `remote_watch` when it changes, `account_list`
-    /// answers it, and opening one of your devices goes through its pairing or says it is not reachable yet.
+    /// answers it, and opening one of your devices goes through its pairing when it has one.
     #[test]
     fn your_devices_reach_the_windows_and_open_through_a_pairing() {
         let data = tempfile::tempdir().unwrap();
@@ -5183,8 +5192,6 @@ mod tests {
             call(&m, "account_list", json!({})).unwrap()[1]["name"],
             "Test Mac"
         );
-        let e = call(&m, "account_device_open", json!({"id": "s-2"})).unwrap_err();
-        assert_eq!(e, "Test Mac is not reachable yet.");
         call(
             &m,
             "servers_save",

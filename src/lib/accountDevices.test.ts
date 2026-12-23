@@ -1,6 +1,6 @@
 /** PLAN-ACCOUNT-DEVICES 5: your devices flat after This PC, paired-only machines under "Other people's machines". */
 import { describe, expect, it } from "vitest";
-import { deviceState, machineGroups, type AccountDevice } from "./accountDevices";
+import { deviceState, isAccountEntry, machineGroups, type AccountDevice } from "./accountDevices";
 
 const dev = (id: string, name: string, machine: string, more: Partial<AccountDevice> = {}): AccountDevice => ({
   id,
@@ -58,6 +58,25 @@ describe("machineGroups", () => {
     const g = machineGroups([], tree);
     expect(g.yours).toEqual([]);
     expect(g.others).toHaveLength(2);
+  });
+
+  it("shows a device-key entry only as its device's row, and never under other people's machines", () => {
+    const keyed = { m: { id: "account-s-3", target: "account" }, depth: 1 };
+    const withEntry = [devices[0], devices[1], { ...devices[2], server: "account-s-3" }];
+    const g = machineGroups(withEntry, [keyed, row("vps")]);
+    expect(g.yours.map((d) => d.server)).toEqual(["p-mac", "account-s-3"]);
+    expect(g.others.map((r) => r.m.id)).toEqual(["vps"]);
+    // Left over from a device that is no longer yours (or signed out): not shown at all.
+    expect(machineGroups([], [keyed, row("vps")]).others.map((r) => r.m.id)).toEqual(["vps"]);
+  });
+});
+
+describe("isAccountEntry", () => {
+  it("knows the entries kept for your devices by their keys", () => {
+    expect(isAccountEntry({ id: "account-s-3", target: "account" })).toBe(true);
+    expect(isAccountEntry({ id: "p-mac", target: "relay" })).toBe(false);
+    expect(isAccountEntry({ id: "vps", target: "root@vps.test" })).toBe(false);
+    expect(isAccountEntry({ id: "x" })).toBe(false);
   });
 });
 

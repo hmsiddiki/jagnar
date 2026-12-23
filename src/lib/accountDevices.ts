@@ -22,21 +22,36 @@ export interface AccountDevice {
   online: boolean;
   /** This computer (always first). */
   this: boolean;
-  /** The server entry on This PC that reaches it already (a pairing), if any. */
+  /** The server entry on This PC that reaches it already (a pairing, or a link by device keys), if any. */
   server?: string;
 }
 
+/** The parts of a server entry used here (settings.svelte.ts MasterSettings). */
+export interface MachineEntry {
+  id: string;
+  machineId?: string;
+  target?: string;
+}
+
 /** A row of the switcher's machine tree (masters.svelte.ts TreeRow, the parts used here). */
-export interface MachineRow<M extends { id: string; machineId?: string } = { id: string; machineId?: string }> {
+export interface MachineRow<M extends MachineEntry = MachineEntry> {
   m: M;
   depth: number;
+}
+
+/**
+ * An entry This PC's master keeps for one of your devices it reaches by the devices' own keys (target "account", no
+ * pairing). It shows only as that device's row: one left over from a device no longer yours is not shown at all.
+ */
+export function isAccountEntry(m: MachineEntry): boolean {
+  return m.target?.trim() === "account";
 }
 
 /**
  * Splits the switcher's list: your devices other than This PC (flat, as listed), and the rows left for "Other people's
  * machines". A row is one of your devices when a device names it as its server, or it is the same computer (its kept
  * machine id, or the one its hello said, `machineOf`). Machines reached through one of your devices stay in the other
- * group, one level less deep for each of yours above them.
+ * group, one level less deep for each of yours above them. Device-key entries (`isAccountEntry`) never go there.
  */
 export function machineGroups<R extends MachineRow>(
   devices: AccountDevice[],
@@ -52,7 +67,7 @@ export function machineGroups<R extends MachineRow>(
   };
   const mine = new Set(tree.filter(isYours).map((r) => r.m.id));
   const others = tree
-    .filter((r) => !mine.has(r.m.id))
+    .filter((r) => !mine.has(r.m.id) && !isAccountEntry(r.m))
     .map((r) => {
       const parts = r.m.id.split("/");
       let lifted = 0;
@@ -62,7 +77,7 @@ export function machineGroups<R extends MachineRow>(
   return { yours: devices.filter((d) => !d.this), others };
 }
 
-/** How one of your devices stands, for its dot and hover: connected (through its pairing), online, or last seen. */
+/** How one of your devices stands, for its dot and hover: connected (its server entry is on), online, or last seen. */
 export function deviceState(
   d: AccountDevice,
   connection?: { state: string; direct?: boolean },

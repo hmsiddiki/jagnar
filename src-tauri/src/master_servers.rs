@@ -56,10 +56,30 @@ fn app_held(server: &Value) -> bool {
     )
 }
 
-/// What a server entry or a remote_connect call says about how to reach it.
-fn transport_for(server: &Value) -> Result<Transport, String> {
+/// What a server entry or a remote_connect call says about how to reach it. `relay` is this master's own relay link,
+/// which opens the sessions to the account's other devices.
+fn transport_for(
+    server: &Value,
+    relay: &Arc<crate::relay_client::RelayMaster>,
+) -> Result<Transport, String> {
     let target = server["target"].as_str().unwrap_or("").trim();
     match target {
+        // PLAN-ACCOUNT-DEVICES 5/6: one of your devices with no pairing (account_list.rs `entry`), reached through the
+        // relay by its device keys; each connect (and each retry after the relay dropped) opens a new sealed session.
+        crate::account_list::TARGET => {
+            let device = server["account"]["device"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if device.is_empty() {
+                return Err("This device entry does not say which of your devices it is.".into());
+            }
+            let relay = relay.clone();
+            Ok(Transport::Account(Arc::new(move || {
+                relay.open_account_device(&device)
+            })))
+        }
         "relay" => {
             let r = &server["relay"];
             let pairing = r["pairing"].as_str().unwrap_or("");
@@ -226,7 +246,7 @@ impl Master {
                     m.servers_changed(json!({"road": id, "direct": direct}));
                 }
             }));
-        let result = transport_for(server).and_then(|transport| {
+        let result = transport_for(server, &self.relay).and_then(|transport| {
             let me = self.me.get().cloned().unwrap_or_default();
             let on_end: OnEnd = Arc::new(move |id: &str| {
                 if let Some(m) = me.upgrade() {
@@ -440,5 +460,200 @@ impl Master {
             "remote_unpair" => to(crate::pairing_keys::delete(&s(args, "pairing"))),
             _ => Err(format!("This master does not know the command {cmd}.")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device_keys::DeviceKeys;
+    use crate::device_trust::{By, Row, Trust, look, sign_approval};
+    use crate::sink::Sink;
+    use std::collections::HashSet;
+    use std::path::Path;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    fn call(m: &Master, cmd: &str, args: Value) -> Result<Value, String> {
+        let streams = |_: &str| Sink::new(|_: Value| true);
+        m.dispatch(cmd, &args, &streams, &Mutex::new(HashSet::new()))
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 5/6: picking one of your devices that has no pairing keeps an entry of kind "account" and
+    /// connects it like a pairing, over a relay session sealed by the two devices' keys: the hello and a real command
+    /// answer, and a disconnect lets it go. Cut off by a sign-out, it ends and is not opened again. A paired machine still
+    /// connects by its pairing key beside it.
+    #[test]
+    fn one_of_your_devices_opens_by_its_keys_and_a_pairing_still_opens_by_its_key() {
+        let (relay, _server) = crate::relay_server::start_local_relay(
+            crate::relay_wire::PING_EVERY,
+            crate::relay_wire::SILENT,
+        )
+        .unwrap();
+        let uid = "7";
+        let zorin = Arc::new(DeviceKeys::for_test());
+        let mac = Arc::new(DeviceKeys::for_test());
+        let row = |id: &str, name: &str, k: &DeviceKeys| {
+            let p = k.public();
+            let mut r = Row {
+                id: id.into(),
+                name: name.into(),
+                sign_key: p.sign_key,
+                seal_key: p.seal_key,
+                approved_by: None,
+                approved_at: 100,
+                this: false,
+            };
+            r.approved_by = Some(By {
+                device: String::new(),
+                key: zorin.public().sign_key,
+                signature: sign_approval(&zorin, uid, &r, 100),
+            });
+            r
+        };
+        let rows = [
+            row("s-1", "Test Zorin", &zorin),
+            row("s-2", "Test Mac", &mac),
+        ];
+        let trust_of = |dir: &Path, k: &DeviceKeys| {
+            let me = k.public().sign_key;
+            let rows: Vec<Row> = rows
+                .iter()
+                .cloned()
+                .map(|mut r| {
+                    r.this = r.sign_key == me;
+                    r
+                })
+                .collect();
+            let mut t = Trust {
+                me,
+                uid: uid.into(),
+                ..Default::default()
+            };
+            look(&mut t, &rows);
+            t.write(dir).unwrap();
+            t
+        };
+        let zorin_dir = tempfile::tempdir().unwrap();
+        let mac_dir = tempfile::tempdir().unwrap();
+        trust_of(zorin_dir.path(), &zorin);
+        let mac_trust = trust_of(mac_dir.path(), &mac);
+
+        // Zorin answers on the relay with remote access on; the Mac only knows the relay's address.
+        let z = Master::open(zorin_dir.path()).unwrap().shared();
+        z.relay.use_device_keys(zorin.clone());
+        z.relay
+            .configure(&relay, "Test Zorin", true, z.clone())
+            .unwrap();
+        let project = tempfile::Builder::new()
+            .prefix("plainmarker")
+            .tempdir()
+            .unwrap();
+        crate::projects::add(&z.db, &project.path().to_string_lossy()).unwrap();
+        let m = Master::open(mac_dir.path()).unwrap().shared();
+        m.relay.use_device_keys(mac.clone());
+        m.relay
+            .configure(&relay, "Test Mac", false, m.clone())
+            .unwrap();
+        let site = json!([
+            {"id": "s-1", "name": "Test Zorin", "machine": z.machine_id, "signKey": zorin.public().sign_key,
+             "seen": crate::store::now()},
+            {"id": "s-2", "name": "Test Mac", "machine": m.machine_id, "signKey": mac.public().sign_key, "this": true},
+        ]);
+        m.keep_account_list(crate::account_list::build(
+            &site,
+            &mac_trust,
+            &[],
+            crate::store::now(),
+        ));
+
+        // Picked in the list: no pairing, so an "account" entry is kept and named as the device's server.
+        let opened = call(&m, "account_device_open", json!({"id": "s-1"})).unwrap();
+        assert_eq!(opened, json!({"server": "account-s-1"}));
+        let entry = crate::servers::list(&m.db)
+            .unwrap()
+            .into_iter()
+            .find(|s| s["id"] == "account-s-1")
+            .unwrap();
+        assert_eq!(entry["target"], "account");
+        assert_eq!(
+            call(&m, "account_list", json!({})).unwrap()[1]["server"],
+            "account-s-1"
+        );
+        // Picked again: the same entry.
+        assert_eq!(
+            call(&m, "account_device_open", json!({"id": "s-1"})).unwrap(),
+            opened
+        );
+
+        // The window connects it as any server (Zorin's key reaches the relay just after its welcome).
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let info = loop {
+            match call(&m, "remote_connect", entry.clone()) {
+                Ok(info) => break info,
+                Err(e) => {
+                    assert!(Instant::now() < deadline, "no account link: {e}");
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        };
+        assert_eq!(info["machineId"], z.machine_id.as_str());
+        let states = call(&m, "remote_states", json!({})).unwrap();
+        assert_eq!(states["account-s-1"]["state"], "on");
+        let got = call(
+            &m,
+            "remote_call",
+            json!({"master": "account-s-1", "cmd": "projects_list", "args": {}}),
+        )
+        .unwrap();
+        assert!(got.to_string().contains("plainmarker"), "{got}");
+        call(&m, "remote_disconnect", json!({"id": "account-s-1"})).unwrap();
+        assert!(!m.remotes.connected().contains(&"account-s-1".to_string()));
+
+        // Connected again, then Zorin is signed out (PLAN-ACCOUNT-DEVICES 11): the Mac forgets its key and cuts the
+        // links with it. The connection ends, and every reopen goes through the device-key check, which refuses it.
+        call(&m, "remote_connect", entry.clone()).unwrap();
+        Trust {
+            me: mac.public().sign_key,
+            uid: uid.into(),
+            ..Default::default()
+        }
+        .write(mac_dir.path())
+        .unwrap();
+        assert!(!m.relay.cut_account_links(&|_| false).is_empty());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while m.remotes.connected().contains(&"account-s-1".to_string()) {
+            assert!(Instant::now() < deadline, "a cut link stayed connected");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let e = call(&m, "remote_connect", entry.clone()).unwrap_err();
+        assert!(e.contains("not one of your approved devices"), "{e}");
+        // The quick retries after the end are refused the same way.
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(!m.remotes.connected().contains(&"account-s-1".to_string()));
+        assert!(!m.relay.has_account_links());
+
+        // A paired machine connects by its pairing key, as before.
+        let code = z.relay.pair_start().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let paired = crate::relay_client::pair(&relay, &code, "Test Client", "").unwrap();
+        let on_end: OnEnd = Arc::new(|_: &str| {});
+        let info = m
+            .remotes
+            .connect(on_end, "p-zorin", Transport::Relay(paired))
+            .unwrap();
+        assert_eq!(info["machineId"], z.machine_id.as_str());
+        let got = crate::pipes::Link::call(
+            &m.remotes.route("p-zorin", vec![]).unwrap(),
+            "projects_list",
+            json!({}),
+            None,
+        )
+        .unwrap();
+        assert!(got.to_string().contains("plainmarker"), "{got}");
+        m.remotes.disconnect_all();
+        z.relay
+            .configure(&relay, "Test Zorin", false, z.clone())
+            .unwrap();
     }
 }
