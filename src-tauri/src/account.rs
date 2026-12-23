@@ -1088,6 +1088,11 @@ pub struct DeviceInfo {
     pub version: String,
     /// The master's lasting machine id: one machine keeps one row on the site.
     pub machine: String,
+    /// PLAN-ACCOUNT-DEVICES 2: the device's public keys (device_keys.rs), base64; empty when it has none yet.
+    #[serde(rename = "signKey", default, skip_serializing_if = "String::is_empty")]
+    pub sign_key: String,
+    #[serde(rename = "sealKey", default, skip_serializing_if = "String::is_empty")]
+    pub seal_key: String,
 }
 
 impl DeviceInfo {
@@ -1099,6 +1104,8 @@ impl DeviceInfo {
             kind: "phone".into(),
             version: version.trim().to_string(),
             machine: phone_id.trim().to_string(),
+            sign_key: String::new(),
+            seal_key: String::new(),
         }
     }
 
@@ -1121,7 +1128,20 @@ impl DeviceInfo {
             .into(),
             version: env!("CARGO_PKG_VERSION").into(),
             machine: machine_id.into(),
+            sign_key: String::new(),
+            seal_key: String::new(),
         }
+        .with_keys()
+    }
+
+    /// This device's public keys added (none when the store would not give a key).
+    #[cfg(not(phone_core))]
+    pub fn with_keys(mut self) -> Self {
+        if let Some(p) = crate::device_keys::this_public() {
+            self.sign_key = p.sign_key;
+            self.seal_key = p.seal_key;
+        }
+        self
     }
 }
 
@@ -1905,7 +1925,28 @@ mod tests {
             kind: "desktop".into(),
             version: "0.1.60".into(),
             machine: "m-1".into(),
+            sign_key: String::new(),
+            seal_key: String::new(),
         }
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 2: this device's report carries its public keys (never a private half); a report
+    /// without keys leaves them out, so an older site sees what it always did.
+    #[test]
+    fn a_device_report_carries_its_public_keys() {
+        let me = DeviceInfo::this_device("m-1");
+        let keys = crate::device_keys::this_public().unwrap();
+        assert_eq!(
+            (me.sign_key.as_str(), me.seal_key.as_str()),
+            (keys.sign_key.as_str(), keys.seal_key.as_str())
+        );
+        let sent = serde_json::to_value(&me).unwrap();
+        assert_eq!(sent["signKey"], keys.sign_key);
+        assert_eq!(sent["sealKey"], keys.seal_key);
+        let plain = serde_json::to_value(device()).unwrap();
+        assert!(plain.get("signKey").is_none() && plain.get("sealKey").is_none());
+        let back: DeviceInfo = serde_json::from_value(plain).unwrap();
+        assert_eq!(back, device());
     }
 
     /// O1-D: a signed-in machine says who it is, lists the account's devices, renames and signs out another one, and

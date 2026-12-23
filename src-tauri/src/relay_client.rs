@@ -1423,7 +1423,9 @@ impl RelayMaster {
             id.and_then(|id| i.sessions.remove(&id)).map(|s| s.end())
         };
         if let Some(device) = ended {
-            self.note(&format!("{device}: its direct link ended after the relay session"));
+            self.note(&format!(
+                "{device}: its direct link ended after the relay session"
+            ));
             self.log(&device, "disconnected");
         }
     }
@@ -3234,8 +3236,16 @@ mod tests {
         };
         let key: [u8; 32] = unb64(&paired.key).unwrap().try_into().unwrap();
         let slot = crate::direct::Slot::default();
-        crate::direct::connect(&offer, &key, &paired.pairing, c.session(), &slot, |_| {}, || {})
-            .unwrap();
+        crate::direct::connect(
+            &offer,
+            &key,
+            &paired.pairing,
+            c.session(),
+            &slot,
+            |_| {},
+            || {},
+        )
+        .unwrap();
         wait_for("the master took the direct link", &|| {
             rm.inner
                 .lock()

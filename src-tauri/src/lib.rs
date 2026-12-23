@@ -26,6 +26,7 @@ pub mod compress_usage;
 pub mod copy_first;
 pub mod dap;
 pub mod data_location;
+pub mod device_keys;
 pub mod direct;
 pub mod drafts;
 pub mod fcm;

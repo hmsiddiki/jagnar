@@ -786,15 +786,9 @@ impl Remotes {
                 }
                 match conversation.poll_line() {
                     Ok(Some(line)) => match line.strip_prefix(crate::direct::OFFER) {
-                        Some(offer) => go_direct(
-                            &c,
-                            &ended,
-                            &conversation,
-                            &relay_out,
-                            &paired,
-                            offer,
-                            &road,
-                        ),
+                        Some(offer) => {
+                            go_direct(&c, &ended, &conversation, &relay_out, &paired, offer, &road)
+                        }
                         None => c.on_line(&line),
                     },
                     Ok(None) => {}
@@ -1201,7 +1195,11 @@ mod tests {
         // Time for the app to hear the relay end its session.
         std::thread::sleep(Duration::from_secs(1));
         call("relay gone");
-        assert_eq!(ends.load(Ordering::SeqCst), 0, "no disconnect while the direct link is up");
+        assert_eq!(
+            ends.load(Ordering::SeqCst),
+            0,
+            "no disconnect while the direct link is up"
+        );
         assert_eq!(rm.session_ids(), first, "the master kept the session");
         // The relay comes back: a new relay session is joined to the same session underneath.
         server.cut_masters(false);

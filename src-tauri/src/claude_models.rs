@@ -550,7 +550,11 @@ mod tests {
         assert_eq!(label_of("", "", "odd"), "odd");
         // Claude Code 2.1.329: descriptions only, never shown as names (owner 2026-12-23, Windows).
         assert_eq!(
-            label_of("For complex work and everyday tasks", "Default", "claude-opus-5-5"),
+            label_of(
+                "For complex work and everyday tasks",
+                "Default",
+                "claude-opus-5-5"
+            ),
             "Opus 5.5"
         );
         assert_eq!(
