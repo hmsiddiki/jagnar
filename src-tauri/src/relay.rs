@@ -260,6 +260,20 @@ pub enum Msg {
         nonce: String,
         #[serde(default)]
         session: u64,
+        /// PLAN-ACCOUNT-DEVICES 6: a device of the same Jagnar account asks for the master by its device signing key
+        /// (public) instead of its relay id: the relay finds the master that proved that key (DeviceHello) and fills
+        /// in `master_id`. Left out otherwise, so older relays and masters read the message as before (an older relay
+        /// answers "not online" to an empty id).
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        device: String,
+    },
+    /// PLAN-ACCOUNT-DEVICES 6: master -> relay after its Welcome, its device signing key (public) and that key's
+    /// signature of `device_hello_message(master_id)`, so devices of its account can ask for it by that key. The relay
+    /// keeps the key only when the signature checks out (nobody can take another device's key). Older relays ignore
+    /// it.
+    DeviceHello {
+        key: String,
+        proof: String,
     },
     Accept {
         session: u64,
@@ -329,6 +343,12 @@ pub struct HandlerCard {
     /// same account can cut it off when it is removed there. Empty for others (and from older apps).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub machine: String,
+}
+
+/// PLAN-ACCOUNT-DEVICES 6: what a master signs with its device key to be found by it at the relay (bound to its relay
+/// id, so the signature is no use to another master).
+pub fn device_hello_message(master_id: &str) -> String {
+    format!("jagnar-relay-device-v1\n{master_id}")
 }
 
 pub fn new_id() -> Result<String, String> {

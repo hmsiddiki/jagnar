@@ -3119,8 +3119,12 @@ impl Master {
 
     /// PLAN-ACCOUNT-DEVICES 4: one look at the account's devices (approve itself when first, cards for new ones).
     pub fn check_account_devices(&self) -> Result<(), String> {
-        self.with_device_trust(|c| crate::device_trust::check(c).map(|_| ()))
-            .unwrap_or(Ok(()))
+        let done = self
+            .with_device_trust(|c| crate::device_trust::check(c).map(|_| ()))
+            .unwrap_or(Ok(()));
+        // PLAN-ACCOUNT-DEVICES 6: once signed in, the relay learns this device's key (the account's devices find it).
+        self.relay.announce_device();
+        done
     }
 
     /// O1-M: runs `f` with this machine's account, memory key store and Inbox.

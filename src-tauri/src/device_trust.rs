@@ -136,6 +136,10 @@ pub struct Trust {
     pub keys: BTreeMap<String, Known>,
     /// Keys the owner said No to here: not asked again.
     pub declined: BTreeSet<String>,
+    /// PLAN-ACCOUNT-DEVICES 6: the signing keys on the account's device list at the last look (a trusted key that
+    /// left the list, signed out, cannot open a link).
+    #[serde(default)]
+    pub listed: BTreeSet<String>,
 }
 
 impl Trust {
@@ -165,8 +169,29 @@ impl Trust {
         self
     }
 
-    fn trusts(&self, key: &str) -> bool {
+    pub fn trusts(&self, key: &str) -> bool {
         !key.is_empty() && (key == self.me || self.keys.contains_key(key))
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 6: another device of this account that may open a link with this one: its signing key is
+    /// trusted (not this device's own), it was on the account's list at the last look, and its sealing key is known.
+    pub fn peer(&self, sign_key: &str) -> Option<&Known> {
+        if sign_key.is_empty() || sign_key == self.me || !self.listed.contains(sign_key) {
+            return None;
+        }
+        self.keys.get(sign_key).filter(|k| !k.seal.is_empty())
+    }
+
+    /// The same, found by the device's id on the account (`s-…`) or by its signing key: (signing key, what is known).
+    pub fn peer_named(&self, device: &str) -> Option<(String, Known)> {
+        let device = device.trim();
+        if let Some(k) = self.peer(device) {
+            return Some((device.to_string(), k.clone()));
+        }
+        self.keys
+            .iter()
+            .filter(|(_, k)| !device.is_empty() && k.device == device)
+            .find_map(|(s, _)| self.peer(s).map(|k| (s.clone(), k.clone())))
     }
 
     fn take(&mut self, r: &Row) -> bool {
@@ -203,6 +228,16 @@ pub struct Look {
 /// says what to do. `trust` must already be for this device and account.
 pub fn look(trust: &mut Trust, rows: &[Row]) -> Look {
     let mut out = Look::default();
+    // Who is on the list now: a link is opened only with a device that is (step 6).
+    let listed: BTreeSet<String> = rows
+        .iter()
+        .filter(|r| !r.sign_key.is_empty())
+        .map(|r| r.sign_key.clone())
+        .collect();
+    if trust.listed != listed {
+        trust.listed = listed;
+        out.changed = true;
+    }
     let Some(me) = rows
         .iter()
         .find(|r| r.this && !r.sign_key.is_empty() && r.sign_key == trust.me)
