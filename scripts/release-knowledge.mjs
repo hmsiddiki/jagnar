@@ -162,6 +162,8 @@ function summary(r) {
     say(n("freeProviders"), "free provider", "free providers"),
     say(n("localModels"), "local model", "local models"),
     say(n("modelNotes"), "model note", "model notes"),
+    say(n("modelStrength"), "model strength", "model strengths"),
+    say(n("claudeModels"), "Claude model", "Claude models"),
     say(n("responses"), "smart response", "smart responses"),
   ].filter(Boolean);
 }
