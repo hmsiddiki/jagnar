@@ -234,7 +234,8 @@ impl Guard {
             return Ok(json!({"open": true}));
         }
         let code = code_of(args)?;
-        site.verify(&code)?;
+        // The answer keeps the code box up on the connecting side (wrong, used, too many, site unreachable).
+        site.verify(&code).map_err(|e| format!("{NEEDED}: {e}"))?;
         conn.passed.store(true, Ordering::SeqCst);
         let now = (self.now)();
         let until = match s.mode {

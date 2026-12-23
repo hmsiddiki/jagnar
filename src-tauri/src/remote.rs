@@ -45,6 +45,8 @@ pub struct Remotes {
     through: Mutex<Option<String>>,
     /// The machines a connect is under way to (their hello not in yet).
     starting: Mutex<std::collections::HashSet<String>>,
+    /// PLAN-ACCOUNT-DEVICES 17/18: an authenticator code for a guarded machine, sent ahead of the next connect's hello.
+    guard_codes: Mutex<HashMap<String, String>>,
     /// S3: told when a connection's road changes (true: straight over the home network, false: back on the relay).
     on_road: Mutex<Option<OnRoad>>,
 }
@@ -596,6 +598,14 @@ impl Remotes {
     /// Connects (or answers the existing connection) and returns the master's hello. A connect to a machine that is
     /// being connected already waits for that one (M5c part 2: the window asks This PC's master while its start-up
     /// connect is under way), so it never answers before the hello is in, nor makes a second connection.
+    /// PLAN-ACCOUNT-DEVICES 18: the authenticator code the next connect to `id` sends ahead of its hello.
+    pub fn give_guard_code(&self, id: &str, code: &str) {
+        self.guard_codes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.to_string(), code.to_string());
+    }
+
     pub fn connect(&self, on_end: OnEnd, id: &str, transport: Transport) -> Reply {
         let since = std::time::Instant::now();
         loop {
@@ -639,9 +649,21 @@ impl Remotes {
             .unwrap_or_else(|e| e.into_inner())
             .insert(id.to_string(), conn.clone());
         let (tx, rx) = mpsc::channel();
+        let code = self
+            .guard_codes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
         {
             let conn = conn.clone();
             std::thread::spawn(move || {
+                // A guarded machine takes the code first; a wrong one answers why, and nothing else runs.
+                if let Some(code) = code
+                    && let Err(e) = conn.call(crate::guard::CODE_CMD, json!({"code": code}), None)
+                {
+                    let _ = tx.send(Err(e));
+                    return;
+                }
                 let _ = tx.send(conn.call("hello", json!({}), None));
             });
         }
@@ -652,6 +674,11 @@ impl Remotes {
             Ok(info) => {
                 *conn.info.lock().unwrap_or_else(|e| e.into_inner()) = info.clone();
                 Ok(info)
+            }
+            Err(e) if e.starts_with(crate::guard::NEEDED) => {
+                // The window shows a code box on this answer, so it goes as it is.
+                self.disconnect(id);
+                Err(e)
             }
             Err(e) => {
                 self.disconnect(id);

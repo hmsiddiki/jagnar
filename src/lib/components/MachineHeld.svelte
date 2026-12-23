@@ -13,6 +13,7 @@
   import { pick } from "$lib/stores/machines";
   import { projects } from "$lib/stores/projects.svelte";
   import { ui } from "$lib/stores/ui.svelte";
+  import { codeReady, cleanCode, guardWhy, needsCode } from "$lib/guard";
 
   let held = $derived(switcher.held);
   let m = $derived(held ? (masters.find(held.id) ?? null) : null);
@@ -34,6 +35,20 @@
       busy = false;
     }
   }
+
+  // PLAN-ACCOUNT-DEVICES 18: a guarded machine asks for the code from the authenticator app before it opens.
+  let asking = $derived(!!held && needsCode(held.error));
+  let code = $state("");
+  async function sendCode() {
+    if (!codeReady(code)) return;
+    busy = true;
+    try {
+      await masters.retryNow(cleanCode(code));
+    } finally {
+      code = "";
+      busy = false;
+    }
+  }
 </script>
 
 {#if held && m && ui.settings !== "servers"}
@@ -47,13 +62,30 @@
         </p>
         {#if held.why}<p class="why">{held.why}</p>{/if}
         {#if held.error}<p class="why">Last try: {held.error}</p>{/if}
+      {:else if asking && held.error}
+        <h2><Unplug size={16} /> {name} asks for your code</h2>
+        <p class="muted">{guardWhy(held.error)}</p>
+        <form class="code" onsubmit={(e) => (e.preventDefault(), void sendCode())}>
+          <input
+            class="code-box"
+            bind:value={code}
+            inputmode="numeric"
+            autocomplete="one-time-code"
+            maxlength="7"
+            placeholder="6-digit code"
+            aria-label="Code from your authenticator app"
+          />
+          <button type="submit" class="btn primary" disabled={busy || trying || !codeReady(code)}
+            >{busy || trying ? "Opening…" : "Open"}</button
+          >
+        </form>
       {:else}
         <h2><Unplug size={16} /> {name} is not connected</h2>
         <p class="muted">Nothing of it is shown until it answers. Work on it goes on.</p>
         {#if held.error}<p class="why">{held.error}</p>{/if}
       {/if}
       <div class="actions">
-        <button type="button" class="btn primary" disabled={busy || trying} onclick={reconnect}
+        <button type="button" class="btn" class:primary={!asking} disabled={busy || trying} onclick={reconnect}
           >{busy || trying ? "Connecting…" : held.mode === "lost" ? "Try now" : "Reconnect"}</button
         >
         <button type="button" class="btn" onclick={() => pick(null, projects.persist)}>Show This PC</button>
@@ -64,6 +96,18 @@
 {/if}
 
 <style>
+  .code {
+    display: flex;
+    gap: var(--qx-space-2, 8px);
+    margin: var(--qx-space-2, 8px) 0;
+  }
+
+  .code-box {
+    width: 9em;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.15em;
+  }
+
   .held {
     position: absolute;
     inset: 0;

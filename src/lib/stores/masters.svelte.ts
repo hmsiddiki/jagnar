@@ -37,6 +37,7 @@ import { gate } from "./gate.svelte";
 import { settings, type MasterSettings } from "./settings.svelte";
 import { nameProblem, pickColor, uniqueName } from "$lib/machineNames";
 import { accountDevices } from "./accountDevices.svelte";
+import { needsCode } from "$lib/guard";
 import type { AccountDevice } from "$lib/accountDevices";
 
 /** Waits between tries to reach a lost machine (seconds); the last one repeats. */
@@ -441,7 +442,7 @@ class MastersStore {
    * Tries the held machine again now ("Try now" on the overlay, Reconnect on the "not connected" screen). Answers
    * whether it is back; back, its screen is read again from it.
    */
-  async retryNow(): Promise<boolean> {
+  async retryNow(guardCode?: string): Promise<boolean> {
     if (this.#retryTimer) clearTimeout(this.#retryTimer);
     this.#retryTimer = null;
     const h = switcher.held;
@@ -453,7 +454,7 @@ class MastersStore {
       return false;
     }
     switcher.held = { ...h, nextAt: 0 };
-    await this.connect(m);
+    await this.connect(m, false, guardCode);
     // Another machine picked meanwhile, or removed: nothing more to do here.
     const now = switcher.held as typeof h | null;
     if (!now || now.id !== h.id) return this.statusOf(h.id).state === "on";
@@ -464,7 +465,8 @@ class MastersStore {
     }
     const error = this.statusOf(h.id).error ?? "No answer.";
     const next = { ...now, error, tries: now.tries + 1 };
-    if (next.mode === "lost" && Date.now() - next.since >= LOST_FOR) {
+    // A guarded machine waits for its code (PLAN-ACCOUNT-DEVICES 18): no tries by themselves, the code box shows.
+    if (needsCode(error) || (next.mode === "lost" && Date.now() - next.since >= LOST_FOR)) {
       switcher.held = next;
       await showOffline(h.id, error);
     } else {
@@ -520,7 +522,8 @@ class MastersStore {
    * Connects. `fresh` is a machine just added: when it turns out to be a computer already in the list, it is taken
    * out again. Answers an error text for a fresh one ("" when it was added).
    */
-  async connect(m: MasterSettings, fresh = false): Promise<string> {
+  /** `guardCode`: the authenticator code for a guarded device of the account (PLAN-ACCOUNT-DEVICES 18). */
+  async connect(m: MasterSettings, fresh = false, guardCode?: string): Promise<string> {
     await this.#listen();
     if (parentOf(m.id)) return this.#connectNested(m);
     this.#set(m.id, { state: "connecting" });
@@ -536,7 +539,10 @@ class MastersStore {
             identity: m.identity || null,
             relay: m.relay ?? null,
           })
-        : await callThisPc<MasterInfo | null>("remote_connect", { ...m, target });
+        : await callThisPc<MasterInfo | null>(
+            "remote_connect",
+            guardCode ? { ...m, target, guardCode } : { ...m, target },
+          );
       // Its hello is not in yet (an older master answering a connect under way): it comes on through the follow.
       if (!info) return "";
       // The same computer added twice (another address, or paired as well as reached over SSH).

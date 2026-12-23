@@ -6,6 +6,7 @@
   import { connectedText, isDefaultRelay, limitText, remoteAccess, usageText } from "$lib/stores/remoteAccess.svelte";
   import { projects } from "$lib/stores/projects.svelte";
   import RelayChoice from "./RelayChoice.svelte";
+  import GuardSettings from "./GuardSettings.svelte";
   import { settings } from "$lib/stores/settings.svelte";
   import { ago } from "$lib/stores/git.svelte";
   import { placeTitle, shownPlace } from "$lib/remote";
@@ -103,6 +104,7 @@
       can be reached through a relay by computers you pair. Everything between them is encrypted end to end; the relay only
       passes it on. Nothing is opened on {here ? "this computer's" : "its"} network.
     </p>
+    <GuardSettings {here} />
     <div class="row">
       <input class="short" bind:value={name} placeholder={here ? "This computer's name" : "Its name on your devices"} />
     </div>

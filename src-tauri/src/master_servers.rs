@@ -560,6 +560,10 @@ impl Master {
             "remote_connect" => {
                 // Connected on purpose: a disconnect on purpose before it no longer holds it off.
                 self.hold_off(&s(args, "id"), false);
+                // PLAN-ACCOUNT-DEVICES 18: the code the window's code box took for a guarded machine.
+                if let Some(code) = opt(args, "guardCode").filter(|c| !c.trim().is_empty()) {
+                    self.remotes.give_guard_code(&s(args, "id"), &code);
+                }
                 self.connect_server(args)
             }
             "remote_call" => {
@@ -990,6 +994,68 @@ mod tests {
         .unwrap();
         assert!(p.z.relay.status().limits.is_empty());
         assert!(ask("files_list_dir", json!({"projectId": hidden, "path": ""})).is_ok());
+        p.end();
+    }
+
+    /// A pretend jagnar.com for the guard: one code, taken once.
+    struct OneCode(Mutex<bool>);
+
+    impl crate::guard::Checker for OneCode {
+        fn two_step_on(&self) -> Result<bool, String> {
+            Ok(true)
+        }
+
+        fn verify(&self, code: &str) -> Result<(), String> {
+            let mut used = self.0.lock().unwrap();
+            if code != "246810" || *used {
+                return Err("The code is not right (or was used already).".into());
+            }
+            *used = true;
+            Ok(())
+        }
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 18: the window connects to a guarded device of the account: with no code it gets the
+    /// "code needed" answer (its code box), with a wrong code the same, with the right code (`guardCode`, sent ahead of
+    /// hello) it connects and its calls answer; "hours" lets the next connect in with no code.
+    #[test]
+    fn a_window_connects_to_a_guarded_device_with_the_code() {
+        use crate::guard::{NEEDED, Who};
+        let p = two_devices(true);
+        let site = Arc::new(OneCode(Mutex::new(false)));
+        p.z.guard.use_site(site.clone());
+        p.z.guard
+            .set(Who::Here, &json!({"on": true, "mode": "hours"}), &*site)
+            .unwrap();
+        let account =
+            json!({"id": "account-s-1", "target": "account", "account": {"device": "s-1"}});
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let e = loop {
+            let e = call(&p.m, "remote_connect", account.clone()).unwrap_err();
+            if e.starts_with(NEEDED) {
+                break e;
+            }
+            assert!(Instant::now() < deadline, "no account link: {e}");
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        assert!(e.contains("authenticator"), "{e}");
+        assert!(p.m.remotes.connected().is_empty());
+        let mut wrong = account.clone();
+        wrong["guardCode"] = json!("111111");
+        let e = call(&p.m, "remote_connect", wrong).unwrap_err();
+        assert!(e.starts_with(NEEDED) && e.contains("not right"), "{e}");
+        let mut right = account.clone();
+        right["guardCode"] = json!("246810");
+        call(&p.m, "remote_connect", right).unwrap();
+        let list = call(
+            &p.m,
+            "remote_call",
+            json!({"master": "account-s-1", "cmd": "projects_list", "args": {}}),
+        );
+        assert!(list.is_ok(), "{list:?}");
+        // Hours: connected again with no code.
+        call(&p.m, "remote_disconnect", json!({"id": "account-s-1"})).unwrap();
+        call(&p.m, "remote_connect", account).unwrap();
         p.end();
     }
 
