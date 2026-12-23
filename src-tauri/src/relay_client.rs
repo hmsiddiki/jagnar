@@ -1163,16 +1163,56 @@ struct LiveSession {
     device: String,
     since: i64,
     input: Sender<Vec<u8>>,
-    crypto: Arc<Mutex<Session>>,
+    /// The relay session under it (swapped when the app opens a new one under a direct link that outlived the old).
+    route: Arc<Mutex<RelayRoute>>,
     joiner: Joiner,
-    /// S4: the app said it unpacks long lines; answers go packed.
-    packing: Arc<AtomicBool>,
     /// What the session's answers are written to (sealed in order); the probe's answer goes here too.
     out: Arc<Mutex<Box<dyn Write + Send>>>,
     /// S3: the pairing it was opened with, its key, and the direct link its answers take while one is up.
     pairing: String,
     key: [u8; 32],
     direct: crate::direct::Slot,
+}
+
+/// PLAN-ACCOUNT-DEVICES 1: the app's line in a new relay session that joins it to the session it had before (the
+/// old session's id after it), when a direct link carried that session on after its relay session ended. The master
+/// answers RESUMED over the new relay session once joined. Neither is JSON, so an older master's core leaves it.
+pub const RESUME: &str = "\u{2}resume ";
+pub const RESUMED: &str = "\u{2}resumed";
+
+#[cfg(not(phone_core))]
+/// The relay road under a live session: its relay session id, the key state it is sealed with, where its messages go
+/// out, and whether the relay still has it.
+#[derive(Clone)]
+struct RelayRoute {
+    session: u64,
+    crypto: Arc<Mutex<Session>>,
+    outbox: Sender<Msg>,
+    /// S4: the app said it unpacks long lines; answers go packed.
+    packing: Arc<AtomicBool>,
+    /// False once the relay forgot the session (its link dropped or it closed the session) while a direct link
+    /// carried it on.
+    up: bool,
+}
+
+#[cfg(not(phone_core))]
+impl RelayRoute {
+    /// Seals a line and sends it over the relay (an error when the relay no longer has the session).
+    fn send(&self, line: &[u8]) -> Result<(), String> {
+        if !self.up {
+            return Err("The relay session has ended.".into());
+        }
+        let sealed = seal_line(
+            &mut self.crypto.lock().unwrap_or_else(|e| e.into_inner()),
+            self.session,
+            line,
+            self.packing.load(Ordering::SeqCst),
+        )?;
+        for m in sealed {
+            self.outbox.send(m).map_err(|_| "link gone".to_string())?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(not(phone_core))]
@@ -1222,10 +1262,16 @@ impl crate::direct::Sessions for RelayMaster {
     fn attach(&self, session: u64, pairing: &str) -> Option<crate::direct::Attach> {
         let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let live = i.sessions.get(&session).filter(|s| s.pairing == pairing)?;
+        let (me, slot) = (self.me.clone(), live.direct.clone());
         Some(crate::direct::Attach {
             key: live.key,
             input: live.input.clone(),
             slot: live.direct.clone(),
+            ended: Box::new(move || {
+                if let Some(r) = me.upgrade() {
+                    r.direct_ended(&slot);
+                }
+            }),
         })
     }
 }
@@ -1266,11 +1312,8 @@ impl Read for ChannelReader {
 #[cfg(not(phone_core))]
 /// Seals each line a session writes and sends it through the link.
 struct SealingWriter {
-    session: u64,
-    crypto: Arc<Mutex<Session>>,
-    outbox: Sender<Msg>,
+    route: Arc<Mutex<RelayRoute>>,
     pending: Vec<u8>,
-    packing: Arc<AtomicBool>,
     /// S3: while a direct link is up, lines go there instead of the relay.
     direct: crate::direct::Slot,
 }
@@ -1289,18 +1332,11 @@ impl Write for SealingWriter {
             if crate::direct::try_send(&self.direct, &line[..line.len() - 1]) {
                 continue;
             }
-            let sealed = seal_line(
-                &mut self.crypto.lock().unwrap_or_else(|e| e.into_inner()),
-                self.session,
-                &line[..line.len() - 1],
-                self.packing.load(Ordering::SeqCst),
-            )
-            .map_err(std::io::Error::other)?;
-            for m in sealed {
-                self.outbox
-                    .send(m)
-                    .map_err(|_| std::io::Error::other("link gone"))?;
-            }
+            self.route
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .send(&line[..line.len() - 1])
+                .map_err(std::io::Error::other)?;
         }
         Ok(b.len())
     }
@@ -1317,7 +1353,88 @@ fn now_secs() -> i64 {
 }
 
 #[cfg(not(phone_core))]
+/// rl1 + PLAN-ACCOUNT-DEVICES 1: the relay forgot these sessions (its link dropped, or it closed one). A session whose
+/// direct link is up lives on over it, its relay road marked gone, until the app joins a new relay session to it
+/// (RESUME) or the direct link ends too; the others end. Answers the devices whose session ended.
+fn relay_forgot(i: &mut Inner, which: impl Fn(u64) -> bool) -> Vec<String> {
+    let ids: Vec<u64> = i.sessions.keys().copied().filter(|id| which(*id)).collect();
+    let mut ended = Vec::new();
+    for id in ids {
+        let carried = i
+            .sessions
+            .get(&id)
+            .filter(|s| crate::direct::is_up(&s.direct));
+        match carried {
+            Some(s) => s.route.lock().unwrap_or_else(|e| e.into_inner()).up = false,
+            None => {
+                if let Some(s) = i.sessions.remove(&id) {
+                    ended.push(s.end());
+                }
+            }
+        }
+    }
+    ended
+}
+
+#[cfg(not(phone_core))]
+/// Joins the new relay session `new` to the session `old` of the same pairing: the old one (its command handler, its
+/// streams and its direct link) takes the new relay road and id, and the new one's handler ends. Answers the device
+/// and the old relay session id when the relay still had it (to be closed there), None when there is nothing to join.
+fn resume(i: &mut Inner, new: u64, old: u64) -> Option<(String, Option<u64>)> {
+    let pairing = i.sessions.get(&new)?.pairing.clone();
+    if old == new || i.sessions.get(&old).is_none_or(|s| s.pairing != pairing) {
+        return None;
+    }
+    let fresh = i.sessions.remove(&new)?;
+    let mut kept = i.sessions.remove(&old)?;
+    let road = fresh
+        .route
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let gone = {
+        let mut r = kept.route.lock().unwrap_or_else(|e| e.into_inner());
+        let gone = r.up.then_some(r.session);
+        *r = road;
+        // Told over the relay, not the direct link: the app waits for it in the new relay session.
+        let _ = r.send(RESUMED.as_bytes());
+        gone
+    };
+    // The fresh session's handler ends with its input (dropped here); its direct slot was never used.
+    kept.joiner = fresh.joiner;
+    let device = kept.device.clone();
+    i.sessions.insert(new, kept);
+    Some((device, gone))
+}
+
+#[cfg(not(phone_core))]
 impl RelayMaster {
+    /// PLAN-ACCOUNT-DEVICES 1: a session's direct link ended. When the relay had already forgotten that session, it
+    /// ends now (nothing carries it any more).
+    fn direct_ended(&self, slot: &crate::direct::Slot) {
+        let ended = {
+            let mut i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let id = i.sessions.iter().find_map(|(id, s)| {
+                (Arc::ptr_eq(&s.direct, slot)
+                    && !crate::direct::is_up(&s.direct)
+                    && !s.route.lock().unwrap_or_else(|e| e.into_inner()).up)
+                    .then_some(*id)
+            });
+            id.and_then(|id| i.sessions.remove(&id)).map(|s| s.end())
+        };
+        if let Some(device) = ended {
+            self.note(&format!("{device}: its direct link ended after the relay session"));
+            self.log(&device, "disconnected");
+        }
+    }
+
+    /// The open sessions' relay ids (tests see a session take a new relay road).
+    #[cfg(test)]
+    pub fn session_ids(&self) -> Vec<u64> {
+        let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        i.sessions.keys().copied().collect()
+    }
+
     pub fn open(data: &Path) -> Arc<Self> {
         let file = data.join("relay.json");
         let config: Config = std::fs::read_to_string(&file)
@@ -1574,7 +1691,7 @@ impl RelayMaster {
                         }
                         i.connected = false;
                         i.error = e;
-                        i.sessions.drain().map(|(_, l)| l.end()).collect()
+                        relay_forgot(&mut i, |_| true)
                     };
                     for device in ended {
                         self.log(&device, "disconnected");
@@ -1782,18 +1899,22 @@ impl RelayMaster {
                     true,
                 )?));
                 let (input, rx) = channel::<Vec<u8>>();
-                let packing = Arc::new(AtomicBool::new(false));
+                let route = Arc::new(Mutex::new(RelayRoute {
+                    session,
+                    crypto,
+                    outbox: tx.clone(),
+                    packing: Arc::new(AtomicBool::new(false)),
+                    up: true,
+                }));
                 let direct = crate::direct::Slot::default();
                 let out: Arc<Mutex<Box<dyn Write + Send>>> =
                     Arc::new(Mutex::new(Box::new(SealingWriter {
-                        session,
-                        crypto: crypto.clone(),
-                        outbox: tx.clone(),
+                        route: route.clone(),
                         pending: Vec::new(),
-                        packing: packing.clone(),
                         direct: direct.clone(),
                     })));
-                self.inner
+                let before = self
+                    .inner
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .sessions
@@ -1803,15 +1924,18 @@ impl RelayMaster {
                             device: device.name.clone(),
                             since: now_secs(),
                             input,
-                            crypto,
+                            route,
                             joiner: Joiner::default(),
-                            packing,
                             out: out.clone(),
                             pairing: device.pairing.clone(),
                             key,
                             direct,
                         },
                     );
+                // A session the relay forgot, carried on by its direct link, under an id the relay now gives again.
+                if let Some(old) = before {
+                    old.end();
+                }
                 self.log(&device.name, "connected");
                 let _ = tx.send(Msg::Accept {
                     session,
@@ -1844,8 +1968,13 @@ impl RelayMaster {
                 let Some(live) = i.sessions.get_mut(&session) else {
                     return Ok(());
                 };
-                let plain = live
+                let crypto = live
+                    .route
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
                     .crypto
+                    .clone();
+                let plain = crypto
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .open(&unb64(&body)?)
@@ -1873,7 +2002,11 @@ impl RelayMaster {
                     }
                     // S4: the app unpacks long lines; it is told this master does too, and answers go packed.
                     Ok(Some(line)) if line == PACK_PROBE.as_bytes() => {
-                        live.packing.store(true, Ordering::SeqCst);
+                        live.route
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .packing
+                            .store(true, Ordering::SeqCst);
                         let out = live.out.clone();
                         drop(i);
                         let _ = out.lock().unwrap_or_else(|e| e.into_inner()).write_all(
@@ -1883,6 +2016,22 @@ impl RelayMaster {
                             )
                             .as_bytes(),
                         );
+                    }
+                    // PLAN-ACCOUNT-DEVICES 1: the app joins this new relay session to the one its direct link carried on.
+                    Ok(Some(line)) if line.starts_with(RESUME.as_bytes()) => {
+                        let old = std::str::from_utf8(&line[RESUME.len()..])
+                            .ok()
+                            .and_then(|t| t.trim().parse::<u64>().ok());
+                        let joined = old.and_then(|old| resume(&mut i, session, old));
+                        drop(i);
+                        if let Some((device, gone)) = joined {
+                            if let Some(gone) = gone {
+                                let _ = tx.send(Msg::Close { session: gone });
+                            }
+                            self.note(&format!(
+                                "{device}: a new relay session joined the session its direct link carried on"
+                            ));
+                        }
                     }
                     // A part of a long line: the rest is still coming.
                     Ok(None) => {}
@@ -1925,14 +2074,12 @@ impl RelayMaster {
                 }
             }
             Msg::Close { session } => {
-                let ended = self
-                    .inner
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .sessions
-                    .remove(&session);
-                if let Some(s) = ended {
-                    self.log(&s.end(), "disconnected");
+                let ended = relay_forgot(
+                    &mut self.inner.lock().unwrap_or_else(|e| e.into_inner()),
+                    |id| id == session,
+                );
+                for device in ended {
+                    self.log(&device, "disconnected");
                 }
             }
             _ => {}
@@ -3046,6 +3193,66 @@ mod tests {
                 }
             }
         }
+        rm.configure(&relay, "Home PC", false, master).unwrap();
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 1: a session the relay forgot lives on while its direct link is up, and ends as soon as
+    /// that link ends too (nothing carries it any more); a session without a direct link ends with the relay as before.
+    #[test]
+    fn a_session_the_relay_forgot_ends_with_its_direct_link() {
+        let (relay, server) = crate::relay_server::start_local_relay(
+            crate::relay_server::PING_EVERY,
+            crate::relay_server::SILENT,
+        )
+        .unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let master = crate::master::Master::open(data.path()).unwrap().shared();
+        let rm = RelayMaster::open(data.path());
+        rm.configure(&relay, "Home PC", true, master.clone())
+            .unwrap();
+        let wait_for = |what: &str, ok: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !ok() {
+                assert!(Instant::now() < deadline, "{what}: {:?}", rm.status());
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        wait_for("connected", &|| rm.status().connected);
+        let code = rm.pair_start().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let paired = pair(&relay, &code, "Laptop", "").unwrap();
+        // Two sessions: one with a direct link, one without.
+        let mut c = open_session(&paired).unwrap();
+        let _plain = open_session(&paired).unwrap();
+        c.send_line(crate::direct::ASK).unwrap();
+        let offer = loop {
+            if let Some(line) = c.poll_line().unwrap()
+                && let Some(o) = line.strip_prefix(crate::direct::OFFER)
+            {
+                break serde_json::from_str::<crate::direct::Offer>(o).unwrap();
+            }
+        };
+        let key: [u8; 32] = unb64(&paired.key).unwrap().try_into().unwrap();
+        let slot = crate::direct::Slot::default();
+        crate::direct::connect(&offer, &key, &paired.pairing, c.session(), &slot, |_| {}, || {})
+            .unwrap();
+        wait_for("the master took the direct link", &|| {
+            rm.inner
+                .lock()
+                .unwrap()
+                .sessions
+                .values()
+                .any(|s| crate::direct::is_up(&s.direct))
+        });
+        server.cut_masters(true);
+        wait_for("only the carried session left", &|| {
+            rm.session_ids() == vec![c.session()]
+        });
+        crate::direct::close_slot(&slot);
+        wait_for("the carried session ended with its direct link", &|| {
+            rm.session_ids().is_empty()
+        });
+        server.cut_masters(false);
         rm.configure(&relay, "Home PC", false, master).unwrap();
     }
 

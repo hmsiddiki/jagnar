@@ -12,7 +12,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 type Reply = Result<Value, String>;
 
@@ -221,10 +221,15 @@ pub fn command_for(
 
 /// S3: the master offered a direct road: tried on a thread of its own (the relay goes on meanwhile). A link that
 /// later ends is asked for again after a minute; addresses that did not answer (another network) after five.
+/// The relay road a relay connection's lines take while no direct link is up (swapped when a new relay session is
+/// opened under a direct link, PLAN-ACCOUNT-DEVICES 1).
+type RelayOut = Arc<Mutex<crate::relay_client::ConversationSender>>;
+
 fn go_direct(
     c: &Arc<Connection>,
     ended: &Arc<AtomicBool>,
     conversation: &crate::relay_client::Conversation,
+    relay_out: &RelayOut,
     paired: &crate::relay_client::Paired,
     offer: &str,
     road: &Arc<dyn Fn(bool) + Send + Sync>,
@@ -238,7 +243,7 @@ fn go_direct(
     else {
         return;
     };
-    let (c, ended, asker) = (c.clone(), ended.clone(), conversation.sender());
+    let (c, ended, asker) = (c.clone(), ended.clone(), relay_out.clone());
     let (pairing, session) = (paired.pairing.clone(), conversation.session());
     let road = road.clone();
     std::thread::spawn(move || {
@@ -259,7 +264,8 @@ fn go_direct(
                     || c.closed.load(Ordering::SeqCst) || ended.load(Ordering::SeqCst),
                 );
                 if !c.closed.load(Ordering::SeqCst) && !ended.load(Ordering::SeqCst) {
-                    let _ = asker.send_line(crate::direct::ASK);
+                    let out = asker.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let _ = out.send_line(crate::direct::ASK);
                 }
             }
         };
@@ -278,6 +284,54 @@ fn go_direct(
             Err(_) => ask_later(Duration::from_secs(300))(),
         }
     });
+}
+
+/// How long the master has to say it joined a new relay session to the old one.
+const RESUME_WAIT: Duration = Duration::from_secs(5);
+
+/// PLAN-ACCOUNT-DEVICES 1: the relay session ended (every home internet stall) while a direct link carries the lines.
+/// The connection lives on over the direct link, and a new relay session is opened underneath (tried again with
+/// growing waits) and joined to the same session on the master (RESUME), so nothing on this side notices. Answers the
+/// new session; None when the direct link ends first or the connection is closed (then it ends as before). A master
+/// that does not answer the join (an older one) is left on the direct link alone until that ends.
+fn under_direct(
+    c: &Connection,
+    ended: &AtomicBool,
+    paired: &crate::relay_client::Paired,
+    old: u64,
+) -> Option<crate::relay_client::Conversation> {
+    let carried = || {
+        crate::direct::is_up(&c.direct)
+            && !c.closed.load(Ordering::SeqCst)
+            && !ended.load(Ordering::SeqCst)
+    };
+    let (mut wait, mut next, mut joins) = (Duration::from_secs(1), Instant::now(), true);
+    while carried() {
+        if joins && Instant::now() >= next {
+            if let Ok(mut conv) = crate::relay_client::open_session(paired) {
+                if conv
+                    .send_line(&format!("{}{old}", crate::relay_client::RESUME))
+                    .is_ok()
+                {
+                    let until = Instant::now() + RESUME_WAIT;
+                    while Instant::now() < until && carried() {
+                        match conv.poll_line() {
+                            Ok(Some(l)) if l == crate::relay_client::RESUMED => return Some(conv),
+                            Ok(_) => {}
+                            Err(_) => break,
+                        }
+                    }
+                }
+                conv.close();
+                // The relay worked and the master did not join: it does not know how; no more tries.
+                joins = false;
+            }
+            next = Instant::now() + wait;
+            wait = (wait * 2).min(Duration::from_secs(30));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    None
 }
 
 impl Connection {
@@ -323,6 +377,8 @@ impl Connection {
 
     fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
+        // A relay connection's direct link ends with it (it would carry the session on by itself now).
+        crate::direct::close_slot(&self.direct);
         self.streams
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -677,8 +733,9 @@ impl Remotes {
         // S3: asks for a direct road (an older master leaves the ask, and everything stays on the relay).
         let _ = conversation.send_line(crate::direct::ASK);
         let direct = conn.direct.clone();
+        let relay_out: RelayOut = Arc::new(Mutex::new(conversation.sender()));
         {
-            let (out, ended, direct) = (conversation.sender(), ended.clone(), direct.clone());
+            let (relay_out, ended, direct) = (relay_out.clone(), ended.clone(), direct.clone());
             std::thread::spawn(move || {
                 while !ended.load(Ordering::SeqCst) {
                     match rx.recv_timeout(Duration::from_millis(500)) {
@@ -687,13 +744,15 @@ impl Remotes {
                             if crate::direct::try_send(&direct, line.as_bytes()) {
                                 continue;
                             }
+                            let out = relay_out.lock().unwrap_or_else(|e| e.into_inner()).clone();
                             if out.send_line(&line).is_err() {
                                 ended.store(true, Ordering::SeqCst);
                             }
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
                         Err(mpsc::RecvTimeoutError::Disconnected) => {
-                            out.close();
+                            relay_out.lock().unwrap_or_else(|e| e.into_inner()).close();
+                            crate::direct::close_slot(&direct);
                             ended.store(true, Ordering::SeqCst);
                         }
                     }
@@ -727,11 +786,27 @@ impl Remotes {
                 }
                 match conversation.poll_line() {
                     Ok(Some(line)) => match line.strip_prefix(crate::direct::OFFER) {
-                        Some(offer) => go_direct(&c, &ended, &conversation, &paired, offer, &road),
+                        Some(offer) => go_direct(
+                            &c,
+                            &ended,
+                            &conversation,
+                            &relay_out,
+                            &paired,
+                            offer,
+                            &road,
+                        ),
                         None => c.on_line(&line),
                     },
                     Ok(None) => {}
-                    Err(_) => break,
+                    // PLAN-ACCOUNT-DEVICES 1: a direct link carries on; a new relay session goes underneath.
+                    Err(_) => match under_direct(&c, &ended, &paired, conversation.session()) {
+                        Some(fresh) => {
+                            conversation = fresh;
+                            *relay_out.lock().unwrap_or_else(|e| e.into_inner()) =
+                                conversation.sender();
+                        }
+                        None => break,
+                    },
                 }
             }
             ended.store(true, Ordering::SeqCst);
@@ -1073,6 +1148,79 @@ mod tests {
         // A hello without forwards is still refused.
         remotes.add_idle(THIS_PC, json!({"machineId": "pc"}));
         assert!(remotes.link("vps").err().unwrap().contains("too old"));
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 1: the relay drops (a home internet stall) while a direct link is up. Calls go on over the
+    /// direct link with no "disconnected", a new relay session is joined underneath to the same session on the master,
+    /// and when the direct link then ends the calls go on over that new relay session.
+    #[test]
+    fn a_direct_link_does_not_fall_with_its_relay_session() {
+        use crate::relay_client::RelayMaster;
+        let (relay, server) = crate::relay_server::start_local_relay(
+            crate::relay_server::PING_EVERY,
+            crate::relay_server::SILENT,
+        )
+        .unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let master = crate::master::Master::open(data.path()).unwrap().shared();
+        let rm = RelayMaster::open(data.path());
+        rm.configure(&relay, "Home PC", true, master.clone())
+            .unwrap();
+        let wait_for = |what: &str, secs: u64, ok: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(secs);
+            while !ok() {
+                assert!(Instant::now() < deadline, "{what}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        wait_for("connected", 10, &|| rm.status().connected);
+        let code = rm.pair_start().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let paired = crate::relay_client::pair(&relay, &code, "Laptop", "").unwrap();
+        let remotes = Remotes::default();
+        let ends = Arc::new(AtomicU64::new(0));
+        let on_end: OnEnd = {
+            let ends = ends.clone();
+            Arc::new(move |_| {
+                ends.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        let conn = remotes.start_relay(&on_end, "home", &paired).unwrap();
+        wait_for("a direct link", 10, &|| crate::direct::is_up(&conn.direct));
+        let call = |n: &str| {
+            let got = conn.call("projects_list", json!({}), None);
+            assert!(got.is_ok(), "{n}: {got:?}");
+        };
+        call("before");
+        let first = rm.session_ids();
+        assert_eq!(first.len(), 1);
+
+        // The relay drops every session: the direct link carries the calls, nothing ended.
+        server.cut_masters(true);
+        wait_for("the master off the relay", 10, &|| !rm.status().connected);
+        // Time for the app to hear the relay end its session.
+        std::thread::sleep(Duration::from_secs(1));
+        call("relay gone");
+        assert_eq!(ends.load(Ordering::SeqCst), 0, "no disconnect while the direct link is up");
+        assert_eq!(rm.session_ids(), first, "the master kept the session");
+        // The relay comes back: a new relay session is joined to the same session underneath.
+        server.cut_masters(false);
+        wait_for("joined to a new relay session", 60, &|| {
+            let ids = rm.session_ids();
+            ids.len() == 1 && ids != first
+        });
+        call("after the join");
+        // The direct link ends now: the calls go on over the new relay session.
+        crate::direct::close_slot(&conn.direct);
+        call("over the new relay session");
+        assert_eq!(rm.session_ids().len(), 1);
+        assert_eq!(ends.load(Ordering::SeqCst), 0, "the connection never ended");
+        remotes.map.lock().unwrap().insert("home".into(), conn);
+        remotes.disconnect("home");
+        wait_for("the session ends on disconnect", 10, &|| {
+            rm.session_ids().is_empty()
+        });
+        rm.configure(&relay, "Home PC", false, master).unwrap();
     }
 
     #[test]

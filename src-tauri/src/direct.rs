@@ -3,7 +3,9 @@
 //! asks for a direct road inside it (sealed, so the relay sees nothing), the master answers with its private-network
 //! addresses and port, and the app tries them. Only a paired app gets in: both sides prove they hold the pairing key
 //! before a line passes. The relay session stays open, quiet, and takes the lines again the moment the direct link
-//! drops.
+//! drops. PLAN-ACCOUNT-DEVICES 1: the direct link does not fall with its relay session (every home internet stall
+//! ended the relay sessions, and the direct links with them); it carries the session alone while the app opens a new
+//! relay session underneath and joins it to the same session (relay_client::RESUME).
 
 use crate::relay::{Session, b64, random_bytes, unb64};
 use serde::{Deserialize, Serialize};
@@ -366,12 +368,14 @@ fn prove_app(
 
 // The master's side ----------------------------------------------------------------------------------------------------
 
-/// What a master hands a proven direct link: the pairing key to prove it with, where its lines go in, and the slot
-/// the session's answers go out through.
+/// What a master hands a proven direct link: the pairing key to prove it with, where its lines go in, the slot the
+/// session's answers go out through, and what to tell when the link ends (PLAN-ACCOUNT-DEVICES 1: a session the relay
+/// already forgot ends with its direct link).
 pub struct Attach {
     pub key: [u8; 32],
     pub input: Sender<Vec<u8>>,
     pub slot: Slot,
+    pub ended: Box<dyn FnOnce() + Send>,
 }
 
 /// A master's open relay sessions, as the direct listener needs them.
@@ -472,12 +476,13 @@ fn prove_master(stream: TcpStream, sessions: &dyn Sessions) -> Result<(), String
         stream,
         crypto: out,
     });
-    let input = attach.input;
+    let (input, ended) = (attach.input, attach.ended);
     std::thread::spawn(move || {
         read_lines(reader, inn, attach.slot, id, move |mut line| {
             line.push(b'\n');
             let _ = input.send(line);
         });
+        ended();
     });
     Ok(())
 }
@@ -538,6 +543,7 @@ mod tests {
                 key: self.key,
                 input: self.input.clone(),
                 slot: self.slot.clone(),
+                ended: Box::new(|| {}),
             })
         }
     }
