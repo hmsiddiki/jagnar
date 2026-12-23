@@ -164,6 +164,7 @@ function summary(r) {
     say(n("modelNotes"), "model note", "model notes"),
     say(n("modelStrength"), "model strength", "model strengths"),
     say(n("claudeModels"), "Claude model", "Claude models"),
+    say(n("paidRoles"), "paid agent's voice roles", "paid agents' voice roles"),
     say(n("responses"), "smart response", "smart responses"),
   ].filter(Boolean);
 }

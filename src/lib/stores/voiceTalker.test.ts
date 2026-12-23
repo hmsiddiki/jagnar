@@ -91,8 +91,22 @@ describe("who talks for the voice", () => {
     expect(judgeOf({ thinker: "", judge: "claude" }, have, strongOnly())).toBe("gemini");
   });
 
+  it("a paid talker is never judged by a free model; the paid agent still judges a light free one (PLAN K)", () => {
+    const have = { geminiKey: true, claude: true, nvidiaKey: true, cloudflareUrl: CF_URL, free: true };
+    // Haiku (light) talking: no free judge, even one picked by hand; its own reviewer checks it (step 39).
+    expect(judgeOf({ thinker: "claude" }, have, () => false)).toBe("claude");
+    expect(judgeOf({ thinker: "claude", judge: "gemini" }, have, (t) => t === "gemini")).toBe("claude");
+    // A light free talker, no Gemini: the paid agent judges as before, whatever its quick talker is graded.
+    expect(judgeOf({ thinker: "nemotron" }, { ...have, geminiKey: false }, () => false)).toBe("claude");
+  });
+
   it("each talker is graded by its own model", () => {
-    expect(strengthIdOf("claude", {}, "")).toBe("claude");
+    // The paid agent by the model it talks with: the pick, else its talker role, else Claude Code's quick model.
+    expect(strengthIdOf("claude", {}, "")).toBe("haiku");
+    expect(strengthIdOf("claude", {}, "", "claude-haiku-5-5")).toBe("claude-haiku-5-5");
+    expect(strengthIdOf("claude", { claude_talk_model: " claude-opus-5-6 " }, "", "claude-haiku-5-5")).toBe(
+      "claude-opus-5-6",
+    );
     expect(strengthIdOf("nemotron", {}, "")).toBe(NEMOTRON_FREE);
     expect(strengthIdOf("nemotron", { talk_model: " nvidia/x " }, "")).toBe("nvidia/x");
     expect(strengthIdOf("cloudflare", {}, "")).toBe(CLOUDFLARE_TALK);

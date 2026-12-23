@@ -6,6 +6,7 @@
 import { parseGuides, type FreeProvider, type Guide, type LocalModel } from "./guides";
 import type { StrengthRow } from "$lib/voiceStrength";
 import type { ClaudeModelRow } from "./claudeModels";
+import type { RoleRow } from "./paidVoice";
 
 /** A note on one model (or every model whose id starts with `model` without its last `*`). */
 export interface ModelNote {
@@ -37,6 +38,8 @@ export interface KnowledgeRelease {
     responses?: Part<{ id: string; say: string }>;
     /** Claude models with their prices and whether they are still served (before the built-in table). */
     claudeModels?: Part<ClaudeModelRow>;
+    /** PLAN-VOICE-HANDS 38: each paid agent's voice roles (its cheapest fast talker, its balanced reviewer). */
+    paidRoles?: Part<RoleRow>;
   };
   /** Parts that need a newer Jagnar. */
   skipped: string[];
@@ -84,6 +87,7 @@ export function releaseSummary(r: KnowledgeRelease): string {
     say(n("modelStrength"), "model strength", "model strengths"),
     say(n("responses"), "smart response", "smart responses"),
     say(n("claudeModels"), "Claude model", "Claude models"),
+    say(n("paidRoles"), "paid agent's voice roles", "paid agents' voice roles"),
   ]
     .filter(Boolean)
     .join(", ");

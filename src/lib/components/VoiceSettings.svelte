@@ -22,6 +22,7 @@
     localNemotronOffered,
     talkerOf,
     judgeOf,
+    judgeStrong,
     talkerSetUp,
     JUDGE_PICKS,
     textReader,
@@ -156,7 +157,7 @@
   let graded = $derived.by(() => (s?.thinker && talker ? voice.gradeFor(talker) : null));
   /** The strong judges a light talker picked by hand may get here. */
   let judgePicks = $derived(
-    talker && talkHave ? JUDGE_PICKS.filter((t) => t !== talker && talkerSetUp(t, talkHave!) && strong(t)) : [],
+    talker && talkHave ? JUDGE_PICKS.filter((t) => t !== talker && talkerSetUp(t, talkHave!) && judgeStrong(t, strong)) : [],
   );
   /** The judge Automatic gives a light talker picked by hand. */
   let autoJudge = $derived.by(() => (s && talkHave ? judgeOf({ ...s, judge: "" }, talkHave, strong) : null));
@@ -575,11 +576,11 @@
                 ? "Checking..."
                 : graded.from === "check"
                   ? "Check again"
-                  : "Check now"}</button
+                  : "Check now"}{talker === "claude" ? " (paid, a few cents)" : ""}</button
             >
           {/if}
         </p>
-        {#if graded.grade !== "strong"}
+        {#if graded.grade !== "strong" && talker !== "claude"}
           <div class="row">
             <span>
               <strong>Decides with</strong>

@@ -326,3 +326,31 @@ fn claude_model_rows_are_checked_and_read() {
     });
     bad("bad name", &|i| i[0]["id"] = json!("claude opus"));
 }
+
+#[test]
+fn paid_roles_are_checked_and_counted() {
+    let with = |items: Value| {
+        release(
+            4,
+            json!({"paidRoles": {"needs": "0.1.60", "checkedOn": "2026-12-23", "items": items}}),
+        )
+    };
+    let good = json!([{"agent": "claude-code", "talker": "haiku", "reviewer": "opus"}]);
+    let p = parse(&with(good.clone()), "0.1.60").unwrap();
+    assert_eq!(p.summary(), "1 paid agent's voice roles");
+    assert_eq!(p.parts["paidRoles"]["items"][0]["reviewer"], "opus");
+
+    let bad = |what: &str, change: &dyn Fn(&mut Value)| {
+        let mut items = good.clone();
+        change(&mut items);
+        let e = parse(&with(items), "0.1.60").unwrap_err();
+        assert!(e.contains(what), "{what}: {e}");
+    };
+    bad("talker", &|i| i[0]["talker"] = json!(""));
+    bad("reviewer", &|i| i[0]["reviewer"] = json!("claude opus"));
+    bad("bad name", &|i| i[0]["agent"] = json!(""));
+    bad("twice", &|i| {
+        let one = i[0].clone();
+        i.as_array_mut().unwrap().push(one)
+    });
+}

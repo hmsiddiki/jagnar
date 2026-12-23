@@ -16,7 +16,6 @@ import { paidAgent } from "$lib/agents/providers";
 import { viewAskOf, type ViewAsk } from "$lib/assistant/float";
 import {
   CHECK_CASES,
-  PAID_ID,
   gradeOf,
   scoreCheck,
   strengthRelease,
@@ -597,6 +596,12 @@ export type TalkHave = {
 /** The judges a light talker picked by hand may get, cleverest first (PLAN-VOICE-HANDS 21). */
 export const JUDGE_PICKS: Talker[] = ["gemini", "claude", "cloudflare", "nemotron", "free"];
 
+/** Whether a talker may judge a free one: strong, and the paid agent always (as before section K: it judges with its
+ * own models, whatever its quick talker is graded). */
+export function judgeStrong(t: Talker, strong: (t: Talker) => boolean): boolean {
+  return t === "claude" || strong(t);
+}
+
 /** Whether a talker can answer here, as far as talkerOf and judgeOf know. */
 export function talkerSetUp(t: Talker, have: TalkHave): boolean {
   if (t === "gemini") return !!have.geminiKey;
@@ -621,10 +626,12 @@ export function judgeOf(
 ): Talker {
   if (s?.thinker) {
     const talker = talkerOf(s, have);
-    if (strong(talker)) return talker;
+    // The paid agent is never judged by a free model (PLAN-VOICE-HANDS K): its own reviewer checks a light paid
+    // talker, and that review stays on the paid side.
+    if (talker === "claude" || strong(talker)) return talker;
     const picked = s.judge;
     if (picked && picked !== talker && talkerSetUp(picked, have)) return picked;
-    return JUDGE_PICKS.find((t) => t !== talker && talkerSetUp(t, have) && strong(t)) ?? talker;
+    return JUDGE_PICKS.find((t) => t !== talker && talkerSetUp(t, have) && judgeStrong(t, strong)) ?? talker;
   }
   const claude = have.claude ?? true;
   if (have.geminiKey) return "gemini";
@@ -634,13 +641,18 @@ export function judgeOf(
   return claude ? "claude" : "free";
 }
 
-/** The model id a talker is graded by (PLAN-VOICE-HANDS 19): its own model, or the first of the free models. */
+/**
+ * The model id a talker is graded by (PLAN-VOICE-HANDS 19): its own model, or the first of the free models. The paid
+ * agent is graded by the model it talks with (PLAN-VOICE-HANDS 38): the one picked in Settings, Voice, else the
+ * agent's talker role (`paidTalker`, Haiku for Claude Code), else Claude Code's quick model.
+ */
 export function strengthIdOf(
   t: Talker,
-  s: Pick<VoiceSettings, "thinker_model" | "talk_model" | "cf_model"> | undefined,
+  s: Pick<VoiceSettings, "thinker_model" | "talk_model" | "cf_model" | "claude_talk_model"> | undefined,
   firstFree: string,
+  paidTalker = "",
 ): string {
-  if (t === "claude") return PAID_ID;
+  if (t === "claude") return s?.claude_talk_model?.trim() || paidTalker || "haiku";
   if (t === "gemini") return GEMINI_TALK;
   if (t === "nemotron") return s?.talk_model?.trim() || NEMOTRON_FREE;
   if (t === "cloudflare") return s?.cf_model?.trim() || CLOUDFLARE_TALK;
@@ -1987,7 +1999,7 @@ class Voice {
   /** PLAN-VOICE-HANDS 19-20: how strong a talker is (the built-in table, a knowledge release's rows, a saved check). */
   gradeFor(t: Talker): Graded & { id: string } {
     const s = this.status?.settings;
-    const id = strengthIdOf(t, s, appSettings.value.brain.models[0]?.id ?? "");
+    const id = strengthIdOf(t, s, appSettings.value.brain.models[0]?.id ?? "", paidAgent()?.voiceRoles?.talker ?? "");
     if (!id) return { grade: "unknown", from: "none", id };
     return { ...gradeOf(id, strengthRelease.rows, s?.strength_checks), id };
   }
@@ -2017,6 +2029,8 @@ class Voice {
    */
   async checkStrength(t: Talker, again = false): Promise<StrengthCheck | null> {
     const g = this.gradeFor(t);
+    // A paid model is checked only when the user asks (Settings says it is paid, a few cents): never by itself.
+    if (t === "claude" && !again) return null;
     if (!g.id || g.from === "table" || (g.from === "check" && !again) || this.#checking.has(g.id)) return null;
     this.#checking.add(g.id);
     this.checkingNow = g.id;

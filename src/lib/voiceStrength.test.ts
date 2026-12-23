@@ -3,13 +3,26 @@ import { CHECK_CASES, STRONG_BAR, bareName, gradeOf, rowFor, scoreCheck } from "
 
 describe("model strength for the voice", () => {
   it("known models are graded by the table, by their bare name", () => {
-    expect(gradeOf("claude").grade).toBe("strong");
     expect(gradeOf("models/gemini-3.5-flash-lite")).toMatchObject({ grade: "strong", from: "table" });
     expect(gradeOf("gemini/gemini-3-pro").grade).toBe("strong");
     expect(gradeOf("@cf/openai/gpt-oss-20b").grade).toBe("light");
     expect(gradeOf("nvidia/nemotron-3.5-lightning-30b-a3b").grade).toBe("light");
     expect(gradeOf("nemotron-mini:4b").grade).toBe("light");
     expect(gradeOf("@cf/openai/gpt-oss-120b").grade).toBe("strong");
+  });
+
+  it("paid models are graded by their own names: Haiku light, Sonnet, Opus and Fable strong", () => {
+    expect(gradeOf("claude-haiku-5-5")).toMatchObject({ grade: "light", from: "table" });
+    expect(gradeOf("haiku").grade).toBe("light");
+    expect(gradeOf("claude-sonnet-5-6").grade).toBe("strong");
+    expect(gradeOf("claude-opus-5-6").grade).toBe("strong");
+    expect(gradeOf("claude-fable-5-2").grade).toBe("strong");
+    expect(gradeOf("opus").grade).toBe("strong");
+    // No blanket "claude": a Claude name the table does not know is not graded until checked.
+    expect(gradeOf("claude").grade).toBe("unknown");
+    expect(gradeOf("claude-newname-6").grade).toBe("unknown");
+    // The release's rows come first.
+    expect(gradeOf("claude-haiku-5-5", [{ model: "claude*haiku", score: 60 }]).grade).toBe("strong");
   });
 
   it("local names are matched loosely, the more exact row first", () => {

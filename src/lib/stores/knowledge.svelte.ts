@@ -22,6 +22,7 @@ import {
 } from "$lib/agents/knowledge";
 import { guides } from "./guides.svelte";
 import { claudeModels } from "$lib/agents/claudeModelsState.svelte";
+import { rolesRelease } from "$lib/agents/paidVoice";
 
 /** What windows before O1-K kept themselves (a file kept after a Yes); the machine keeps it now. */
 const OLD_KEYS = ["jagnar.knowledge.v1", "jagnar.knowledge.checked", "jagnar.knowledge.skipped"];
@@ -49,6 +50,9 @@ class KnowledgeStore {
     guides.catalogue = this.localModels;
     strengthRelease.rows = this.modelStrength;
     claudeModels.release = this.release?.parts.claudeModels?.items ?? [];
+    rolesRelease.rows = (this.release?.parts.paidRoles?.items ?? []).filter(
+      (r) => typeof r?.agent === "string" && typeof r.talker === "string" && typeof r.reviewer === "string",
+    );
   }
 
   /** Reads the shown machine's release (a machine from before O1-K has none: the shipped lists are used). */

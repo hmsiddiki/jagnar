@@ -22,9 +22,6 @@ export const strengthRelease: { rows: StrengthRow[] } = { rows: [] };
 /** The bar: about Gemini Flash-Lite free's level, the cleverest free judge the voice had before section G. */
 export const STRONG_BAR = 50;
 
-/** The id the paid agent is graded by (always strong: it is the cleverest the user has). */
-export const PAID_ID = "claude";
-
 /**
  * Rough scores set by hand from public benchmark rankings (December 2026), scaled so STRONG_BAR is about Gemini
  * Flash-Lite. A knowledge release's rows come first and correct these without an app release. A pattern is matched
@@ -32,7 +29,16 @@ export const PAID_ID = "claude";
  * The first row that matches wins, so a more exact row (flash-lite, 14b) stands before a shorter one (flash, 4b).
  */
 export const STRENGTH_TABLE: StrengthRow[] = [
-  { model: "claude*", score: 90 },
+  // Paid models by their own names (PLAN-VOICE-HANDS 38): Fable, Opus and Sonnet are strong; Haiku, the cheap fast
+  // talker, is light, so its actions are reviewed. Claude Code also takes the family word alone ("haiku").
+  { model: "claude*fable", score: 95 },
+  { model: "claude*opus", score: 90 },
+  { model: "claude*sonnet", score: 78 },
+  { model: "claude*haiku", score: 45 },
+  { model: "fable", score: 95 },
+  { model: "opus", score: 90 },
+  { model: "sonnet", score: 78 },
+  { model: "haiku", score: 45 },
   { model: "gemini*pro", score: 85 },
   { model: "gemini*flashlite", score: 52 },
   { model: "gemini*flash", score: 70 },

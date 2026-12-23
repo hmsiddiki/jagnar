@@ -27,13 +27,14 @@ const CHECKED: &str = "knowledge-checked";
 /// The Inbox line a taken release leaves.
 pub const INBOX_KEY: &str = "knowledge:";
 
-const PARTS: [&str; 7] = [
+const PARTS: [&str; 8] = [
     "claudeModels",
     "guides",
     "freeProviders",
     "localModels",
     "modelNotes",
     "modelStrength",
+    "paidRoles",
     "responses",
 ];
 
@@ -151,6 +152,11 @@ impl Pack {
         say(n("modelStrength"), "model strength", "model strengths");
         say(n("responses"), "smart response", "smart responses");
         say(n("claudeModels"), "Claude model", "Claude models");
+        say(
+            n("paidRoles"),
+            "paid agent's voice roles",
+            "paid agents' voice roles",
+        );
         out.join(", ")
     }
 }
@@ -211,6 +217,7 @@ fn check_items(part: &str, items: &[Value]) -> Result<(), String> {
             "guides" => text(it, "provider"),
             "localModels" => text(it, "name"),
             "modelNotes" | "modelStrength" => text(it, "model"),
+            "paidRoles" => text(it, "agent"),
             _ => text(it, "id"),
         };
         let shown = if id.is_empty() { "(none)" } else { id };
@@ -318,6 +325,18 @@ fn check_items(part: &str, items: &[Value]) -> Result<(), String> {
                 }
                 if !r.retires.is_empty() && !is_date(&r.retires) {
                     return Err(format!("{part}: {id}: \"retires\" must be a date."));
+                }
+            }
+            // PLAN-VOICE-HANDS 38: a paid agent's voice roles, its cheapest fast talker and its balanced reviewer, each a
+            // model id or a family word ("haiku", "opus").
+            "paidRoles" => {
+                for role in ["talker", "reviewer"] {
+                    let m = text(it, role);
+                    if !id_ok(m) {
+                        return Err(format!(
+                            "{part}: {id}: \"{role}\" must be a model id or a family word (\"opus\")."
+                        ));
+                    }
                 }
             }
             "responses" => {
