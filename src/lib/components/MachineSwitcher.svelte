@@ -12,6 +12,7 @@
    * stands (connected, online, last seen); the machines that are only paired come after, under "Other people's
    * machines". Opening one of your devices goes through `accountDevices.open`: its pairing, or else a link by the
    * devices' own keys through the relay (an entry of kind "account" in This PC's list, never shown on its own).
+   * PLAN-ACCOUNT-DEVICES 10: another person's machine paired with This PC is removed from its right-click menu.
    */
   import AppWindow from "@lucide/svelte/icons/app-window";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
@@ -22,6 +23,8 @@
   import Settings2 from "@lucide/svelte/icons/settings-2";
   import Laptop from "@lucide/svelte/icons/laptop";
   import Smartphone from "@lucide/svelte/icons/smartphone";
+  import Trash2 from "@lucide/svelte/icons/trash-2";
+  import { ask } from "$lib/stores/confirm.svelte";
   import { accountDevices } from "$lib/stores/accountDevices.svelte";
   import { deviceState, isAccountEntry, machineGroups, type AccountDevice } from "$lib/accountDevices";
   import { errorText } from "$lib/api";
@@ -98,6 +101,23 @@
     const m = masters.find(id);
     return m ? (parentOf(id) ? masters.route(id) : displayName(m)) : id;
   };
+
+  /** One of This PC's own entries for another person's machine (not one reached through another machine). */
+  const removable = (id: string) => !!id && !parentOf(id) && groups.others.some((r) => r.m.id === id);
+
+  /** PLAN-ACCOUNT-DEVICES 10: takes another person's machine out of the list, its pairing on this side too. */
+  async function removeMachine(id: string) {
+    menuFor = null;
+    const name = nameOf(id);
+    const ok = await ask(`Remove ${name}? It can be reached again only after pairing again.`, {
+      title: "Remove machine",
+      okLabel: "Remove",
+      cancelLabel: "Keep",
+    });
+    if (!ok) return;
+    if (switcher.shown === id) await choose(null);
+    await masters.remove(id);
+  }
 
   async function openWindow(id: string) {
     menuFor = null;
@@ -372,6 +392,12 @@
         <button type="button" role="menuitem" onclick={() => openWindow(id)}>
           <AppWindow size={13} />
           {windows.windowOfMachine(id || null) ? "Go to its window" : "Open in a new window"}
+        </button>
+      {/if}
+      {#if removable(id)}
+        <button type="button" role="menuitem" onclick={() => removeMachine(id)}>
+          <Trash2 size={13} />
+          Remove…
         </button>
       {/if}
     </div>

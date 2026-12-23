@@ -34,6 +34,21 @@ export interface RelayStatus {
   road?: string;
   /** 24rl F3: today's use as a capped relay told it (missing: no cap, not told yet, or an older master). */
   usage?: RelayUsage | null;
+  /**
+   * PLAN-ACCOUNT-DEVICES 10: the paired devices limited to chosen projects (pairing id to project ids); a device not
+   * named reaches every project. Missing from older masters.
+   */
+  limits?: Record<string, string[]>;
+}
+
+/**
+ * PLAN-ACCOUNT-DEVICES 10: what a paired device may reach, in words: every project, none, or the chosen ones by name
+ * (a project removed since is left out).
+ */
+export function limitText(limit: string[] | undefined, projects: { id: string; name: string }[]): string {
+  if (!limit) return "All projects";
+  const names = limit.map((id) => projects.find((p) => p.id === id)?.name).filter((n): n is string => !!n);
+  return names.length ? `Only ${names.join(", ")}` : "No projects";
 }
 
 /** 24rl F3: relayed bytes today, the relay's daily cap (0 = none), and when slowing ends (unix seconds, 0 = not). */
@@ -248,6 +263,20 @@ class RemoteAccessStore {
   async renameDevice(pairing: string, name: string): Promise<boolean> {
     this.error = "";
     const ok = await callMaster(target(), "relay_device_rename", { pairing, name }).then(
+      () => true,
+      (e) => ((this.error = errorText(e)), false),
+    );
+    this.status = await callMaster<RelayStatus>(target(), "relay_status", {}).catch(() => this.status);
+    return ok;
+  }
+
+  /**
+   * PLAN-ACCOUNT-DEVICES 10: limits a paired device to the projects `projects` (null: every project again). False (and
+   * the reason in `error`) when the master refused it.
+   */
+  async limitDevice(pairing: string, projects: string[] | null): Promise<boolean> {
+    this.error = "";
+    const ok = await callMaster(target(), "relay_device_limit", { pairing, projects }).then(
       () => true,
       (e) => ((this.error = errorText(e)), false),
     );

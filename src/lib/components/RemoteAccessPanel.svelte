@@ -3,7 +3,8 @@
   /** The shown machine's remote access (Milestone 20; per machine since 24z3 D6), on the Servers page. */
   import MonitorSmartphone from "@lucide/svelte/icons/monitor-smartphone";
   import { ask } from "$lib/stores/confirm.svelte";
-  import { connectedText, isDefaultRelay, remoteAccess, usageText } from "$lib/stores/remoteAccess.svelte";
+  import { connectedText, isDefaultRelay, limitText, remoteAccess, usageText } from "$lib/stores/remoteAccess.svelte";
+  import { projects } from "$lib/stores/projects.svelte";
   import RelayChoice from "./RelayChoice.svelte";
   import { settings } from "$lib/stores/settings.svelte";
   import { ago } from "$lib/stores/git.svelte";
@@ -52,6 +53,30 @@
     if (await remoteAccess.renameDevice(pairing, newName)) renaming = null;
   }
 
+  /**
+   * PLAN-ACCOUNT-DEVICES 10: the paired device whose projects are being chosen (its pairing), and the choice so far:
+   * null for every project, else the project ids it may reach.
+   */
+  let choosing = $state<string | null>(null);
+  let chosen = $state<string[] | null>(null);
+
+  function startChoosing(pairing: string) {
+    choosing = pairing;
+    const limit = st?.limits?.[pairing];
+    chosen = limit ? [...limit] : null;
+  }
+
+  function toggleProject(id: string, on: boolean) {
+    const now = chosen ?? projects.list.map((p) => p.id);
+    chosen = on ? [...new Set([...now, id])] : now.filter((x) => x !== id);
+  }
+
+  async function saveChoice() {
+    const pairing = choosing;
+    if (!pairing) return;
+    if (await remoteAccess.limitDevice(pairing, chosen)) choosing = null;
+  }
+
   function focusAll(el: HTMLInputElement) {
     el.focus();
     el.select();
@@ -73,8 +98,9 @@
     <p class="muted">Not connected. Its remote access shows here once it is back.</p>
   {:else}
     <p class="muted">
-      Let your other devices reach the projects on {place} from anywhere, through a relay. Everything between them is encrypted
-      end to end; the relay only passes it on. Nothing is opened on {here ? "this computer's" : "its"} network.
+      Let {place} be reached from anywhere, through a relay: by your own devices signed in to your Jagnar account, and by
+      computers you pair. Everything between them is encrypted end to end; the relay only passes it on. Nothing is opened
+      on {here ? "this computer's" : "its"} network.
     </p>
     <div class="row">
       <input class="short" bind:value={name} placeholder={here ? "This computer's name" : "Its name on your devices"} />
@@ -125,6 +151,11 @@
     {/if}
 
     {#if on && st}
+      <!-- PLAN-ACCOUNT-DEVICES 10: pairing is for other people's machines; your own join through the account. -->
+      <p class="muted">
+        Pairing is for someone else's computer, such as a client's PC. Your own devices need no pairing: sign in to your
+        Jagnar account on each one and they find each other.
+      </p>
       <div class="row">
         <button type="button" class="btn" disabled={!st.connected} onclick={() => remoteAccess.pairStart()}>
           Pair a device
@@ -158,10 +189,35 @@
         </div>
       {/if}
 
-      <h4>Paired devices</h4>
+      <h4>Paired computers (other people's)</h4>
       {#each st.devices as [pairing, deviceName, added] (pairing)}
         <div class="device">
-          {#if renaming === pairing}
+          {#if choosing === pairing}
+            <div class="choose" role="group" aria-label="Projects {deviceName} may reach">
+              <span>{deviceName} may reach:</span>
+              <label
+                ><input
+                  type="checkbox"
+                  checked={chosen === null}
+                  onchange={(e) => (chosen = e.currentTarget.checked ? null : [])}
+                /> All projects</label
+              >
+              {#each projects.list as p (p.id)}
+                <label
+                  ><input
+                    type="checkbox"
+                    checked={chosen === null || chosen.includes(p.id)}
+                    onchange={(e) => toggleProject(p.id, e.currentTarget.checked)}
+                  />
+                  {p.name}</label
+                >
+              {/each}
+              <span>
+                <button type="button" class="link" onclick={saveChoice}>Save</button>
+                <button type="button" class="link" onclick={() => (choosing = null)}>Cancel</button>
+              </span>
+            </div>
+          {:else if renaming === pairing}
             <input
               class="rename"
               aria-label="Device name"
@@ -177,7 +233,8 @@
             <button type="button" class="link" onclick={() => (renaming = null)}>Cancel</button>
           {:else}
             <span>{deviceName}</span>
-            <span class="muted">paired {ago(added)}</span>
+            <span class="muted">paired {ago(added)} · {limitText(st.limits?.[pairing], projects.list)}</span>
+            <button type="button" class="link" onclick={() => startChoosing(pairing)}>Projects</button>
             <button type="button" class="link" onclick={() => startRename(pairing, deviceName)}>Rename</button>
             <button type="button" class="link" onclick={() => removeDevice(pairing, deviceName)}>Remove</button>
           {/if}
@@ -333,6 +390,24 @@
     gap: 10px;
     align-items: baseline;
     padding: 3px 0;
+  }
+
+  .choose {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .choose label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .choose input {
+    flex: none;
+    min-width: 0;
+    height: auto;
   }
 
   .rename {

@@ -113,7 +113,154 @@ fn transport_for(
     }
 }
 
+/// PLAN-ACCOUNT-DEVICES 9: forgets this machine's key of a pairing that moved over (tests note it instead, so they
+/// never touch the credential store).
+fn drop_pairing_key(pairing: &str) {
+    #[cfg(test)]
+    {
+        tests::DROPPED_KEYS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(pairing.to_string());
+    }
+    #[cfg(not(test))]
+    if let Err(e) = crate::pairing_keys::delete(pairing) {
+        eprintln!("A moved pairing's key could not be forgotten: {e}");
+    }
+}
+
 impl Master {
+    /// PLAN-ACCOUNT-DEVICES 9: turns the pairings with your devices into links by the two devices' own keys, each once
+    /// such a link has worked: tried on the side (a quiet connection that must answer as the same machine), then the
+    /// entry keeps its id, name and colour but reaches the device by its keys; a connection that was up moves to the
+    /// new road (and back to the pairing, with nothing changed, if that fails); the other device is asked to forget
+    /// the pairing, and this machine forgets its key. A device the account link cannot reach yet keeps its pairing,
+    /// tried again at the next look. Gives the ids of the entries moved.
+    pub(super) fn move_pairings_over(&self) -> Vec<String> {
+        let Ok(_one) = self.moving.try_lock() else {
+            return Vec::new();
+        };
+        let list = self
+            .account_list
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .list
+            .clone()
+            .unwrap_or_default();
+        let Ok(servers) = crate::servers::list(&self.db) else {
+            return Vec::new();
+        };
+        let mut moved = Vec::new();
+        for (old, device) in crate::account_list::pairings_to_move(&list, &servers) {
+            let id = old["id"].as_str().unwrap_or("").to_string();
+            match self.move_pairing(&old, &device) {
+                Ok(()) => moved.push(id),
+                Err(e) => eprintln!(
+                    "The pairing {id} stays for now (the account link did not work yet): {e}"
+                ),
+            }
+        }
+        if !moved.is_empty() {
+            let servers = crate::servers::list(&self.db).unwrap_or_default();
+            self.keep_account_list(crate::account_list::with_servers(list, &servers));
+        }
+        moved
+    }
+
+    /// One pairing moved over (see `move_pairings_over`).
+    fn move_pairing(
+        &self,
+        old: &Value,
+        device: &crate::account_list::Device,
+    ) -> Result<(), String> {
+        let id = old["id"].as_str().unwrap_or("").to_string();
+        let pairing = old["relay"]["pairing"].as_str().unwrap_or("").to_string();
+        let entry = crate::account_list::moved_entry(old, device);
+        // The new road works once, on the side, before anything changes.
+        let trial = format!("moving-{id}");
+        let quiet: OnEnd = Arc::new(|_: &str| {});
+        let info = self
+            .remotes
+            .connect(quiet, &trial, transport_for(&entry, &self.relay)?)?;
+        if info["machineId"].as_str() != Some(device.machine.as_str()) {
+            self.remotes.disconnect(&trial);
+            return Err("The device answered as another machine.".into());
+        }
+        if let Err(e) = crate::servers::save(&self.db, &entry) {
+            self.remotes.disconnect(&trial);
+            return Err(e);
+        }
+        // Windows read the list again: the entry is the same machine, reached another way.
+        self.servers_changed(json!({"changed": id}));
+        if self.remotes.connected().iter().any(|c| c == &id) {
+            self.remotes.disconnect(&id);
+            if let Err(e) = self.connect_server(&entry) {
+                // Back to the pairing as it was: nothing is lost.
+                let _ = crate::servers::save(&self.db, old);
+                self.servers_changed(json!({"changed": id}));
+                let _ = self.connect_server(old);
+                self.remotes.disconnect(&trial);
+                return Err(e);
+            }
+        }
+        // The other device forgets its pairing with this one (it is one of yours now); this one forgets its key.
+        let told = self
+            .remotes
+            .route(&trial, vec![self.machine_id.clone()])
+            .and_then(|r| {
+                crate::pipes::Link::call(
+                    &r,
+                    super::FORGET_PAIRING,
+                    json!({"pairing": pairing}),
+                    None,
+                )
+            });
+        self.remotes.disconnect(&trial);
+        if let Err(e) = told {
+            eprintln!("The other device did not forget its pairing with this one: {e}");
+        }
+        drop_pairing_key(&pairing);
+        Ok(())
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 9 (after 11): the device-key entries whose device is not on `list` (your devices as just
+    /// read) leave the server list: such a device was signed out or lost its approval, and can never open again.
+    pub(super) fn drop_leftover_account_entries(&self, list: &[crate::account_list::Device]) {
+        let Ok(servers) = crate::servers::list(&self.db) else {
+            return;
+        };
+        for id in crate::account_list::leftovers(list, &servers) {
+            if crate::servers::remove(&self.db, &id).unwrap_or(false) {
+                self.hold_off(&id, false);
+                self.remotes.disconnect(&id);
+                self.note_error(&id, None);
+                self.servers_changed(json!({"closed": id, "removed": true}));
+            }
+        }
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 9: one of your devices, on a session sealed by the account's device keys, asks this
+    /// machine to forget the relay pairing it had with it. Refused from anyone else (a paired computer, a window).
+    pub(super) fn forget_pairing_for(
+        &self,
+        peer: &super::Peer,
+        args: &Value,
+    ) -> Result<Value, String> {
+        let super::Peer::Account(key) = peer else {
+            return Err(
+                "Only one of your own devices, linked through your Jagnar account, can ask this."
+                    .into(),
+            );
+        };
+        if crate::device_trust::Trust::read(&self.dir)
+            .peer(key)
+            .is_none()
+        {
+            return Err("That device is no longer one of your approved devices.".into());
+        }
+        Ok(json!(self.relay.forget_pairing(&s(args, "pairing"))))
+    }
+
     /// Tells the connections following this master's servers.
     fn servers_changed(&self, v: Value) {
         self.remote_watchers.send(&v);
@@ -474,9 +621,410 @@ mod tests {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
+    /// The pairing keys `drop_pairing_key` was asked to forget (tests never touch the credential store).
+    pub(super) static DROPPED_KEYS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
     fn call(m: &Master, cmd: &str, args: Value) -> Result<Value, String> {
         let streams = |_: &str| Sink::new(|_: Value| true);
         m.dispatch(cmd, &args, &streams, &Mutex::new(HashSet::new()))
+    }
+
+    /// Two devices of one account on a local relay: "Test Zorin" answers (remote access on, one project), "Test Mac"
+    /// connects. Both trust Zorin's key; Zorin trusts the Mac's only when `zorin_trusts_mac`. The Mac's list of your
+    /// devices holds Zorin.
+    struct Pair {
+        relay: String,
+        _server: Arc<crate::relay_server::Relay>,
+        z: Arc<Master>,
+        m: Arc<Master>,
+        _dirs: (tempfile::TempDir, tempfile::TempDir, tempfile::TempDir),
+    }
+
+    fn two_devices(zorin_trusts_mac: bool) -> Pair {
+        let (relay, server) = crate::relay_server::start_local_relay(
+            crate::relay_wire::PING_EVERY,
+            crate::relay_wire::SILENT,
+        )
+        .unwrap();
+        let uid = "7";
+        let zorin = Arc::new(DeviceKeys::for_test());
+        let mac = Arc::new(DeviceKeys::for_test());
+        let row = |id: &str, name: &str, k: &DeviceKeys| {
+            let p = k.public();
+            let mut r = Row {
+                id: id.into(),
+                name: name.into(),
+                sign_key: p.sign_key,
+                seal_key: p.seal_key,
+                approved_by: None,
+                approved_at: 100,
+                this: false,
+            };
+            r.approved_by = Some(By {
+                device: String::new(),
+                key: zorin.public().sign_key,
+                signature: sign_approval(&zorin, uid, &r, 100),
+            });
+            r
+        };
+        let all = [
+            row("s-1", "Test Zorin", &zorin),
+            row("s-2", "Test Mac", &mac),
+        ];
+        let trust_of = |dir: &Path, k: &DeviceKeys, rows: &[Row]| {
+            let me = k.public().sign_key;
+            let rows: Vec<Row> = rows
+                .iter()
+                .cloned()
+                .map(|mut r| {
+                    r.this = r.sign_key == me;
+                    r
+                })
+                .collect();
+            let mut t = Trust {
+                me,
+                uid: uid.into(),
+                ..Default::default()
+            };
+            look(&mut t, &rows);
+            t.write(dir).unwrap();
+            t
+        };
+        let zorin_dir = tempfile::tempdir().unwrap();
+        let mac_dir = tempfile::tempdir().unwrap();
+        trust_of(
+            zorin_dir.path(),
+            &zorin,
+            if zorin_trusts_mac { &all } else { &all[..1] },
+        );
+        let mac_trust = trust_of(mac_dir.path(), &mac, &all);
+        let z = Master::open(zorin_dir.path()).unwrap().shared();
+        z.relay.use_device_keys(zorin.clone());
+        z.relay
+            .configure(&relay, "Test Zorin", true, z.clone())
+            .unwrap();
+        let project = tempfile::Builder::new()
+            .prefix("plainmarker")
+            .tempdir()
+            .unwrap();
+        crate::projects::add(&z.db, &project.path().to_string_lossy()).unwrap();
+        let m = Master::open(mac_dir.path()).unwrap().shared();
+        m.relay.use_device_keys(mac.clone());
+        m.relay
+            .configure(&relay, "Test Mac", false, m.clone())
+            .unwrap();
+        let site = json!([
+            {"id": "s-1", "name": "Test Zorin", "machine": z.machine_id, "signKey": zorin.public().sign_key,
+             "seen": crate::store::now()},
+            {"id": "s-2", "name": "Test Mac", "machine": m.machine_id, "signKey": mac.public().sign_key, "this": true},
+        ]);
+        m.keep_account_list(crate::account_list::build(
+            &site,
+            &mac_trust,
+            &[],
+            crate::store::now(),
+        ));
+        Pair {
+            relay,
+            _server: server,
+            z,
+            m,
+            _dirs: (zorin_dir, mac_dir, project),
+        }
+    }
+
+    impl Pair {
+        /// The Mac pairs with Zorin through the relay, keeps the pairing as a server entry and connects it (its key
+        /// handed over directly: tests never use the credential store). Gives the pairing id.
+        fn paired(&self) -> String {
+            let code = self.z.relay.pair_start().unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+            let paired = crate::relay_client::pair(&self.relay, &code, "Test Mac", "").unwrap();
+            let pairing = paired.pairing.clone();
+            crate::servers::save(
+                &self.m.db,
+                &json!({"id": "srv-zorin", "name": "Studio Zorin", "color": "#2ea043", "autoConnect": true,
+                    "target": "relay", "machineId": self.z.machine_id,
+                    "relay": {"url": self.relay, "masterId": paired.master_id, "pairing": pairing}}),
+            )
+            .unwrap();
+            let on_end: OnEnd = Arc::new(|_: &str| {});
+            self.m
+                .remotes
+                .connect(on_end, "srv-zorin", Transport::Relay(paired))
+                .unwrap();
+            pairing
+        }
+
+        fn entry(&self, id: &str) -> Option<Value> {
+            crate::servers::list(&self.m.db)
+                .unwrap()
+                .into_iter()
+                .find(|s| s["id"] == id)
+        }
+
+        fn zorin_pairings(&self) -> Vec<String> {
+            self.z
+                .relay
+                .status()
+                .devices
+                .into_iter()
+                .map(|d| d.0)
+                .collect()
+        }
+
+        fn end(&self) {
+            self.m.remotes.disconnect_all();
+            self.z
+                .relay
+                .configure(&self.relay, "Test Zorin", false, self.z.clone())
+                .unwrap();
+        }
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 9: a pairing with one of your devices turns into a link by the devices' keys once that link
+    /// has worked: the same entry (id, name, colour) reaches it by its keys, the connection is up on the new road and
+    /// answers, Zorin forgot the pairing and the Mac its key. A pairing with a machine not on the account stays.
+    #[test]
+    fn a_pairing_with_one_of_your_devices_moves_over_after_one_good_link() {
+        let p = two_devices(true);
+        let pairing = p.paired();
+        assert_eq!(p.zorin_pairings(), std::slice::from_ref(&pairing));
+        crate::servers::save(
+            &p.m.db,
+            &json!({"id": "srv-friend", "target": "relay", "machineId": "m-friend",
+                "relay": {"url": p.relay, "masterId": "x", "pairing": "pr-friend"}}),
+        )
+        .unwrap();
+        // Zorin's key reaches the relay just after its welcome: tried until the link works.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let moved = loop {
+            let moved = p.m.move_pairings_over();
+            if !moved.is_empty() || Instant::now() > deadline {
+                break moved;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        assert_eq!(moved, ["srv-zorin"]);
+        let e = p.entry("srv-zorin").unwrap();
+        assert_eq!(e["target"], "account");
+        assert_eq!(e["account"]["device"], "s-1");
+        assert_eq!(e["name"], "Studio Zorin");
+        assert_eq!(e["color"], "#2ea043");
+        assert!(e.get("relay").is_none());
+        // Up on the new road, and it answers; the quiet trial connection is gone.
+        let states = call(&p.m, "remote_states", json!({})).unwrap();
+        assert_eq!(states["srv-zorin"]["state"], "on", "{states}");
+        assert!(
+            p.m.remotes
+                .connected()
+                .iter()
+                .all(|c| !c.starts_with("moving-"))
+        );
+        let got = call(
+            &p.m,
+            "remote_call",
+            json!({"master": "srv-zorin", "cmd": "projects_list", "args": {}}),
+        )
+        .unwrap();
+        assert!(got.to_string().contains("plainmarker"), "{got}");
+        // Zorin forgot the pairing; the Mac forgot its key.
+        assert!(p.zorin_pairings().is_empty());
+        assert!(DROPPED_KEYS.lock().unwrap().contains(&pairing));
+        // The friend's machine stays a pairing, and the device's server is the moved entry.
+        assert_eq!(p.entry("srv-friend").unwrap()["target"], "relay");
+        assert_eq!(
+            call(&p.m, "account_list", json!({})).unwrap()[1]["server"],
+            "srv-zorin"
+        );
+        // Nothing more to move at the next look.
+        assert!(p.m.move_pairings_over().is_empty());
+        p.end();
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 9: while the link by device keys does not work (here Zorin does not trust the Mac yet), the
+    /// pairing stays as it was and keeps working; nothing is forgotten on either side.
+    #[test]
+    fn a_pairing_stays_while_the_account_link_fails() {
+        let p = two_devices(false);
+        let pairing = p.paired();
+        let until = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < until {
+            assert!(p.m.move_pairings_over().is_empty());
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let e = p.entry("srv-zorin").unwrap();
+        assert_eq!(e["target"], "relay");
+        assert_eq!(e["relay"]["pairing"], pairing.as_str());
+        assert_eq!(p.zorin_pairings(), std::slice::from_ref(&pairing));
+        assert!(!DROPPED_KEYS.lock().unwrap().contains(&pairing));
+        assert!(
+            p.m.remotes
+                .connected()
+                .iter()
+                .all(|c| !c.starts_with("moving-"))
+        );
+        let got = crate::pipes::Link::call(
+            &p.m.remotes.route("srv-zorin", vec![]).unwrap(),
+            "projects_list",
+            json!({}),
+            None,
+        )
+        .unwrap();
+        assert!(got.to_string().contains("plainmarker"), "{got}");
+        p.end();
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 9: only one of your devices on an account session may ask a machine to forget a pairing;
+    /// a paired computer or a window is refused, and the pairing stays.
+    #[test]
+    fn only_one_of_your_devices_can_ask_to_forget_a_pairing() {
+        let p = two_devices(true);
+        let pairing = p.paired();
+        let args = json!({"pairing": pairing});
+        let paired = super::super::Peer::Paired(pairing.clone(), Arc::downgrade(&p.z.relay));
+        for peer in [super::super::Peer::Own, paired] {
+            assert!(p.z.forget_pairing_for(&peer, &args).is_err());
+        }
+        let stranger = DeviceKeys::for_test().public().sign_key;
+        assert!(
+            p.z.forget_pairing_for(&super::super::Peer::Account(stranger), &args)
+                .is_err()
+        );
+        assert_eq!(p.zorin_pairings(), std::slice::from_ref(&pairing));
+        p.end();
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 10: a paired computer reaches every project until it is limited; limited, it sees and
+    /// works on the chosen projects only (the others hidden and refused, and so is anything beyond a project), at once
+    /// on its open session; a session of one of your account's devices is never limited.
+    #[test]
+    fn a_paired_computer_limited_to_a_project_sees_and_reaches_only_that_one() {
+        let p = two_devices(true);
+        let other = tempfile::Builder::new()
+            .prefix("othermarker")
+            .tempdir()
+            .unwrap();
+        crate::projects::add(&p.z.db, &other.path().to_string_lossy()).unwrap();
+        let ids: Vec<(String, String)> = crate::projects::list(&p.z.db)
+            .unwrap()
+            .into_iter()
+            .map(|x| (x.id, x.path))
+            .collect();
+        let id_of = |marker: &str| {
+            ids.iter()
+                .find(|(_, path)| path.contains(marker))
+                .unwrap()
+                .0
+                .clone()
+        };
+        let (shared, hidden) = (id_of("plainmarker"), id_of("othermarker"));
+        let pairing = p.paired();
+        let ask = |cmd: &str, args: Value| {
+            crate::pipes::Link::call(
+                &p.m.remotes.route("srv-zorin", vec![]).unwrap(),
+                cmd,
+                args,
+                None,
+            )
+        };
+        // Not limited (every pairing made before limits): every project.
+        let all = ask("projects_list", json!({})).unwrap().to_string();
+        assert!(
+            all.contains("plainmarker") && all.contains("othermarker"),
+            "{all}"
+        );
+
+        call(
+            &p.z,
+            "relay_device_limit",
+            json!({"pairing": pairing, "projects": [shared]}),
+        )
+        .unwrap();
+        assert_eq!(
+            p.z.relay.status().limits.get(&pairing),
+            Some(&vec![shared.clone()])
+        );
+        let list = ask("projects_list", json!({})).unwrap().to_string();
+        assert!(
+            list.contains("plainmarker") && !list.contains("othermarker"),
+            "{list}"
+        );
+        assert!(ask("files_list_dir", json!({"projectId": shared, "path": ""})).is_ok());
+        let e = ask("files_list_dir", json!({"projectId": hidden, "path": ""})).unwrap_err();
+        assert!(e.contains("shares only some"), "{e}");
+        assert!(ask("settings_get", json!({"projectId": shared})).is_err());
+        assert!(ask("servers_list", json!({})).is_err());
+
+        // One of your devices on an account session: not limited.
+        let account =
+            json!({"id": "account-s-1", "target": "account", "account": {"device": "s-1"}});
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while call(&p.m, "remote_connect", account.clone()).is_err() {
+            assert!(Instant::now() < deadline, "no account link");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let mine = call(
+            &p.m,
+            "remote_call",
+            json!({"master": "account-s-1", "cmd": "projects_list", "args": {}}),
+        )
+        .unwrap()
+        .to_string();
+        assert!(mine.contains("othermarker"), "{mine}");
+
+        // Every project again.
+        call(
+            &p.z,
+            "relay_device_limit",
+            json!({"pairing": pairing, "projects": null}),
+        )
+        .unwrap();
+        assert!(p.z.relay.status().limits.is_empty());
+        assert!(ask("files_list_dir", json!({"projectId": hidden, "path": ""})).is_ok());
+        p.end();
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 9 (after 11): a device-key entry whose device is no longer yours leaves the list at the
+    /// next look; the entries of your devices and the pairings stay.
+    #[test]
+    fn a_device_key_entry_of_a_device_no_longer_yours_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = Master::open(dir.path()).unwrap().shared();
+        for e in [
+            json!({"id": "account-s-1", "target": "account", "account": {"device": "s-1"}}),
+            json!({"id": "account-s-9", "target": "account", "account": {"device": "s-9"}}),
+            json!({"id": "srv-friend", "target": "relay", "relay": {"pairing": "pr-friend"}}),
+        ] {
+            crate::servers::save(&m.db, &e).unwrap();
+        }
+        let device = crate::account_list::Device {
+            id: "s-1".into(),
+            name: "Test Zorin".into(),
+            system: String::new(),
+            kind: "desktop".into(),
+            version: String::new(),
+            machine: "m-zorin".into(),
+            seen: 0,
+            signed_in: 0,
+            online: false,
+            this: false,
+            server: None,
+        };
+        m.drop_leftover_account_entries(&[device]);
+        let ids: Vec<String> = crate::servers::list(&m.db)
+            .unwrap()
+            .into_iter()
+            .map(|s| s["id"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(ids, ["account-s-1", "srv-friend"]);
+        m.drop_leftover_account_entries(&[]);
+        let ids: Vec<Value> = crate::servers::list(&m.db)
+            .unwrap()
+            .into_iter()
+            .map(|s| s["id"].clone())
+            .collect();
+        assert_eq!(ids, [json!("srv-friend")]);
     }
 
     /// PLAN-ACCOUNT-DEVICES 5/6: picking one of your devices that has no pairing keeps an entry of kind "account" and

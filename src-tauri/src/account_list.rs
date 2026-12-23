@@ -180,6 +180,55 @@ fn reach(servers: &[Value], id: &str, machine: &str, name: &str) -> Option<Strin
     })
 }
 
+/// PLAN-ACCOUNT-DEVICES 9: the pairings on this machine with one of your devices, to move over to a link by the two
+/// devices' own keys: a relay entry whose kept machine id is a device on `list` (not this one). A name alone never
+/// counts here (two computers may share a name), and a pairing with a machine that is not one of yours stays a pairing.
+pub fn pairings_to_move(list: &[Device], servers: &[Value]) -> Vec<(Value, Device)> {
+    let text = |s: &Value, k: &str| s[k].as_str().unwrap_or("").trim().to_string();
+    servers
+        .iter()
+        .filter(|s| text(s, "target") == "relay" && !text(&s["relay"], "pairing").is_empty())
+        .filter_map(|s| {
+            let machine = text(s, "machineId");
+            let d = list
+                .iter()
+                .find(|d| !d.this && !machine.is_empty() && d.machine == machine)?;
+            Some((s.clone(), d.clone()))
+        })
+        .collect()
+}
+
+/// PLAN-ACCOUNT-DEVICES 9: a pairing's entry turned into one that reaches the same device by its keys: the same id,
+/// name, colour and start-up choice (the window keeps showing the same machine), the pairing gone from it.
+pub fn moved_entry(server: &Value, d: &Device) -> Value {
+    let mut e = server.clone();
+    if let Some(o) = e.as_object_mut() {
+        o.remove("relay");
+    }
+    e["target"] = json!(TARGET);
+    e["program"] = json!("");
+    e["identity"] = json!("");
+    e["account"] = json!({"device": d.id});
+    if !d.machine.is_empty() {
+        e["machineId"] = json!(d.machine);
+    }
+    e
+}
+
+/// PLAN-ACCOUNT-DEVICES 9 (after 11): the device-key entries whose device is no longer one of yours (signed out, or
+/// its approval gone): they can never open again, so they leave the server list at the next look at the account.
+pub fn leftovers(list: &[Device], servers: &[Value]) -> Vec<String> {
+    servers
+        .iter()
+        .filter(|s| s["target"].as_str().map(str::trim) == Some(TARGET))
+        .filter(|s| {
+            let device = s["account"]["device"].as_str().unwrap_or("").trim();
+            !list.iter().any(|d| !d.this && d.id == device)
+        })
+        .filter_map(|s| s["id"].as_str().map(str::to_string))
+        .collect()
+}
+
 /// The list again with each device's server entry as this machine's server list says now.
 pub fn with_servers(list: Vec<Device>, servers: &[Value]) -> Vec<Device> {
     list.into_iter()
@@ -342,6 +391,77 @@ mod tests {
         assert_eq!(again[0].server, None, "this computer");
         assert!(open(&list, &servers, "s-1").is_err(), "this computer");
         assert!(open(&list, &servers, "s-4").is_err(), "not one of yours");
+    }
+
+    #[test]
+    fn only_pairings_with_your_devices_move_and_keep_their_name_and_colour() {
+        let servers = vec![
+            json!({"id": "srv-mac", "name": "Studio Mac", "color": "#f00", "autoConnect": false,
+                "machineId": "m-mac", "target": "relay",
+                "relay": {"url": "wss://r", "masterId": "x", "pairing": "pr-1"}}),
+            // Another person's computer: stays a pairing.
+            json!({"id": "srv-friend", "machineId": "m-friend", "target": "relay",
+                "relay": {"pairing": "pr-2"}}),
+            // Same name as one of yours but no machine id: never moved on a name alone.
+            json!({"id": "srv-win", "name": "windows-pc", "target": "relay", "relay": {"pairing": "pr-3"}}),
+            // An SSH server of the same machine is not a pairing.
+            json!({"id": "ssh-mac", "machineId": "m-mac", "target": "me@mac"}),
+            // A pairing with this computer itself (an old loop entry) is not moved.
+            json!({"id": "srv-me", "machineId": "m-zorin", "target": "relay", "relay": {"pairing": "pr-4"}}),
+        ];
+        let list = build(&site(), &trust(), &servers, NOW);
+        let moves = pairings_to_move(&list, &servers);
+        assert_eq!(moves.len(), 1);
+        let (old, d) = &moves[0];
+        assert_eq!(old["id"], "srv-mac");
+        assert_eq!(d.id, "s-2");
+        let e = moved_entry(old, d);
+        assert_eq!(
+            e["id"], "srv-mac",
+            "the same entry, so the window shows the same machine"
+        );
+        assert_eq!(e["name"], "Studio Mac");
+        assert_eq!(e["color"], "#f00");
+        assert_eq!(e["autoConnect"], false);
+        assert_eq!(e["target"], TARGET);
+        assert_eq!(e["account"]["device"], "s-2");
+        assert!(e.get("relay").is_none(), "the pairing is gone from it");
+        // Moved, it is the device's server and nothing is left to move.
+        let after = vec![e, servers[1].clone()];
+        assert!(pairings_to_move(&list, &after).is_empty());
+        assert_eq!(
+            open(&list, &after, "s-2").unwrap(),
+            Opened::Server("srv-mac".into())
+        );
+        // Nobody trusted yet: nothing moves.
+        let alone = build(
+            &site(),
+            &Trust {
+                me: "k-me".into(),
+                ..Default::default()
+            },
+            &[],
+            NOW,
+        );
+        assert!(pairings_to_move(&alone, &servers).is_empty());
+    }
+
+    #[test]
+    fn a_device_key_entry_of_a_device_no_longer_yours_is_a_leftover() {
+        let servers = vec![
+            json!({"id": "account-s-3", "target": TARGET, "account": {"device": "s-3"}}),
+            json!({"id": "srv-mac", "target": TARGET, "account": {"device": "s-2"}}),
+            json!({"id": "account-s-4", "target": TARGET, "account": {"device": "s-4"}}),
+            json!({"id": "srv-friend", "target": "relay", "relay": {"pairing": "pr-2"}}),
+        ];
+        let list = build(&site(), &trust(), &servers, NOW);
+        // s-4 is listed but not trusted: its entry goes; pairings are never leftovers.
+        assert_eq!(leftovers(&list, &servers), ["account-s-4"]);
+        // Signed out here (no devices are yours): every device-key entry goes.
+        assert_eq!(
+            leftovers(&[], &servers),
+            ["account-s-3", "srv-mac", "account-s-4"]
+        );
     }
 
     #[test]
