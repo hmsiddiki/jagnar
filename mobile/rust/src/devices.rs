@@ -92,7 +92,9 @@ pub fn refresh(site: &dyn Site, keys: &DeviceKeys, keep: &dyn TrustKeep, at: i64
         devices: account_list::build(&v, &trust, &[], at),
         approved: seen.approved,
         code,
-        ask: seen.ask,
+        // PLAN-ACCOUNT-DEVICES 13: a new phone found itself approved: the device that let it in comes first, as a card
+        // the owner confirms here before the phone trusts it.
+        ask: seen.confirm.into_iter().chain(seen.ask).collect(),
     })
 }
 
@@ -111,6 +113,18 @@ pub fn answer(
     let mut trust = trust_for(site, keys, keep)?;
     if !yes {
         trust.declined.insert(sign_key.to_string());
+        keep.write(&trust)?;
+        return refresh(site, keys, keep, at);
+    }
+    // PLAN-ACCOUNT-DEVICES 13: the card of the device that let this phone in: Yes takes its approval chain, with no
+    // call to the site.
+    let mut probe = trust.clone();
+    if look(&mut probe, &list)
+        .confirm
+        .is_some_and(|c| !sign_key.is_empty() && c.sign_key == sign_key)
+    {
+        trust.confirmed = sign_key.to_string();
+        look(&mut trust, &list);
         keep.write(&trust)?;
         return refresh(site, keys, keep, at);
     }
@@ -373,7 +387,8 @@ mod tests {
         assert_eq!(seen.devices.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), ["s-2"]);
         assert!(open_link("ws://127.0.0.1:9", &phone2, &keep.read(), "s-1").is_err());
 
-        // The Mac says Yes: the phone takes the chain and lists the Mac as one of yours.
+        // The Mac says Yes: the phone asks first whether that was the owner (PLAN-ACCOUNT-DEVICES 13), then takes the
+        // chain and lists the Mac as one of yours.
         site.approved.borrow_mut().clear();
         {
             let sig = {
@@ -385,6 +400,11 @@ mod tests {
             all[1]["approvedBy"] = json!({"device": "s-1", "key": mac.public().sign_key, "signature": sig});
         }
         let seen = refresh(&site, &phone2, &keep, 400).unwrap();
+        assert!(!seen.approved && keep.read().keys.is_empty(), "nothing trusted on first sight");
+        let m = mac.public();
+        assert_eq!(seen.ask.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["s-1"]);
+        let seen = answer(&site, &phone2, &keep, &m.sign_key, &m.seal_key, true, 400).unwrap();
+        assert!(site.approved.borrow().is_empty(), "the confirmation is no call to the site");
         assert!(seen.approved);
         let ids: Vec<&str> = seen.devices.iter().map(|d| d.id.as_str()).collect();
         assert_eq!(ids, ["s-2", "s-1"]);
@@ -406,6 +426,14 @@ mod tests {
             approved: RefCell::default(),
         };
         let keep = MemTrust::default();
+        // The owner confirmed on the phone that the Mac let it in (PLAN-ACCOUNT-DEVICES 13).
+        keep.write(&Trust {
+            me: phone.public().sign_key,
+            uid: "7".into(),
+            confirmed: mac.public().sign_key,
+            ..Default::default()
+        })
+        .unwrap();
         let seen = refresh(&site, &phone, &keep, 200).unwrap();
         assert!(seen.approved);
         let asked: Vec<&str> = seen.ask.iter().map(|r| r.id.as_str()).collect();

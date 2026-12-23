@@ -126,6 +126,9 @@ pub struct Master {
     account_list: Mutex<crate::account_list::Kept>,
     /// PLAN-ACCOUNT-DEVICES 9: held while pairings with your devices move over (one look at a time does it).
     moving: Mutex<()>,
+    /// PLAN-ACCOUNT-DEVICES 13: when the account's list was last looked at (asked of the site), so a device's link is
+    /// let in only after a look at most ACCOUNT_LINK_CHECK_EVERY old.
+    account_looked: Mutex<Option<Instant>>,
     /// Servers disconnected on purpose (finding z2): not connected again every minute until a connect asks for them
     /// (their "connect by itself" setting stays as it is; the next start of the master tries them again).
     held_off: Mutex<std::collections::HashSet<String>>,
@@ -343,6 +346,7 @@ impl Master {
             remote_errors: Mutex::default(),
             account_list: Mutex::default(),
             moving: Mutex::default(),
+            account_looked: Mutex::default(),
             held_off: Mutex::default(),
             retrying: Mutex::default(),
             relay: {
@@ -3243,6 +3247,10 @@ impl Master {
     /// (the site refused this device's sign-in), this device says so, forgets the account's trust and drops all its
     /// account links.
     pub fn check_account_devices(&self) -> Result<(), String> {
+        *self
+            .account_looked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
         let done = match self.with_device_trust(|c| crate::device_trust::check(c).map(|_| ())) {
             Some(Ok(())) => {
                 self.cut_account_links(true);
@@ -3272,6 +3280,32 @@ impl Master {
         // PLAN-ACCOUNT-DEVICES 6: once signed in, the relay learns this device's key (the account's devices find it).
         self.relay.announce_device();
         done
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 13: before a device of the account gets a link here: a look at the account's list when the
+    /// last one is older than the quick check, waited for up to ACCOUNT_LOOK_WAIT (a site that is slow or cannot be
+    /// reached holds no home link up; the look still ends and cuts the link if the device was signed out). So a
+    /// device signed out while no link was open is refused at once instead of served until the next five-minute look.
+    pub(crate) fn fresh_account_look(&self) {
+        {
+            let mut last = self
+                .account_looked
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !account_look_due(*last, Instant::now()) {
+                return;
+            }
+            *last = Some(Instant::now());
+        }
+        let Some(me) = self.me.get().and_then(|w| w.upgrade()) else {
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = me.check_account_devices();
+            let _ = tx.send(());
+        });
+        let _ = rx.recv_timeout(ACCOUNT_LOOK_WAIT);
     }
 
     /// PLAN-ACCOUNT-DEVICES 11: ends the links with this account's devices that may no longer be open: every one when
@@ -4191,6 +4225,15 @@ const LOST_CHECK_EVERY: Duration = Duration::from_secs(5 * 60);
 /// PLAN-ACCOUNT-DEVICES 11: how often the account's list is looked at while a link with one of its devices is open, so
 /// a device signed out is cut off within a minute (one call to the site; none while no such link is open).
 const ACCOUNT_LINK_CHECK_EVERY: Duration = Duration::from_secs(45);
+/// PLAN-ACCOUNT-DEVICES 13: how long a device's new link waits for a fresh look at the account (home links give up on
+/// a handshake after 3 seconds).
+const ACCOUNT_LOOK_WAIT: Duration = Duration::from_secs(2);
+
+/// PLAN-ACCOUNT-DEVICES 13: whether a look at the account is due before a device's link opens (none yet, or the last
+/// one older than the quick check).
+fn account_look_due(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|t| now.saturating_duration_since(t) >= ACCOUNT_LINK_CHECK_EVERY)
+}
 
 /// O1-D, after `jagnar-master login`: the server shows on the account's devices list at once. Quiet on failure (the
 /// running master reports again within the hour).
@@ -4397,6 +4440,13 @@ pub fn serve_core(dir: &Path) -> Result<(), String> {
             std::thread::sleep(LOST_CHECK_EVERY);
         }
     });
+    // PLAN-ACCOUNT-DEVICES 13: and a device's new link is let in only after a fresh enough look at the account.
+    let me = Arc::downgrade(&master);
+    master.relay.on_account_link(Arc::new(move || {
+        if let Some(m) = me.upgrade() {
+            m.fresh_account_look();
+        }
+    }));
     // PLAN-ACCOUNT-DEVICES 11: while an account link is open, a device signed out is cut off within a minute.
     let me = Arc::downgrade(&master);
     std::thread::spawn(move || {
@@ -5224,6 +5274,20 @@ mod tests {
             "one site call, not a stream of them"
         );
         assert_eq!(LOST_CHECK_EVERY, Duration::from_secs(5 * 60));
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 13: a device's new link waits for a look at the account when the last one is older than
+    /// the quick check (or there was none), and only briefly, so a home link's handshake still fits.
+    #[test]
+    fn a_new_device_link_waits_for_a_fresh_enough_look() {
+        let now = Instant::now() + Duration::from_secs(3600);
+        assert!(account_look_due(None, now));
+        assert!(account_look_due(
+            Some(now - ACCOUNT_LINK_CHECK_EVERY - Duration::from_secs(1)),
+            now
+        ));
+        assert!(!account_look_due(Some(now - Duration::from_secs(10)), now));
+        assert!(ACCOUNT_LOOK_WAIT < crate::direct::HANDSHAKE_LIMIT);
     }
 
     /// PLAN-ACCOUNT-DEVICES 5: your devices' list reaches the windows on `remote_watch` when it changes, `account_list`

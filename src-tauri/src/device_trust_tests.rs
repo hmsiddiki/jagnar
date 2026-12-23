@@ -156,6 +156,21 @@ impl Machine {
         Trust::read(self.dir.path())
     }
 
+    /// PLAN-ACCOUNT-DEVICES 13: the card asking on this new device whether the device that let it in was the owner.
+    fn confirm_card(&self) -> Option<crate::inbox::InboxItem> {
+        self.open_cards()
+            .into_iter()
+            .find(|c| c.source.as_ref().is_some_and(|s| s["confirm"] == true))
+    }
+
+    /// Looks, and says Yes on this new device's "Was that you?" card.
+    fn confirm(&self) -> Look {
+        self.check();
+        let card = self.confirm_card().expect("the new device asks first");
+        self.answer(&card, "yes");
+        self.check()
+    }
+
     fn sign(&self) -> String {
         self.keys.public().sign_key
     }
@@ -197,6 +212,17 @@ fn the_first_device_approves_itself_and_a_new_one_is_approved_once_from_it() {
     mac.answer(&cards[0], "yes");
     assert!(mac.trust().keys.contains_key(&zorin.sign()));
     let z = zorin.check();
+    assert!(
+        !z.approved && zorin.trust().keys.is_empty(),
+        "the new device trusts nothing before the owner confirms there"
+    );
+    let ask = zorin
+        .confirm_card()
+        .expect("it asks whether that was the owner");
+    assert!(ask.title.starts_with("Mac let this device in"));
+    let mp = mac.keys.public();
+    assert!(ask.text.contains(&code(&mp.sign_key, &mp.seal_key)));
+    let z = zorin.confirm();
     assert!(z.approved, "the new device finds itself approved");
     assert!(
         zorin.trust().keys.contains_key(&mac.sign()),
@@ -215,7 +241,7 @@ fn the_first_device_approves_itself_and_a_new_one_is_approved_once_from_it() {
     let m = mac.check();
     assert!(m.ask.is_empty() && mac.open_cards().is_empty());
     assert!(mac.trust().keys.contains_key(&win.sign()));
-    let w = win.check();
+    let w = win.confirm();
     assert!(w.approved);
     let wt = win.trust();
     assert!(
@@ -441,7 +467,7 @@ fn a_device_stays_approved_when_its_approver_signs_out() {
     zorin.check();
     mac.check();
     mac.answer(&mac.open_cards()[0], "yes");
-    assert!(zorin.check().approved);
+    assert!(zorin.confirm().approved);
     assert_eq!(zorin.trust().approver, mac.sign());
 
     // The Mac signs out; it still holds its key and signs a stranger's keys.
@@ -499,4 +525,114 @@ fn a_list_without_this_device_takes_nothing_away() {
     look(&mut t, &[]);
     assert!(t.keys.contains_key(&zorin.sign()));
     assert!(t.listed.is_empty() && t.peer(&zorin.sign()).is_none());
+}
+
+/// PLAN-ACCOUNT-DEVICES 13: a broken-into site (or a stolen password that signed every device out and approved itself
+/// as the account's first device) shows a new device approved by a key of its own. The new device asks the owner and
+/// trusts nothing until a Yes there; a No is kept, and the made-up approver never becomes a device it trusts.
+#[test]
+fn a_new_device_does_not_trust_an_approver_on_first_sight() {
+    let acct = Arc::new(Mutex::new(Account::default()));
+    let intruder = Machine::new(&acct, "s-0000000000aa", "Mac");
+    assert!(
+        intruder.check().approved,
+        "the intruder is the first device"
+    );
+    let laptop = Machine::new(&acct, "s-000000000002", "Laptop");
+    laptop.check();
+    intruder.check();
+    intruder.answer(&intruder.open_cards()[0], "yes");
+    for _ in 0..3 {
+        let seen = laptop.check();
+        assert!(!seen.approved);
+        assert!(laptop.trust().keys.is_empty() && laptop.trust().approver.is_empty());
+        assert_eq!(
+            seen.confirm.as_ref().map(|r| r.sign_key.clone()),
+            Some(intruder.sign())
+        );
+    }
+    assert!(laptop.waiting().is_some_and(|w| w.status == "open"));
+    // The owner never said Yes on any device: No.
+    laptop.answer(&laptop.confirm_card().unwrap(), "no");
+    let seen = laptop.check();
+    assert!(!seen.approved && seen.confirm.is_none());
+    assert!(laptop.confirm_card().is_none(), "not asked again");
+    assert!(laptop.trust().peer(&intruder.sign()).is_none());
+    assert!(!laptop.trust().trusts(&intruder.sign()));
+}
+
+/// PLAN-ACCOUNT-DEVICES 13: a device signed out of the account loses its approval; a broken-into site that shows the
+/// same old approval again (with the same keys, a stolen laptop signed in again) does not bring it back. A new Yes, a
+/// newer approval, does.
+#[test]
+fn an_old_approval_shown_again_does_not_bring_a_signed_out_device_back() {
+    let acct = Arc::new(Mutex::new(Account::default()));
+    let mac = Machine::new(&acct, "s-000000000001", "Mac");
+    mac.check();
+    let laptop = Machine::new(&acct, "s-000000000002", "Laptop");
+    laptop.check();
+    mac.check();
+    mac.answer(&mac.open_cards()[0], "yes");
+    mac.check();
+    assert!(mac.trust().peer(&laptop.sign()).is_some());
+    let kept = acct.lock().unwrap().row("s-000000000002").unwrap().clone();
+    assert!(kept.by.is_some());
+
+    // Signed out: its row goes, and with it its approval here.
+    acct.lock()
+        .unwrap()
+        .rows
+        .retain(|(id, _)| id != "s-000000000002");
+    mac.check();
+    assert!(!mac.trust().trusts(&laptop.sign()));
+
+    // The site shows the laptop again with the approval it kept: not taken, only asked about.
+    acct.lock()
+        .unwrap()
+        .rows
+        .push(("s-000000000003".into(), kept.clone()));
+    let seen = mac.check();
+    assert!(
+        !mac.trust().trusts(&laptop.sign()),
+        "the old approval is not taken again"
+    );
+    assert!(mac.trust().peer(&laptop.sign()).is_none());
+    assert_eq!(seen.ask.len(), 1);
+
+    // A new Yes (from another device, at a later time) does bring it back.
+    let zorin = Machine::new(&acct, "s-000000000004", "Zorin");
+    zorin.check();
+    mac.check();
+    let card = mac
+        .open_cards()
+        .into_iter()
+        .find(|c| c.title.starts_with("Zorin"))
+        .unwrap();
+    mac.answer(&card, "yes");
+    zorin.confirm();
+    {
+        let mut a = acct.lock().unwrap();
+        let laptop_row = a.row("s-000000000003").unwrap();
+        let at = kept.at + 60;
+        let r = Row {
+            id: "s-000000000003".into(),
+            name: laptop_row.name.clone(),
+            sign_key: laptop_row.sign.clone(),
+            seal_key: laptop_row.seal.clone(),
+            approved_by: None,
+            approved_at: at,
+            this: false,
+        };
+        laptop_row.by = Some(By {
+            device: "s-000000000004".into(),
+            key: zorin.sign(),
+            signature: sign_approval(&zorin.keys, UID, &r, at),
+        });
+        laptop_row.at = at;
+    }
+    mac.check();
+    assert!(
+        mac.trust().peer(&laptop.sign()).is_some(),
+        "a newer approval counts"
+    );
 }

@@ -18,6 +18,7 @@ fn trust_for(me: &DeviceKeys, peers: &[(&str, &str, &DeviceKeys)]) -> Trust {
                 seal: p.seal_key,
                 device: id.to_string(),
                 name: name.to_string(),
+                ..Default::default()
             },
         );
         t.listed.insert(p.sign_key);
@@ -428,4 +429,69 @@ fn a_home_link_is_cut_when_the_device_is_signed_out() {
         .unwrap();
     p.rm.configure(dead_relay, "Zorin", false, p.master.clone())
         .unwrap();
+}
+
+/// PLAN-ACCOUNT-DEVICES 13: the Mac was signed out on the website while it had no link open, and Zorin's last look at
+/// the account was before that. When the Mac (still holding its keys, a lost laptop) opens Zorin again, Zorin looks at
+/// the account first and refuses it before any line passes, on the home network and through the relay alike.
+#[test]
+fn a_device_signed_out_while_no_link_was_open_is_refused_at_once() {
+    let (relay, _server) = crate::relay_server::start_local_relay(
+        crate::relay_wire::PING_EVERY,
+        crate::relay_wire::SILENT,
+    )
+    .unwrap();
+    for at_home in [true, false] {
+        let url = if at_home {
+            "ws://127.0.0.1:9".to_string()
+        } else {
+            relay.clone()
+        };
+        let p = pair(&url, |rm| {
+            if !at_home {
+                rm.relay_only();
+            }
+        });
+        let open = || open_account_device(p.mac_dir.path(), &url, &p.mac, "s-1");
+        // Zorin is up and lets the Mac in while it is one of the account's devices.
+        let mut first = {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                match open() {
+                    Ok(c) => break c,
+                    Err(e) => {
+                        assert!(Instant::now() < deadline, "no account link: {e}");
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
+            }
+        };
+        assert_eq!(first.is_home(), at_home);
+        first.close();
+        wait_for("the first session ended", 10, || {
+            p.rm.status().sessions.is_empty()
+        });
+        // The fresh look finds the Mac gone from the account's list (signed out on the website).
+        let looks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (dir, msign, n) = (
+            p.zorin_dir.path().to_path_buf(),
+            p.mac.public().sign_key,
+            looks.clone(),
+        );
+        p.rm.on_account_link(Arc::new(move || {
+            n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut t = Trust::read(&dir);
+            t.listed.remove(&msign);
+            t.write(&dir).unwrap();
+        }));
+        let again = open();
+        assert!(
+            again.is_err(),
+            "the signed-out Mac was let in (home: {at_home})"
+        );
+        assert!(looks.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+        assert!(p.rm.status().sessions.is_empty());
+        p.rm.configure(&url, "Zorin", false, p.master.clone())
+            .unwrap();
+    }
 }

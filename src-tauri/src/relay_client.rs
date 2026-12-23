@@ -1632,7 +1632,15 @@ pub struct RelayMaster {
     /// PLAN-ACCOUNT-DEVICES 11: the sessions this device opened with its account's other devices (so a sign-out can
     /// cut them).
     opened: Mutex<Vec<Opened>>,
+    /// PLAN-ACCOUNT-DEVICES 13: asked before a device of the account that proved its key gets its link: a fresh look
+    /// at the account's list when the last one is older than the quick check (master.rs), so a device signed out
+    /// while no link was open is refused at once, not served until the next five-minute look.
+    freshen: Mutex<Option<Freshen>>,
 }
+
+/// PLAN-ACCOUNT-DEVICES 13: a fresh look at the account (see `RelayMaster::freshen`).
+#[cfg(not(phone_core))]
+pub type Freshen = Arc<dyn Fn() + Send + Sync>;
 
 /// PLAN-ACCOUNT-DEVICES 11: a session this device opened with another device of its account: the other device's
 /// signing key, the session's cut flag and a way to tell the relay it ended.
@@ -1675,7 +1683,16 @@ impl crate::direct::Sessions for RelayMaster {
             &hello,
             &keys,
             &trust,
-            |peer, name, session| self.home_attach(peer, name, session),
+            // PLAN-ACCOUNT-DEVICES 13: a device signed out a moment ago is refused before its link opens.
+            |peer, name, session| {
+                if !self.still_ours(peer) {
+                    self.note(&format!(
+                        "{name}: refused, it is no longer a device of this account"
+                    ));
+                    return None;
+                }
+                self.home_attach(peer, name, session)
+            },
             log,
         )
     }
@@ -1949,7 +1966,30 @@ impl RelayMaster {
             #[cfg(test)]
             no_account_direct: AtomicBool::new(false),
             opened: Mutex::default(),
+            freshen: Mutex::default(),
         })
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 13: what to run for a fresh look at the account before a device's link opens.
+    pub fn on_account_link(&self, f: Freshen) {
+        *self.freshen.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 13: whether `peer` (a signing key that just proved itself) is still another device of this
+    /// account, after a fresh look at the account when one is due: a device signed out on the website a minute ago
+    /// is refused here, before any line of its passes.
+    fn still_ours(&self, peer: &str) -> bool {
+        let f = self
+            .freshen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(f) = f {
+            f();
+        }
+        crate::device_trust::Trust::read(self.dir())
+            .peer(peer)
+            .is_some()
     }
 
     /// Tests: this master does not answer on the home network, and gives account sessions no direct road, so they
@@ -2626,8 +2666,29 @@ impl RelayMaster {
                     match &plain {
                         Ok(None) => return Ok(()),
                         Ok(Some(line)) if p.checks(line) => {
-                            live.proof = None;
+                            let peer = p.peer.clone();
+                            drop(i);
+                            // PLAN-ACCOUNT-DEVICES 13: still a device of this account after a fresh look (it may
+                            // have been signed out since the last one).
+                            let ours = self.still_ours(&peer);
+                            let mut i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                            let Some(live) = i.sessions.get_mut(&session) else {
+                                return Ok(());
+                            };
                             let device = live.device.clone();
+                            if !ours {
+                                if let Some(l) = i.sessions.remove(&session) {
+                                    l.end();
+                                }
+                                drop(i);
+                                let _ = tx.send(Msg::Close { session });
+                                self.note(&format!(
+                                    "{device}: refused, it is no longer a device of this account"
+                                ));
+                                self.log(&device, "refused: signed out of the account");
+                                return Ok(());
+                            }
+                            live.proof = None;
                             let out = live.out.clone();
                             drop(i);
                             let _ = out
@@ -4493,6 +4554,13 @@ mod tests {
             let mut t = Trust {
                 me,
                 uid: uid.into(),
+                // PLAN-ACCOUNT-DEVICES 13: the owner said on this device that its approver was them.
+                confirmed: rows
+                    .iter()
+                    .find(|r| r.this)
+                    .and_then(|r| r.approved_by.as_ref())
+                    .map(|b| b.key.clone())
+                    .unwrap_or_default(),
                 ..Default::default()
             };
             look(&mut t, &rows);
@@ -4692,6 +4760,13 @@ mod tests {
             if t.me.is_empty() {
                 t.me = me;
                 t.uid = uid.into();
+                // PLAN-ACCOUNT-DEVICES 13: the owner said on this device that its approver was them.
+                t.confirmed = rows
+                    .iter()
+                    .find(|r| r.this)
+                    .and_then(|r| r.approved_by.as_ref())
+                    .map(|b| b.key.clone())
+                    .unwrap_or_default();
             }
             look(&mut t, &rows);
             t.write(dir).unwrap();

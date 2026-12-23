@@ -11,13 +11,19 @@
 //!   site; No is remembered and not asked again.
 //! - A new device shows a code in its own Inbox until it is approved; the card on the other devices shows the code of
 //!   the keys it would approve, so a device the site made up shows a code nobody sees on a real screen.
-//! - A new device has nothing to check its approver against yet: the first time it finds itself approved, it takes the
-//!   chain of approvals that led to it (approver, the approver's approver, down to the device that approved itself),
-//!   each signature checked. This is the one place it trusts on first sight; after that, only signatures count.
+//! - A new device has nothing to check its approver against yet: the first time it finds itself approved, it asks the
+//!   owner on its own screen ("Zorin let this device in. Was that you?", with the approver's code, which the approver's
+//!   card showed) and only after that Yes takes the chain of approvals that led to it (approver, the approver's
+//!   approver, down to the device that approved itself), each signature checked. A site that made up an approver (or a
+//!   stolen password that signed every device out and approved itself as the first) gets a No there, or no answer,
+//!   and never a device that trusts it (PLAN-ACCOUNT-DEVICES 13). After that Yes, only signatures count.
 //! - PLAN-ACCOUNT-DEVICES 11: a device signed out of the account (on the website or from another device) leaves the
 //!   list, and with it its approval here: every device forgets its key at the next look (signing in again needs a new
 //!   approval) and cuts the links it has with it. So the site can take a device out (a cut-off is the safe way), but it
 //!   still cannot add one. The look runs every five minutes, and every 45 seconds while an account link is open.
+//! - PLAN-ACCOUNT-DEVICES 13: a key dropped that way is remembered with the time of the approval it had, so the same
+//!   approval shown again later (a broken-into site replaying it for a stolen laptop) does not bring it back; only a
+//!   newer approval, a new Yes on one of the devices, does.
 //!
 //! The phone's core compiles this file too (phone_core, PLAN-ACCOUNT-DEVICES 8): the list reading, the codes, the
 //! approvals and `look` are the same there; the Inbox cards and the data-folder checks below are the computers' own.
@@ -133,6 +139,13 @@ pub struct Known {
     pub seal: String,
     pub device: String,
     pub name: String,
+    /// PLAN-ACCOUNT-DEVICES 13: the time of the approval this key was trusted by (0 = not known).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub at: i64,
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
 }
 
 /// What this device trusts, kept in its data folder.
@@ -154,6 +167,14 @@ pub struct Trust {
     /// approved when that approver is later signed out (its key is no longer trusted for anything new).
     #[serde(default)]
     pub approver: String,
+    /// PLAN-ACCOUNT-DEVICES 13: keys dropped because their device left the list, with the time of the approval they
+    /// had: an approval of the same key no newer than that is not taken again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub revoked: BTreeMap<String, i64>,
+    /// PLAN-ACCOUNT-DEVICES 13: the approver key the owner confirmed on this device ("Was that you?"), so a new
+    /// device takes its approval chain only after that.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub confirmed: String,
 }
 
 impl Trust {
@@ -214,15 +235,25 @@ impl Trust {
             return false;
         }
         self.declined.remove(&r.sign_key);
+        self.revoked.remove(&r.sign_key);
         self.keys.insert(
             r.sign_key.clone(),
             Known {
                 seal: r.seal_key.clone(),
                 device: r.id.clone(),
                 name: r.name.clone(),
+                at: r.approved_at,
             },
         );
         true
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 13: whether `r`'s approval is one this device dropped already (its device was signed out):
+    /// no newer than the approval the key had then.
+    fn replayed(&self, r: &Row) -> bool {
+        self.revoked
+            .get(&r.sign_key)
+            .is_some_and(|t| r.approved_at <= *t)
     }
 }
 
@@ -235,6 +266,9 @@ pub struct Look {
     pub approved: bool,
     /// Devices to ask the owner about (keys not trusted, not declined).
     pub ask: Vec<Row>,
+    /// PLAN-ACCOUNT-DEVICES 13: a new device found itself approved by this device (its row, or only its key when it
+    /// left the list): the owner confirms here that it was them before the approval chain is taken.
+    pub confirm: Option<Row>,
     /// The trust changed (write it).
     pub changed: bool,
 }
@@ -266,7 +300,34 @@ pub fn look(trust: &mut Trust, rows: &[Row]) -> Look {
     }
     // A new device (it trusts nobody yet and was never approved here) found approved: the chain that approved it,
     // each link checked.
-    if trust.keys.is_empty() && trust.approver.is_empty() && signed(&uid, me) {
+    let first_sight = trust.keys.is_empty() && trust.approver.is_empty() && signed(&uid, me);
+    let by_other = me
+        .approved_by
+        .as_ref()
+        .filter(|b| b.key != me.sign_key)
+        .map(|b| (b.key.clone(), b.device.clone()));
+    if first_sight
+        && let Some((key, device)) = by_other.as_ref()
+        && trust.confirmed != *key
+    {
+        // Step 13: not before the owner said here that it was them.
+        if !trust.declined.contains(key) {
+            out.confirm = Some(
+                rows.iter()
+                    .find(|r| r.sign_key == *key)
+                    .cloned()
+                    .unwrap_or(Row {
+                        id: device.clone(),
+                        name: String::new(),
+                        sign_key: key.clone(),
+                        seal_key: String::new(),
+                        approved_by: None,
+                        approved_at: 0,
+                        this: false,
+                    }),
+            );
+        }
+    } else if first_sight {
         let mut cur = me;
         for _ in 0..CHAIN_MAX {
             let Some(by) = cur.approved_by.as_ref() else {
@@ -308,15 +369,36 @@ pub fn look(trust: &mut Trust, rows: &[Row]) -> Look {
     // Step 11: a trusted device that left the list was signed out: its approval goes with it, and it vouches for no
     // device from here on. Only read from a list that has this device on it, so an answer that is not the account's
     // list takes nothing away.
-    let before = trust.keys.len();
-    let listed = &trust.listed;
-    trust.keys.retain(|k, _| listed.contains(k));
-    out.changed |= trust.keys.len() != before;
+    // Step 13: the time of the approval each trusted key has now (keys trusted before it was kept get it here), and
+    // a dropped key is remembered with it, so the same approval shown again later does not bring the key back.
+    for r in rows {
+        if signed(&uid, r)
+            && r.approved_by.as_ref().is_some_and(|b| trust.trusts(&b.key))
+            && let Some(k) = trust.keys.get_mut(&r.sign_key)
+            && r.approved_at > k.at
+        {
+            k.at = r.approved_at;
+            out.changed = true;
+        }
+    }
+    let gone: Vec<(String, i64)> = trust
+        .keys
+        .iter()
+        .filter(|(k, _)| !trust.listed.contains(*k))
+        .map(|(k, v)| (k.clone(), if v.at > 0 { v.at } else { now() }))
+        .collect();
+    for (k, at) in gone {
+        trust.keys.remove(&k);
+        let floor = trust.revoked.entry(k).or_insert(at);
+        *floor = (*floor).max(at);
+        out.changed = true;
+    }
     // Keys signed by a trusted key are trusted, as far as the signatures reach.
     loop {
         let mut more = false;
         for r in rows {
             if !trust.trusts(&r.sign_key)
+                && !trust.replayed(r)
                 && signed(&uid, r)
                 && r.approved_by
                     .as_ref()
@@ -366,7 +448,6 @@ pub struct Ctx<'a> {
     pub tell: &'a dyn Fn(&Value),
 }
 
-#[cfg(not(phone_core))]
 fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -397,6 +478,8 @@ pub fn forget_account(dir: &Path) {
         t.declined.clear();
         t.listed.clear();
         t.approver.clear();
+        t.revoked.clear();
+        t.confirmed.clear();
         let _ = t.write(dir);
     }
 }
@@ -428,6 +511,50 @@ pub fn check(ctx: &Ctx) -> Result<Look, String> {
     }
     // Cards for the devices to approve; the ones no longer asked about go.
     let mut open = BTreeSet::new();
+    let my_code = list
+        .iter()
+        .find(|r| r.this)
+        .map(|r| code(&r.sign_key, &r.seal_key))
+        .unwrap_or_default();
+    // Step 13: this new device found itself approved: the owner says here that it was them.
+    if let Some(r) = &seen.confirm {
+        let ikey = format!("{ASK_KEY}{}", r.sign_key);
+        open.insert(ikey.clone());
+        let name = if r.name.is_empty() {
+            "Another device"
+        } else {
+            r.name.as_str()
+        };
+        let shown = if r.seal_key.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " Its card there showed its own code: {}.",
+                code(&r.sign_key, &r.seal_key)
+            )
+        };
+        let item = crate::inbox::NewItem {
+            kind_of: "answer".into(),
+            kind: "sign-in".into(),
+            title: format!("{name} let this device in. Was that you?"),
+            text: format!(
+                "{name} says Yes to this device reaching your other machines.{shown} Say Yes only if you just said Yes there yourself. If you did not, say No and change your Jagnar password: someone else may be signing devices in."
+            ),
+            key: Some(ikey),
+            open: None,
+            form: Some(
+                json!({"choices": [{"id": "yes", "label": "Yes, that was me"}, {"id": "no", "label": "No"}]}),
+            ),
+            source: Some(
+                json!({"kind": "device-approve", "confirm": true, "device": r.id, "signKey": r.sign_key, "sealKey": r.seal_key, "name": r.name}),
+            ),
+        };
+        if let Ok((added, new)) = crate::inbox::add_new(ctx.db, &item)
+            && new
+        {
+            (ctx.tell)(&json!({"change": "add", "item": added, "new": new}));
+        }
+    }
     for r in &seen.ask {
         let ikey = format!("{ASK_KEY}{}", r.sign_key);
         open.insert(ikey.clone());
@@ -441,8 +568,9 @@ pub fn check(ctx: &Ctx) -> Result<Look, String> {
             kind: "sign-in".into(),
             title: format!("{name} signed in. Let it reach your other machines?"),
             text: format!(
-                "{name} signed in to your Jagnar account. It shows the code {} in its Inbox: say Yes only if that is the code there. Yes lets it reach your other machines; No leaves it out (it stays signed in until you sign it out on jagnar.com).",
-                code(&r.sign_key, &r.seal_key)
+                "{name} signed in to your Jagnar account. It shows the code {} in its Inbox: say Yes only if that is the code there. Yes lets it reach your other machines; No leaves it out (it stays signed in until you sign it out on jagnar.com). After your Yes, {name} asks you to check this device's code: {}.",
+                code(&r.sign_key, &r.seal_key),
+                my_code,
             ),
             key: Some(ikey),
             open: None,
@@ -520,6 +648,17 @@ pub fn answered(ctx: &Ctx, item: &crate::inbox::InboxItem) -> bool {
             trust.declined.insert(sign.clone());
             return trust.write(ctx.dir);
         }
+        // Step 13: this device confirms the device that let it in; it takes the approval chain now.
+        if src["confirm"] == true {
+            trust.confirmed = sign.clone();
+            let seen = look(&mut trust, &list);
+            trust.write(ctx.dir)?;
+            return if seen.approved {
+                Ok(())
+            } else {
+                Err("This device's approval is no longer on the account's list.".into())
+            };
+        }
         // The device as it is now, with the same keys the card showed.
         let r = list
             .iter()
@@ -533,7 +672,10 @@ pub fn answered(ctx: &Ctx, item: &crate::inbox::InboxItem) -> bool {
         let at = now();
         ctx.site
             .approve(&r.id, at, &sign_approval(ctx.keys, &trust.uid, &r, at))?;
-        trust.take(&r);
+        trust.take(&Row {
+            approved_at: at,
+            ..r
+        });
         trust.write(ctx.dir)
     })();
     if let Err(e) = done {

@@ -156,6 +156,12 @@
         Pairing is for someone else's computer, such as a client's PC. Your own devices need no pairing: sign in to your
         Jagnar account on each one and they find each other.
       </p>
+      <!-- PLAN-ACCOUNT-DEVICES 13: what a pairing can reach, said plainly. -->
+      <p class="muted">
+        A paired computer with all projects can do anything you can on this computer (terminals, agents, settings, your
+        other machines). Limited to chosen projects, it can read, change and version only those projects' files: no
+        terminals, agents or commands here, and nothing in their .git folders.
+      </p>
       <div class="row">
         <button type="button" class="btn" disabled={!st.connected} onclick={() => remoteAccess.pairStart()}>
           Pair a device

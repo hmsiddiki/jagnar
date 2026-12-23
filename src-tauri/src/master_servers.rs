@@ -684,6 +684,13 @@ mod tests {
             let mut t = Trust {
                 me,
                 uid: uid.into(),
+                // PLAN-ACCOUNT-DEVICES 13: the owner said on this device that its approver was them.
+                confirmed: rows
+                    .iter()
+                    .find(|r| r.this)
+                    .and_then(|r| r.approved_by.as_ref())
+                    .map(|b| b.key.clone())
+                    .unwrap_or_default(),
                 ..Default::default()
             };
             look(&mut t, &rows);
@@ -1076,6 +1083,13 @@ mod tests {
             let mut t = Trust {
                 me,
                 uid: uid.into(),
+                // PLAN-ACCOUNT-DEVICES 13: the owner said on this device that its approver was them.
+                confirmed: rows
+                    .iter()
+                    .find(|r| r.this)
+                    .and_then(|r| r.approved_by.as_ref())
+                    .map(|b| b.key.clone())
+                    .unwrap_or_default(),
                 ..Default::default()
             };
             look(&mut t, &rows);

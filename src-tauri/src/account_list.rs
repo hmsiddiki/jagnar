@@ -40,24 +40,18 @@ pub struct Device {
     pub server: Option<String>,
 }
 
-/// The server entry (pairing) on this machine that is the same computer as a device: the same machine id, or for an
-/// entry that never said its machine id, the same name.
-pub fn server_for(servers: &[Value], machine: &str, name: &str) -> Option<String> {
-    let id = |s: &Value| s["id"].as_str().unwrap_or("").to_string();
+/// The server entry (pairing) on this machine that is the same computer as a device: the same machine id. A name alone
+/// never counts (PLAN-ACCOUNT-DEVICES 13): another person's computer paired here may carry the same name as one of
+/// yours ("MacBook Pro"), and opening your device must never open theirs.
+pub fn server_for(servers: &[Value], machine: &str) -> Option<String> {
     let field = |s: &Value, k: &str| s[k].as_str().unwrap_or("").trim().to_string();
-    if !machine.is_empty()
-        && let Some(s) = servers.iter().find(|s| field(s, "machineId") == machine)
-    {
-        return Some(id(s));
-    }
-    let name = name.trim();
-    if name.is_empty() {
+    if machine.is_empty() {
         return None;
     }
     servers
         .iter()
-        .find(|s| field(s, "machineId").is_empty() && field(s, "name").eq_ignore_ascii_case(name))
-        .map(id)
+        .find(|s| field(s, "machineId") == machine)
+        .map(|s| field(s, "id"))
 }
 
 /// Your devices from the site's list (`v`, GET devices) and what this device trusts: this device first, then the
@@ -85,7 +79,7 @@ pub fn build(v: &Value, trust: &Trust, servers: &[Value], now: i64) -> Vec<Devic
                 server: if this {
                     None
                 } else {
-                    reach(servers, &id, &machine, &name)
+                    reach(servers, &id, &machine)
                 },
                 id,
                 system: text(r, "system"),
@@ -163,21 +157,25 @@ pub fn open(list: &[Device], servers: &[Value], id: &str) -> Result<Opened, Stri
     if d.this {
         return Err("That is this computer.".into());
     }
-    Ok(match reach(servers, &d.id, &d.machine, &d.name) {
+    Ok(match reach(servers, &d.id, &d.machine) {
         Some(s) => Opened::Server(s),
         None => Opened::New(entry(d)),
     })
 }
 
-/// The server entry on this machine that reaches a device already: a pairing with it, else its device-key entry.
-fn reach(servers: &[Value], id: &str, machine: &str, name: &str) -> Option<String> {
-    server_for(servers, machine, name).or_else(|| {
-        let kept = entry_id(id);
-        servers
-            .iter()
-            .any(|s| s["id"].as_str() == Some(kept.as_str()))
-            .then_some(kept)
-    })
+/// The server entry on this machine that reaches a device already: the entry that reaches it by its device keys (its
+/// own, or a pairing moved over), else a pairing with the same machine id (PLAN-ACCOUNT-DEVICES 13: the entry proven by
+/// keys goes first, as a machine id told by another computer's hello proves nothing).
+fn reach(servers: &[Value], id: &str, machine: &str) -> Option<String> {
+    servers
+        .iter()
+        .find(|s| {
+            s["target"].as_str().map(str::trim) == Some(TARGET)
+                && (s["account"]["device"].as_str().map(str::trim) == Some(id)
+                    || s["id"].as_str() == Some(entry_id(id).as_str()))
+        })
+        .and_then(|s| s["id"].as_str().map(str::to_string))
+        .or_else(|| server_for(servers, machine))
 }
 
 /// PLAN-ACCOUNT-DEVICES 9: the pairings on this machine with one of your devices, to move over to a link by the two
@@ -234,7 +232,7 @@ pub fn with_servers(list: Vec<Device>, servers: &[Value]) -> Vec<Device> {
     list.into_iter()
         .map(|mut d| {
             if !d.this {
-                d.server = reach(servers, &d.id, &d.machine, &d.name);
+                d.server = reach(servers, &d.id, &d.machine);
             }
             d
         })
@@ -339,9 +337,9 @@ mod tests {
             "by machine id"
         );
         assert_eq!(
-            by("s-3").server.as_deref(),
-            Some("srv-win"),
-            "by name when no machine id"
+            by("s-3").server,
+            None,
+            "a pairing that never said its machine id is not taken by its name (step 13)"
         );
         assert_eq!(by("s-1").server, None, "this device has no pairing");
         // The friend's machine is paired only: not one of yours.
@@ -355,8 +353,28 @@ mod tests {
     #[test]
     fn name_match_never_overrides_another_machine_id() {
         let servers = vec![json!({"id": "x", "name": "Mac-mini", "machineId": "m-elsewhere"})];
-        assert_eq!(server_for(&servers, "m-mac", "Mac-mini"), None);
-        assert_eq!(server_for(&servers, "", ""), None);
+        assert_eq!(server_for(&servers, "m-mac"), None);
+        assert_eq!(server_for(&servers, ""), None);
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 13: another person's computer paired here with the same name as one of your devices (and
+    /// no machine id, or an old master) is never what opening your device opens; and the entry that reaches your
+    /// device by its keys goes before any pairing that only claims its machine id.
+    #[test]
+    fn opening_your_device_never_opens_a_stranger_with_its_name() {
+        let list = build(&site(), &trust(), &[], NOW);
+        let win = list.iter().find(|d| d.id == "s-3").unwrap();
+        let stranger = json!({"id": "srv-client", "name": win.name, "target": "relay", "relay": {"pairing": "p1"}});
+        let Opened::New(e) = open(&list, std::slice::from_ref(&stranger), "s-3").unwrap() else {
+            panic!("opened the stranger's pairing by its name");
+        };
+        assert_eq!(e["target"], TARGET);
+        let claims = json!({"id": "srv-claims", "machineId": "m-mac", "target": "relay", "relay": {"pairing": "p2"}});
+        let keyed = json!({"id": "account-s-2", "target": TARGET, "account": {"device": "s-2"}});
+        assert_eq!(
+            open(&list, &[claims, keyed], "s-2").unwrap(),
+            Opened::Server("account-s-2".into())
+        );
     }
 
     #[test]
