@@ -140,6 +140,10 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
       ),
     );
     if (projects == null) {
+      final why = widget.links.codeNeeded(_id);
+      if (why != null && state.up) {
+        return GuardCodeBox(why: guardWhy(why), send: (code) => widget.links.sendCode(_id, code), opened: _load);
+      }
       if (_error != null) {
         return Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -182,3 +186,85 @@ Future<Project?> openProjects(BuildContext context, PairedMachine m, Links links
         builder: (_) => ProjectsScreen(machine: m, links: links, picked: picked),
       ),
     );
+
+/// PLAN-ACCOUNT-DEVICES 18: a guarded computer asks for the code from the authenticator app before it opens.
+class GuardCodeBox extends StatefulWidget {
+  const GuardCodeBox({super.key, required this.why, required this.send, required this.opened});
+
+  final String why;
+  final Future<void> Function(String code) send;
+  final VoidCallback opened;
+
+  @override
+  State<GuardCodeBox> createState() => _GuardCodeBoxState();
+}
+
+class _GuardCodeBoxState extends State<GuardCodeBox> {
+  final _code = TextEditingController();
+  bool _busy = false;
+  String? _error;
+
+  bool get _ready => RegExp(r'^\d{6}$').hasMatch(_code.text.replaceAll(RegExp(r'\s'), ''));
+
+  @override
+  void dispose() {
+    _code.dispose();
+    super.dispose();
+  }
+
+  Future<void> _send() async {
+    if (!_ready || _busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await widget.send(_code.text);
+      if (mounted) widget.opened();
+    } catch (e) {
+      if (mounted) setState(() => _error = guardWhy('$e'));
+    } finally {
+      _code.clear();
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(Space.s8),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('This computer asks for your code', style: t.titleMedium, textAlign: TextAlign.center),
+            const SizedBox(height: Space.s2),
+            Text(_error ?? widget.why, key: const Key('guard-why'), style: t.bodySmall, textAlign: TextAlign.center),
+            const SizedBox(height: Space.s4),
+            SizedBox(
+              width: 180,
+              child: TextField(
+                key: const Key('guard-code'),
+                controller: _code,
+                keyboardType: TextInputType.number,
+                autofillHints: const [AutofillHints.oneTimeCode],
+                maxLength: 7,
+                textAlign: TextAlign.center,
+                decoration: const InputDecoration(hintText: '6-digit code', counterText: ''),
+                onChanged: (_) => setState(() {}),
+                onSubmitted: (_) => _send(),
+              ),
+            ),
+            const SizedBox(height: Space.s2),
+            FilledButton(
+              key: const Key('guard-open'),
+              onPressed: _ready && !_busy ? _send : null,
+              child: Text(_busy ? 'Opening…' : 'Open'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

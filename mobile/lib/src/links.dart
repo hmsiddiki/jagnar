@@ -12,6 +12,17 @@ import 'package:material_ui/material_ui.dart';
 import 'rust/api/links.dart' as core;
 import 'rust/api/machines.dart' show PairedMachine;
 
+/// The start of a guarded machine's answer before the code (guard.rs NEEDED in the core).
+const guardNeeded = 'guard: code needed';
+
+/// The reason to show beside the code box, without the core's marker.
+String guardWhy(String text) {
+  final at = text.indexOf(guardNeeded);
+  if (at < 0) return text;
+  final rest = text.substring(at + guardNeeded.length).replaceFirst(RegExp(r'^[:\s]+'), '').trim();
+  return rest.isEmpty ? 'This computer asks for the code from your authenticator app.' : rest;
+}
+
 /// How a machine is reached now.
 enum Road { connecting, direct, relay, offline }
 
@@ -272,15 +283,40 @@ class Links extends ChangeNotifier {
     _subs.remove(id)?.cancel();
     _kept.remove(id);
     _tries.remove(id);
+    _codeNeeded.remove(id);
     if (_states.remove(id) != null) notifyListeners();
     try {
       _close(id);
     } catch (_) {}
   }
 
-  /// Calls a command on a machine; gives its JSON answer decoded.
-  Future<Object?> call(String id, String cmd, [Map<String, Object?> args = const {}]) async =>
-      jsonDecode(await _call(id, cmd, jsonEncode(args)));
+  /// PLAN-ACCOUNT-DEVICES 18: the machines that ask for the authenticator code, and why (the machine's words).
+  final _codeNeeded = <String, String>{};
+
+  /// Why the machine `id` asks for the code from the authenticator app; null when it does not (or got it).
+  String? codeNeeded(String id) => _codeNeeded[id];
+
+  /// Calls a command on a machine; gives its JSON answer decoded. A guarded machine's "code needed" answer is noted,
+  /// so its screen shows the code box.
+  Future<Object?> call(String id, String cmd, [Map<String, Object?> args = const {}]) async {
+    try {
+      return jsonDecode(await _call(id, cmd, jsonEncode(args)));
+    } catch (e) {
+      final text = '$e';
+      if (text.contains(guardNeeded) && _codeNeeded[id] != text) {
+        _codeNeeded[id] = text;
+        notifyListeners();
+      }
+      rethrow;
+    }
+  }
+
+  /// Sends the code from the authenticator app to the guarded machine `id` over its sealed link; the machine checks
+  /// it with jagnar.com. A wrong or used code throws the machine's words and the box stays.
+  Future<void> sendCode(String id, String code) async {
+    await call(id, 'guard_code', {'code': code.replaceAll(RegExp(r'\s'), '')});
+    if (_codeNeeded.remove(id) != null) notifyListeners();
+  }
 
   /// Calls a streaming command (`plan_run_watch`, …): its answer, then each event, decoded. A watch item is a
   /// [Watched]; the stream ends with the link.
