@@ -261,7 +261,9 @@ fn check_items(part: &str, items: &[Value]) -> Result<(), String> {
             "modelStrength" => {
                 let score = it.get("score").and_then(Value::as_f64).unwrap_or(-1.0);
                 if !(0.0..=100.0).contains(&score) {
-                    return Err(format!("{part}: {id}: score must be a number from 0 to 100."));
+                    return Err(format!(
+                        "{part}: {id}: score must be a number from 0 to 100."
+                    ));
                 }
             }
             "modelNotes" => {

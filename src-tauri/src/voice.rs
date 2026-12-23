@@ -1536,7 +1536,10 @@ mod tests {
         };
         assert_eq!(settings_of(&serde_json::Map::new())["learn_misheard"], true);
         // Saved before with the other settings, never touched: on.
-        assert_eq!(saved(json!({"learn_misheard": false, "wake": true}))["learn_misheard"], true);
+        assert_eq!(
+            saved(json!({"learn_misheard": false, "wake": true}))["learn_misheard"],
+            true
+        );
         // Turned off by hand: stays off; the pairs learned are read back as saved.
         let v = saved(json!({"learn_misheard": false, "learn_misheard_set": true,
             "misheard": [{"heard": "pay speed", "meant": "PageSpeed"}]}));

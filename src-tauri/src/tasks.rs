@@ -1235,7 +1235,12 @@ mod tests {
         let back: Task = serde_json::from_value(json!(added)).unwrap();
         assert_eq!(back, added);
         // An edit keeps where it came from.
-        let mut edit = reminder("test reminder, moved", Schedule::Once { at: NOW + 2 * MINUTE });
+        let mut edit = reminder(
+            "test reminder, moved",
+            Schedule::Once {
+                at: NOW + 2 * MINUTE,
+            },
+        );
         edit.from = String::new();
         let changed = update_in(&db, &added.id, &edit, NOW, &z).unwrap();
         assert_eq!(changed.from, "voice");

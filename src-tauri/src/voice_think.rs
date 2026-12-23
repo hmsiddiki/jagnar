@@ -469,10 +469,17 @@ pub struct LocalModel {
 /// The biggest model kept for a voice: bigger ones answer too slowly to talk with.
 const VOICE_MODEL_MAX_GB: f64 = 6.0;
 
-/// What to suggest: ("local", model, why), ("claude", "", why) or ("free", "", why). A local model is suggested only
+/// What to suggest: ("local", model, why), ("free", "", why) or ("claude", "", why). A local model is suggested only
 /// when it fits on the graphics card (`card_gb`: an NVIDIA/AMD card's own memory, or the part of an Apple chip's
-/// shared memory models can use); on the processor alone it answers too slowly for talk.
-pub fn suggest(claude: bool, models: &[LocalModel], card_gb: f64) -> (String, String, String) {
+/// shared memory models can use); on the processor alone it answers too slowly for talk. Then the free talkers when
+/// one has its key (`free_ready`), and only then the paid agent, which says it is paid (owner 2026-12-23: a paid
+/// model is never offered as if it were one of the free ones).
+pub fn suggest(
+    claude: bool,
+    free_ready: bool,
+    models: &[LocalModel],
+    card_gb: f64,
+) -> (String, String, String) {
     let fits = |m: &&LocalModel| m.gb <= VOICE_MODEL_MAX_GB && m.gb * 1.25 + 1.0 <= card_gb * 0.9;
     if let Some(m) = models
         .iter()
@@ -493,17 +500,26 @@ pub fn suggest(claude: bool, models: &[LocalModel], card_gb: f64) -> (String, St
     } else {
         "No Ollama model here fits on the graphics card (on the processor alone it answers slowly)"
     };
-    if claude {
+    if free_ready {
+        (
+            "free".into(),
+            String::new(),
+            format!("{no_local}; the free models set up in Settings, Models answer."),
+        )
+    } else if claude {
         (
             "claude".into(),
             String::new(),
-            format!("{no_local}; Claude Code is installed and answers in about a second."),
+            format!(
+                "{no_local} and no free model has its key yet; Claude Code is installed and answers in about a \
+                 second, paid per use. A free model (Settings, Models) costs nothing."
+            ),
         )
     } else {
         (
             "free".into(),
             String::new(),
-            format!("{no_local}; the free models set up in Settings, Models answer."),
+            format!("{no_local}; set up a free model in Settings, Models to talk."),
         )
     }
 }
@@ -613,20 +629,23 @@ mod tests {
     fn a_local_model_is_suggested_only_when_it_fits_on_the_card() {
         let models = [m("qwen3:4b", 2.5), m("qwen3:14b", 9.3), m("tiny:1b", 0.8)];
         // 6 GB card: the 4b model fits with its room (2.5 * 1.25 + 1.0 = 4.1 GB of 5.4), the 14b never.
-        let (kind, model, _) = suggest(true, &models, 6.0);
+        let (kind, model, _) = suggest(true, false, &models, 6.0);
         assert_eq!((kind.as_str(), model.as_str()), ("local", "qwen3:4b"));
         // 4 GB card (This PC's RTX 3050 Ti, measured 2026-12-02: qwen3:4b took 4.15 GB loaded, half of it on the
         // processor, 5.7 s to the first words): only the tiny one.
-        assert_eq!(suggest(true, &models, 4.0).1, "tiny:1b");
+        assert_eq!(suggest(true, false, &models, 4.0).1, "tiny:1b");
         // 1.5 GB card: none fits.
-        assert_eq!(suggest(true, &models, 1.5).0, "claude");
+        assert_eq!(suggest(true, false, &models, 1.5).0, "claude");
         // 24 GB card: the 14b is too slow for talk, the biggest under the cap wins.
-        assert_eq!(suggest(false, &models, 24.0).1, "qwen3:4b");
-        // No card: Claude Code when installed, else the free models.
-        assert_eq!(suggest(true, &models, 0.0).0, "claude");
-        assert_eq!(suggest(false, &models, 0.0).0, "free");
+        assert_eq!(suggest(false, false, &models, 24.0).1, "qwen3:4b");
+        // No card: a free model with its key before the paid agent; Claude Code only without one, and it says paid.
+        assert_eq!(suggest(true, true, &models, 0.0).0, "free");
+        let (kind, _, why) = suggest(true, false, &models, 0.0);
+        assert_eq!(kind, "claude");
+        assert!(why.contains("paid per use"), "{why}");
+        assert_eq!(suggest(false, false, &models, 0.0).0, "free");
         assert!(
-            suggest(false, &[], 0.0)
+            suggest(false, false, &[], 0.0)
                 .2
                 .starts_with("No model is in Ollama here")
         );

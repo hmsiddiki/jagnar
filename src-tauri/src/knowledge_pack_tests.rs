@@ -34,7 +34,10 @@ fn a_release_is_read_part_by_part_for_this_version() {
     assert_eq!(p.parts.len(), 4);
     assert_eq!(p.skipped, vec!["modelStrength"]);
     let newer = parse(&release(2, parts()), "0.1.113").unwrap();
-    assert_eq!(newer.parts["modelStrength"]["items"][0]["model"], "gemini*pro");
+    assert_eq!(
+        newer.parts["modelStrength"]["items"][0]["model"],
+        "gemini*pro"
+    );
     assert!(newer.summary().contains("2 model strengths"));
     assert_eq!(p.responses().len(), 2);
     assert_eq!(
@@ -48,7 +51,10 @@ fn a_release_is_read_part_by_part_for_this_version() {
     newer["brainMethods"] = json!({"needs": "0.3.0", "items": []});
     let p = parse(&release(3, newer), "0.1.60").unwrap();
     assert!(!p.parts.contains_key("responses"));
-    assert_eq!(p.skipped, vec!["brainMethods", "modelStrength", "responses"]);
+    assert_eq!(
+        p.skipped,
+        vec!["brainMethods", "modelStrength", "responses"]
+    );
     assert!(p.responses().is_empty());
 }
 

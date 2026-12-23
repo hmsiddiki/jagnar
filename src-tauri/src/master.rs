@@ -1789,7 +1789,12 @@ impl Master {
             "voice_study_save" => {
                 let sources: Vec<crate::voice_study::Source> =
                     serde_json::from_value(args["sources"].clone()).unwrap_or_default();
-                let kept = crate::voice_study::save(&self.db, &s(args, "id"), &s(args, "summary"), &sources)?;
+                let kept = crate::voice_study::save(
+                    &self.db,
+                    &s(args, "id"),
+                    &s(args, "summary"),
+                    &sources,
+                )?;
                 Ok(json!({"summary": kept}))
             }
             _ => Err(format!("This master does not know the command {cmd}.")),
@@ -2651,7 +2656,11 @@ impl Master {
                 let models = crate::voice_think::local_models(&s(args, "url"));
                 let m = crate::machine::detect();
                 let card = m.gpu.as_ref().map(|g| g.vram_gb).unwrap_or(0.0);
-                let (kind, model, why) = crate::voice_think::suggest(claude, &models, card);
+                // A free talker is ready when one of their keys is kept (Nemotron free, Gemini free, Workers AI).
+                let free_ready = ["nvidia", "gemini", "cloudflare"]
+                    .iter()
+                    .any(|k| crate::model_keys::has(k));
+                let (kind, model, why) = crate::voice_think::suggest(claude, free_ready, &models, card);
                 let search = self.voice_settings()["search"].as_str().unwrap_or("").to_string();
                 let search_key = !search.is_empty() && crate::model_keys::has(&search);
                 Ok(json!({

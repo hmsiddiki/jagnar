@@ -230,8 +230,9 @@ export function today(now = new Date()): string {
 }
 
 /**
- * The Claude models offered for the voice's quick talker (Settings, Voice), cheapest first; the cheapest is named
- * "(quickest, cheapest)". Offered only: the voice never switches by itself.
+ * The Claude models the paid agent can talk with when it is the voice's talker (Settings, Voice), cheapest first.
+ * Every one is paid per use and says so with its price, the cheapest too: none of them is one of the free talkers.
+ * Offered only: the voice never switches by itself.
  */
 export function claudeTalkChoices(models: readonly AgentModel[]): { id: string; label: string }[] {
   const out = (m: AgentModel) => m.price?.[1] ?? Number.POSITIVE_INFINITY;
@@ -240,11 +241,10 @@ export function claudeTalkChoices(models: readonly AgentModel[]): { id: string; 
     .map((m, i) => ({ m, i }))
     .sort((a, b) => out(a.m) - out(b.m) || a.i - b.i)
     .map(({ m }) => m);
-  return sorted.map((m, i) => ({
+  return sorted.map((m) => ({
     id: m.id,
-    label:
-      i === 0 && m.price
-        ? `${m.label} (quickest, cheapest)`
-        : [m.label, priceWords(m.price), m.older ? "earlier version" : ""].filter(Boolean).join(" · "),
+    label: [m.label, m.price ? `paid, ${priceWords(m.price)}` : "paid", m.older ? "earlier version" : ""]
+      .filter(Boolean)
+      .join(" · "),
   }));
 }

@@ -677,12 +677,12 @@
           <span>
             <strong>Claude model</strong>
             <span class="muted"
-              >The model the paid agent talks with when it is the voice's talker. Automatic: Claude Code's quick model.
-              A cheaper one costs less per turn; Jagnar never switches it by itself.</span
+              >The model the paid agent (Claude Code) talks with when it is the voice's talker. Every one is paid per use,
+              not a free talker. Automatic: Claude Code's quick model. Jagnar never switches it by itself.</span
             >
           </span>
           <select value={s.claude_talk_model ?? ""} onchange={(e) => set({ claude_talk_model: e.currentTarget.value })}>
-            <option value="">Automatic (Claude Code's quick model)</option>
+            <option value="">Automatic (Claude Code's quick model, paid)</option>
             {#each claudeTalkChoices([...CLAUDE_CODE.models, ...(CLAUDE_CODE.moreModels ?? [])]) as c (c.id)}
               <option value={c.id}>{c.label}</option>
             {/each}

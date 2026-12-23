@@ -368,7 +368,9 @@ mod tests {
         assert_eq!(list.as_array().unwrap().len(), MISHEARD_KEPT);
         assert_eq!(list[MISHEARD_KEPT - 1]["heard"], "w49");
         assert!(learns_misheard(&serde_json::json!({})));
-        assert!(!learns_misheard(&serde_json::json!({"learn_misheard": false})));
+        assert!(!learns_misheard(
+            &serde_json::json!({"learn_misheard": false})
+        ));
         assert!(learns_misheard(
             &serde_json::json!({"learn_misheard": true})
         ));
@@ -466,13 +468,29 @@ mod tests {
 
     #[test]
     fn the_judges_part_is_kept_and_left_out_when_empty() {
-        let turn: Turn = serde_json::from_value(serde_json::json!({"heard": "open it", "route": "pc", "judge": "decided"}))
-            .unwrap();
+        let turn: Turn = serde_json::from_value(
+            serde_json::json!({"heard": "open it", "route": "pc", "judge": "decided"}),
+        )
+        .unwrap();
         assert_eq!(turn.judge, "decided");
-        assert!(serde_json::to_string(&turn).unwrap().contains("\"judge\":\"decided\""));
-        assert!(!serde_json::to_string(&Turn::default()).unwrap().contains("judge"));
-        let graded: Turn = serde_json::from_value(serde_json::json!({"heard": "hi", "grade": "light (check 5)"})).unwrap();
+        assert!(
+            serde_json::to_string(&turn)
+                .unwrap()
+                .contains("\"judge\":\"decided\"")
+        );
+        assert!(
+            !serde_json::to_string(&Turn::default())
+                .unwrap()
+                .contains("judge")
+        );
+        let graded: Turn =
+            serde_json::from_value(serde_json::json!({"heard": "hi", "grade": "light (check 5)"}))
+                .unwrap();
         assert_eq!(graded.grade, "light (check 5)");
-        assert!(!serde_json::to_string(&Turn::default()).unwrap().contains("grade"));
+        assert!(
+            !serde_json::to_string(&Turn::default())
+                .unwrap()
+                .contains("grade")
+        );
     }
 }

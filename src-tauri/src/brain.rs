@@ -553,7 +553,8 @@ mod tests {
         crate::llm::thinking_fields(&mut body, crate::llm::Think::Budget(1024));
         assert_eq!(body["chat_template_kwargs"]["enable_thinking"], true);
         assert_eq!(body["reasoning_budget"], 1024);
-        let low: Candidate = serde_json::from_str(r#"{"id":"cloudflare/x","thinkLow":true}"#).unwrap();
+        let low: Candidate =
+            serde_json::from_str(r#"{"id":"cloudflare/x","thinkLow":true}"#).unwrap();
         assert_eq!(low.thinking(), crate::llm::Think::Low);
         let mut body = serde_json::json!({"model": "x"});
         crate::llm::thinking_fields(&mut body, crate::llm::Think::Low);
