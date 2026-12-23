@@ -1615,7 +1615,8 @@ mod tests {
             SETTINGS_KEY.into(),
             json!({"thinker": "nemotron", "talk_model": "nvidia/x", "worker": "same", "ask_paid": false,
                 "judge": "gemini", "strength_checks": {"local/x:7b": {"score": 5, "of": 8, "grade": "light"}},
-                "project_models": ["local", "nemotron"]}),
+                "project_models": ["local", "nemotron"], "claude_talk_model": "claude-opus-5-6",
+                "claude_review_model": "off"}),
         );
         let v = settings_of(&all);
         assert_eq!(v["judge"], "gemini");
@@ -1625,5 +1626,8 @@ mod tests {
         assert_eq!(v["talk_model"], "nvidia/x");
         assert_eq!(v["worker"], "same");
         assert_eq!(v["ask_paid"], false);
+        // PLAN-VOICE-HANDS 40: the Paid picks come back as chosen (Jagnar never switches them).
+        assert_eq!(v["claude_talk_model"], "claude-opus-5-6");
+        assert_eq!(v["claude_review_model"], "off");
     }
 }

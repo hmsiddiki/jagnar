@@ -10,6 +10,7 @@
  */
 import type { AgentModel } from "./providers";
 import { priceWords } from "./claudeModels";
+import type { Grade } from "$lib/voiceStrength";
 
 /** One agent's roles. `talker` and `reviewer` are a model id or a family word ("haiku", "opus"). */
 export type RoleRow = { agent: string; talker: string; reviewer: string };
@@ -63,7 +64,10 @@ export function voiceRolesOf(
  * A paid agent's models as choices for the voice (Settings, Voice, Paid), cheapest first. Every one says paid, with its
  * price when known: none of them is a free talker. Retired ones are left out.
  */
-export function paidModelChoices(models: readonly AgentModel[]): { id: string; label: string }[] {
+export function paidModelChoices(
+  models: readonly AgentModel[],
+  grade: (id: string) => Grade = () => "unknown",
+): { id: string; label: string }[] {
   const sorted = models
     .filter((m) => m.status !== "retired")
     .map((m, i) => ({ m, i }))
@@ -71,8 +75,38 @@ export function paidModelChoices(models: readonly AgentModel[]): { id: string; l
     .map(({ m }) => m);
   return sorted.map((m) => ({
     id: m.id,
-    label: [m.label, m.price ? `paid, ${priceWords(m.price)}` : "paid", m.older ? "earlier version" : ""]
+    label: [
+      m.label,
+      m.price ? `paid, ${priceWords(m.price)}` : "paid",
+      gradeWord(grade(m.id)),
+      m.older ? "earlier version" : "",
+    ]
       .filter(Boolean)
       .join(" · "),
   }));
+}
+
+/** A grade in a word for a paid row (PLAN-VOICE-HANDS 40): strong acts alone, light is reviewed; unknown says nothing. */
+export function gradeWord(g: Grade): string {
+  return g === "strong" ? "strong" : g === "light" ? "light, reviewed" : "";
+}
+
+/** The row of one model id among the agent's choices, or the id itself with "paid" when it is not offered. */
+function rowWords(id: string, models: readonly AgentModel[], grade: (id: string) => Grade): string {
+  return paidModelChoices(models, grade).find((c) => c.id === id)?.label ?? `${id} · paid`;
+}
+
+/** "Automatic" in Settings, Voice, Paid says which model it means now (PLAN-VOICE-HANDS 40). */
+export function automaticWords(id: string, models: readonly AgentModel[], grade: (id: string) => Grade): string {
+  return id ? `Automatic: ${rowWords(id, models, grade)}` : "Automatic";
+}
+
+/**
+ * The warning beside "Reviewed by: Off" (PLAN-VOICE-HANDS 40): a light (or not yet graded) talker then clicks, types
+ * and sends by itself with nobody checking. "" for a strong talker, or while a reviewer is on.
+ */
+export function reviewOffWarning(off: boolean, talkerLabel: string, talkerGrade: Grade): string {
+  if (!off || talkerGrade === "strong") return "";
+  const what = talkerGrade === "light" ? "a light model" : "not graded yet";
+  return `${talkerLabel} is ${what}: with the review off it clicks, types and sends by itself, and nobody checks its actions first.`;
 }

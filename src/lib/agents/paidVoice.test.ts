@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { BUILT_IN_ROLES, paidModelChoices, voiceRolesOf } from "./paidVoice";
+import {
+  BUILT_IN_ROLES,
+  automaticWords,
+  gradeWord,
+  paidModelChoices,
+  reviewOffWarning,
+  voiceRolesOf,
+} from "./paidVoice";
 import { CLAUDE_CODE, JAGNAR_AGENT, paidAgents, type AgentModel } from "./providers";
 
 const m = (id: string, out: number, extra: Partial<AgentModel> = {}): AgentModel => ({
@@ -59,5 +66,26 @@ describe("paid models for the voice", () => {
     expect(c.map((x) => x.id)).toEqual(["b", "a", "d"]);
     expect(c.every((x) => x.label.includes("paid"))).toBe(true);
     expect(c[2].label).toBe("d · paid");
+  });
+
+  it("Settings, Voice, Paid: each row says paid, its price and its grade; Automatic says which model it means", () => {
+    const models = [m("claude-opus-5-6", 25), m("claude-haiku-5-5", 5)];
+    const grade = (id: string) => (id.includes("haiku") ? "light" : "strong") as "light" | "strong";
+    const c = paidModelChoices(models, grade);
+    expect(c[0]).toEqual({ id: "claude-haiku-5-5", label: "claude-haiku-5-5 · paid, $1 / $5 per M · light, reviewed" });
+    expect(c[1].label).toBe("claude-opus-5-6 · paid, $5 / $25 per M · strong");
+    expect(automaticWords("claude-opus-5-6", models, grade)).toBe(
+      "Automatic: claude-opus-5-6 · paid, $5 / $25 per M · strong",
+    );
+    expect(automaticWords("", models, grade)).toBe("Automatic");
+    expect(automaticWords("gone-1", models, grade)).toBe("Automatic: gone-1 · paid");
+    expect(gradeWord("unknown")).toBe("");
+  });
+
+  it("review off warns for a light or ungraded talker only", () => {
+    expect(reviewOffWarning(true, "Haiku 5.5", "light")).toContain("Haiku 5.5 is a light model");
+    expect(reviewOffWarning(true, "X", "unknown")).toContain("not graded yet");
+    expect(reviewOffWarning(true, "Opus 5.6", "strong")).toBe("");
+    expect(reviewOffWarning(false, "Haiku 5.5", "light")).toBe("");
   });
 });

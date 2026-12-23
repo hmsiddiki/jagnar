@@ -31,6 +31,7 @@
     NEMOTRON_LOCAL,
     CLOUDFLARE_TALK,
     GEMINI_TALK,
+    REVIEW_OFF,
     type VoiceSettings,
     type VoiceThinkers,
     type VoiceKey,
@@ -38,9 +39,9 @@
   } from "$lib/stores/voice.svelte";
   import { TALKER_NAMES } from "$lib/voiceFallback";
   import { PROJECT_MODEL_PICKS, projectModelsOf } from "$lib/voiceStudy";
-  import { gradeWords } from "$lib/voiceStrength";
-  import { CLAUDE_CODE } from "$lib/agents/providers";
-  import { claudeTalkChoices } from "$lib/agents/claudeModels";
+  import { gradeOf, gradeWords, strengthRelease } from "$lib/voiceStrength";
+  import { paidAgent } from "$lib/agents/providers";
+  import { automaticWords, paidModelChoices, reviewOffWarning } from "$lib/agents/paidVoice";
   import { PERSONALITIES, type Personality } from "$lib/voiceMood";
 
   // Teach it my voice: the user says "Hey Jagnar" five times (close, and from where they sit); how the listener writes
@@ -269,6 +270,19 @@
 
   let st = $derived(voice.status);
   let s = $derived(st?.settings);
+  // PLAN-VOICE-HANDS 40: the Paid section (the paid agent's models, apart from the free talkers).
+  let paid = $derived(paidAgent());
+  let paidModels = $derived(paid ? [...paid.models, ...(paid.moreModels ?? [])] : []);
+  const paidGrade = (id: string) => gradeOf(id, strengthRelease.rows, s?.strength_checks).grade;
+  let paidChoices = $derived(paidModelChoices(paidModels, paidGrade));
+  let paidRoles = $derived(paid?.voiceRoles);
+  /** The paid model that talks now: the pick, else the agent's talker. */
+  let paidTalker = $derived(s?.claude_talk_model?.trim() || paidRoles?.talker || "");
+  let paidTalkerGrade = $derived(paidTalker ? paidGrade(paidTalker) : "unknown");
+  let paidTalkerLabel = $derived(paidModels.find((m) => m.id === paidTalker)?.label ?? paidTalker);
+  let reviewWarning = $derived(
+    reviewOffWarning(s?.claude_review_model === REVIEW_OFF, paidTalkerLabel, paidTalkerGrade),
+  );
   let busy = $state(false);
 
   onMount(() => {
@@ -675,24 +689,61 @@
           />
         </div>
       {/if}
-      {#if s.thinker === "claude" || thinkers?.claude}
-        <div class="row">
-          <span>
-            <strong>Claude model</strong>
+      {#if paid && (s.thinker === "claude" || thinkers?.claude)}
+        <div class="paid" role="group" aria-label="Paid models">
+          <p class="paid-head">
+            <strong>Paid: {paid.name}</strong>
             <span class="muted"
-              >The model the paid agent (Claude Code) talks with when it is the voice's talker. Every one is paid per
-              use, not a free talker. Automatic: Claude Code's quick model. Jagnar never switches it by itself.</span
+              >Its own models, apart from the free talkers above; every one is paid per use. Used when the paid agent
+              talks (Voice talks with). Jagnar never switches a pick by itself.</span
             >
-          </span>
-          <select value={s.claude_talk_model ?? ""} onchange={(e) => set({ claude_talk_model: e.currentTarget.value })}>
-            <option value="">Automatic (Claude Code's quick model, paid)</option>
-            {#each claudeTalkChoices([...CLAUDE_CODE.models, ...(CLAUDE_CODE.moreModels ?? [])]) as c (c.id)}
-              <option value={c.id}>{c.label}</option>
-            {/each}
-            {#if s.claude_talk_model && ![...CLAUDE_CODE.models, ...(CLAUDE_CODE.moreModels ?? [])].some((m) => m.id === s.claude_talk_model)}
-              <option value={s.claude_talk_model}>{s.claude_talk_model} (no longer offered)</option>
-            {/if}
-          </select>
+          </p>
+          <div class="row">
+            <span>
+              <strong>Talks with</strong>
+              <span class="muted"
+                >Answers, looks at the screen and clicks. Automatic: the agent's cheapest fast model.</span
+              >
+            </span>
+            <select
+              value={s.claude_talk_model ?? ""}
+              onchange={(e) => set({ claude_talk_model: e.currentTarget.value })}
+            >
+              <option value="">{automaticWords(paidRoles?.talker ?? "", paidModels, paidGrade)}</option>
+              {#each paidChoices as c (c.id)}
+                <option value={c.id}>{c.label}</option>
+              {/each}
+              {#if s.claude_talk_model && !paidChoices.some((c) => c.id === s.claude_talk_model)}
+                <option value={s.claude_talk_model}>{s.claude_talk_model} · paid (no longer offered)</option>
+              {/if}
+            </select>
+          </div>
+          <div class="row">
+            <span>
+              <strong>Reviewed by</strong>
+              <span class="muted">
+                {paidTalkerGrade === "strong"
+                  ? `${paidTalkerLabel} is strong: it acts alone, no review.`
+                  : "Checks every action of a light talker before it runs: approves, corrects or stops it. Automatic: the agent's balanced strong model."}
+              </span>
+            </span>
+            <select
+              value={s.claude_review_model ?? ""}
+              onchange={(e) => set({ claude_review_model: e.currentTarget.value })}
+            >
+              <option value="">{automaticWords(paidRoles?.reviewer ?? "", paidModels, paidGrade)}</option>
+              {#each paidChoices as c (c.id)}
+                <option value={c.id}>{c.label}</option>
+              {/each}
+              {#if s.claude_review_model && s.claude_review_model !== REVIEW_OFF && !paidChoices.some((c) => c.id === s.claude_review_model)}
+                <option value={s.claude_review_model}>{s.claude_review_model} · paid (no longer offered)</option>
+              {/if}
+              <option value={REVIEW_OFF}>Off: the talker acts alone</option>
+            </select>
+          </div>
+          {#if reviewWarning}
+            <p class="warn paid-warn" role="alert">{reviewWarning}</p>
+          {/if}
         </div>
       {/if}
       {#if s.thinker === "nemotron" && thinkers && !thinkers.nvidiaKey}
@@ -1364,6 +1415,25 @@
 
   .muted {
     color: var(--qx-text-secondary);
+  }
+
+  .paid {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 0 4px;
+    border-top: 1px solid var(--qx-border);
+  }
+
+  .paid-warn {
+    margin: 0;
+  }
+
+  .paid-head {
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
   }
 
   .link {
