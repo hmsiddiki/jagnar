@@ -14,6 +14,10 @@
 //! - A new device has nothing to check its approver against yet: the first time it finds itself approved, it takes the
 //!   chain of approvals that led to it (approver, the approver's approver, down to the device that approved itself),
 //!   each signature checked. This is the one place it trusts on first sight; after that, only signatures count.
+//! - PLAN-ACCOUNT-DEVICES 11: a device signed out of the account (on the website or from another device) leaves the
+//!   list, and with it its approval here: every device forgets its key at the next look (signing in again needs a new
+//!   approval) and cuts the links it has with it. So the site can take a device out (a cut-off is the safe way), but it
+//!   still cannot add one. The look runs every five minutes, and every 45 seconds while an account link is open.
 
 use crate::device_keys::{DeviceKeys, verify};
 use crate::store::Db;
@@ -140,6 +144,10 @@ pub struct Trust {
     /// left the list, signed out, cannot open a link).
     #[serde(default)]
     pub listed: BTreeSet<String>,
+    /// PLAN-ACCOUNT-DEVICES 11: the key whose approval of this device was checked here once. The device stays
+    /// approved when that approver is later signed out (its key is no longer trusted for anything new).
+    #[serde(default)]
+    pub approver: String,
 }
 
 impl Trust {
@@ -249,8 +257,9 @@ pub fn look(trust: &mut Trust, rows: &[Row]) -> Look {
         out.approve_self = true;
         return out;
     }
-    // A new device (it trusts nobody yet) found approved: the chain that approved it, each link checked.
-    if trust.keys.is_empty() && signed(&uid, me) {
+    // A new device (it trusts nobody yet and was never approved here) found approved: the chain that approved it,
+    // each link checked.
+    if trust.keys.is_empty() && trust.approver.is_empty() && signed(&uid, me) {
         let mut cur = me;
         for _ in 0..CHAIN_MAX {
             let Some(by) = cur.approved_by.as_ref() else {
@@ -279,6 +288,23 @@ pub fn look(trust: &mut Trust, rows: &[Row]) -> Look {
             cur = next;
         }
     }
+    // Step 11: the key whose approval of this device checks out is kept, so this device stays approved when that
+    // approver is signed out below.
+    if let Some(b) = me.approved_by.as_ref()
+        && signed(&uid, me)
+        && trust.trusts(&b.key)
+        && trust.approver != b.key
+    {
+        trust.approver = b.key.clone();
+        out.changed = true;
+    }
+    // Step 11: a trusted device that left the list was signed out: its approval goes with it, and it vouches for no
+    // device from here on. Only read from a list that has this device on it, so an answer that is not the account's
+    // list takes nothing away.
+    let before = trust.keys.len();
+    let listed = &trust.listed;
+    trust.keys.retain(|k, _| listed.contains(k));
+    out.changed |= trust.keys.len() != before;
     // Keys signed by a trusted key are trusted, as far as the signatures reach.
     loop {
         let mut more = false;
@@ -298,10 +324,9 @@ pub fn look(trust: &mut Trust, rows: &[Row]) -> Look {
         }
     }
     out.approved = signed(&uid, me)
-        && me
-            .approved_by
-            .as_ref()
-            .is_some_and(|b| trust.trusts(&b.key));
+        && me.approved_by.as_ref().is_some_and(|b| {
+            trust.trusts(&b.key) || (!trust.approver.is_empty() && b.key == trust.approver)
+        });
     if out.approved {
         out.ask = rows
             .iter()
@@ -360,6 +385,8 @@ pub fn forget_account(dir: &Path) {
         t.uid.clear();
         t.keys.clear();
         t.declined.clear();
+        t.listed.clear();
+        t.approver.clear();
         let _ = t.write(dir);
     }
 }

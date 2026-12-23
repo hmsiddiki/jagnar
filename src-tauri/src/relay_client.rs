@@ -945,7 +945,13 @@ pub struct Conversation {
     joiner: Joiner,
     /// S4: the master said it unpacks long lines (it answered the probe).
     packing: Arc<AtomicBool>,
+    /// PLAN-ACCOUNT-DEVICES 11: set when the other device (or this one) was signed out of the account: the session
+    /// reads as ended from then on.
+    cut: Arc<AtomicBool>,
 }
+
+/// PLAN-ACCOUNT-DEVICES 11: what a session cut off by a sign-out answers.
+pub const CUT_OFF: &str = "The other device was signed out of your Jagnar account.";
 
 /// Sends a conversation's lines from another thread, at once (sl1): the reader's wait never holds them.
 #[derive(Clone)]
@@ -1000,6 +1006,7 @@ pub fn open_session(p: &Paired) -> Result<Conversation, String> {
                 crypto: Arc::new(Mutex::new(crypto)),
                 joiner: Joiner::default(),
                 packing: Arc::default(),
+                cut: Arc::default(),
             })
             .and_then(|mut c| {
                 // S4: asks whether the master unpacks long lines (an older one leaves the line).
@@ -1014,6 +1021,9 @@ pub fn open_session(p: &Paired) -> Result<Conversation, String> {
 
 impl Conversation {
     pub fn send_line(&mut self, line: &str) -> Result<(), String> {
+        if self.cut.load(Ordering::SeqCst) {
+            return Err(CUT_OFF.into());
+        }
         self.sender().send_line(line)
     }
 
@@ -1034,6 +1044,9 @@ impl Conversation {
     /// The next line from the master, None after a short wait (or while a long line's parts still come); Err when
     /// the session ended.
     pub fn poll_line(&mut self) -> Result<Option<String>, String> {
+        if self.cut.load(Ordering::SeqCst) {
+            return Err(CUT_OFF.into());
+        }
         match self.link.poll()? {
             Some(Msg::Data {
                 session,
@@ -1166,6 +1179,7 @@ fn open_account_as(
         crypto: Arc::new(Mutex::new(crypto)),
         joiner: Joiner::default(),
         packing: Arc::default(),
+        cut: Arc::default(),
     };
     let sig = keys.sign(proof_message("handler", &hn, &mn, me, peer_sign).as_bytes());
     c.send_line(&format!("{PROOF}{sig}"))?;
@@ -1434,6 +1448,18 @@ pub struct RelayMaster {
     keys: Mutex<Option<Arc<crate::device_keys::DeviceKeys>>>,
     /// The device key the relay was told on the current link (DeviceHello), empty before.
     told_key: Mutex<String>,
+    /// PLAN-ACCOUNT-DEVICES 11: the sessions this device opened with its account's other devices (so a sign-out can
+    /// cut them).
+    opened: Mutex<Vec<Opened>>,
+}
+
+/// PLAN-ACCOUNT-DEVICES 11: a session this device opened with another device of its account: the other device's
+/// signing key, the session's cut flag and a way to tell the relay it ended.
+#[cfg(not(phone_core))]
+struct Opened {
+    peer: String,
+    cut: Arc<AtomicBool>,
+    sender: ConversationSender,
 }
 
 #[cfg(not(phone_core))]
@@ -1637,6 +1663,7 @@ impl RelayMaster {
             me: me.clone(),
             keys: Mutex::default(),
             told_key: Mutex::default(),
+            opened: Mutex::default(),
         })
     }
 
@@ -1705,7 +1732,74 @@ impl RelayMaster {
             let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             check_relay_url(&i.config.relay)?
         };
-        open_account_device(self.dir(), &relay, &keys, device)
+        let c = open_account_device(self.dir(), &relay, &keys, device)?;
+        // PLAN-ACCOUNT-DEVICES 11: kept, so the other device signing out cuts it.
+        if let Some((peer, _)) = crate::device_trust::Trust::read(self.dir()).peer_named(device) {
+            let mut opened = self.opened.lock().unwrap_or_else(|e| e.into_inner());
+            opened.retain(|o| Arc::strong_count(&o.cut) > 1);
+            opened.push(Opened {
+                peer,
+                cut: c.cut.clone(),
+                sender: c.sender(),
+            });
+        }
+        Ok(c)
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 11: ends every link with a device of this account whose signing key `keep` refuses (it
+    /// was signed out of the account, or this device was): the sessions it opened here end at once (over the relay
+    /// and a direct link alike), and the sessions this device opened with it read as ended. Gives the names (or
+    /// keys) of the devices cut off.
+    pub fn cut_account_links(&self, keep: &dyn Fn(&str) -> bool) -> Vec<String> {
+        let mut i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let open: Vec<u64> = i
+            .sessions
+            .iter()
+            .filter(|(_, l)| {
+                l.pairing
+                    .strip_prefix(ACCOUNT)
+                    .is_some_and(|peer| !keep(peer))
+            })
+            .map(|(s, _)| *s)
+            .collect();
+        let ended: Vec<(u64, String)> = open
+            .into_iter()
+            .filter_map(|s| i.sessions.remove(&s).map(|l| (s, l.end())))
+            .collect();
+        drop(i);
+        let mut names = Vec::new();
+        for (s, device) in ended {
+            let _ = self.send(Msg::Close { session: s });
+            self.log(&device, "signed out of the account, link closed");
+            names.push(device);
+        }
+        let mut opened = self.opened.lock().unwrap_or_else(|e| e.into_inner());
+        opened.retain(|o| {
+            if Arc::strong_count(&o.cut) <= 1 {
+                return false;
+            }
+            if keep(&o.peer) {
+                return true;
+            }
+            o.cut.store(true, Ordering::SeqCst);
+            o.sender.close();
+            names.push(o.peer.clone());
+            false
+        });
+        names
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 11: whether a link with another device of this account is open (either way), so the
+    /// quick sign-out check is worth a call to the site.
+    pub fn has_account_links(&self) -> bool {
+        let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if i.sessions.values().any(|l| l.pairing.starts_with(ACCOUNT)) {
+            return true;
+        }
+        drop(i);
+        let mut opened = self.opened.lock().unwrap_or_else(|e| e.into_inner());
+        opened.retain(|o| Arc::strong_count(&o.cut) > 1);
+        !opened.is_empty()
     }
 
     /// S3: listens for direct links the first time remote access is on (tests take any free port).
@@ -4047,6 +4141,7 @@ mod tests {
                 crypto: Arc::new(Mutex::new(crypto)),
                 joiner: Joiner::default(),
                 packing: Arc::default(),
+                cut: Arc::default(),
             };
             bare.send_line(r#"{"id":2,"cmd":"projects_list"}"#).unwrap();
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -4092,5 +4187,179 @@ mod tests {
             );
         }
         rm.configure(&relay, "Zorin", false, master).unwrap();
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 11: the Mac is signed out of the account: at Zorin's next look both the session the Mac
+    /// opened and the one Zorin opened with the Mac end, while the laptop (still on the list) keeps its link; Zorin
+    /// signed out itself drops every account link.
+    #[test]
+    fn a_signed_out_device_is_cut_off_both_ways_and_the_others_stay() {
+        use crate::device_keys::DeviceKeys;
+        use crate::device_trust::{By, Row, Trust, look, sign_approval};
+        let (relay, _server) = crate::relay_server::start_local_relay(
+            crate::relay_wire::PING_EVERY,
+            crate::relay_wire::SILENT,
+        )
+        .unwrap();
+        let uid = "7";
+        let zorin = Arc::new(DeviceKeys::for_test());
+        let mac = Arc::new(DeviceKeys::for_test());
+        let laptop = Arc::new(DeviceKeys::for_test());
+        let row = |id: &str, name: &str, k: &DeviceKeys| {
+            let p = k.public();
+            let mut r = Row {
+                id: id.into(),
+                name: name.into(),
+                sign_key: p.sign_key,
+                seal_key: p.seal_key,
+                approved_by: None,
+                approved_at: 100,
+                this: false,
+            };
+            r.approved_by = Some(By {
+                device: "s-1".into(),
+                key: zorin.public().sign_key,
+                signature: sign_approval(&zorin, uid, &r, 100),
+            });
+            r
+        };
+        let all = vec![
+            row("s-1", "Zorin", &zorin),
+            row("s-2", "Mac", &mac),
+            row("s-3", "Laptop", &laptop),
+        ];
+        let set_trust = |dir: &Path, k: &DeviceKeys, rows: &[Row]| {
+            let me = k.public().sign_key;
+            let rows: Vec<Row> = rows
+                .iter()
+                .cloned()
+                .map(|mut r| {
+                    r.this = r.sign_key == me;
+                    r
+                })
+                .collect();
+            let mut t = Trust::read(dir);
+            if t.me.is_empty() {
+                t.me = me;
+                t.uid = uid.into();
+            }
+            look(&mut t, &rows);
+            t.write(dir).unwrap();
+        };
+        let zorin_dir = tempfile::tempdir().unwrap();
+        let mac_dir = tempfile::tempdir().unwrap();
+        let laptop_dir = tempfile::tempdir().unwrap();
+        set_trust(zorin_dir.path(), &zorin, &all);
+        set_trust(mac_dir.path(), &mac, &all);
+        set_trust(laptop_dir.path(), &laptop, &all);
+        let zm = crate::master::Master::open(zorin_dir.path())
+            .unwrap()
+            .shared();
+        zm.relay.use_device_keys(zorin.clone());
+        zm.relay
+            .configure(&relay, "Zorin", true, zm.clone())
+            .unwrap();
+        let mm = crate::master::Master::open(mac_dir.path())
+            .unwrap()
+            .shared();
+        mm.relay.use_device_keys(mac.clone());
+        mm.relay.configure(&relay, "Mac", true, mm.clone()).unwrap();
+        let open = |dir: &Path, k: &DeviceKeys, device: &str| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                match open_account_device(dir, &relay, k, device) {
+                    Ok(c) => break c,
+                    Err(e) => {
+                        assert!(Instant::now() < deadline, "no account link: {e}");
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
+            }
+        };
+        let ask = |c: &mut Conversation, id: u64| -> Result<String, String> {
+            c.send_line(&format!(r#"{{"id":{id},"cmd":"projects_list"}}"#))?;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if let Some(l) = c.poll_line()? {
+                    return Ok(l);
+                }
+                if Instant::now() > deadline {
+                    return Err("no answer".into());
+                }
+            }
+        };
+        // The Mac and the laptop open Zorin; Zorin opens the Mac.
+        let mut from_mac = open(mac_dir.path(), &mac, "s-1");
+        let mut from_laptop = open(laptop_dir.path(), &laptop, "s-1");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut to_mac = loop {
+            match zm.relay.open_account_device("s-2") {
+                Ok(c) => break c,
+                Err(e) => {
+                    assert!(Instant::now() < deadline, "no account link: {e}");
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        };
+        assert!(ask(&mut from_mac, 1).is_ok());
+        assert!(ask(&mut from_laptop, 2).is_ok());
+        assert!(ask(&mut to_mac, 3).is_ok());
+        assert_eq!(zm.relay.status().sessions.len(), 2);
+        assert!(zm.relay.has_account_links());
+
+        // An unchanged look cuts nothing.
+        zm.cut_account_links(true);
+        assert_eq!(zm.relay.status().sessions.len(), 2);
+        assert!(ask(&mut to_mac, 4).is_ok());
+
+        // The Mac is signed out on the website: Zorin's next look no longer lists it.
+        set_trust(zorin_dir.path(), &zorin, &[all[0].clone(), all[2].clone()]);
+        zm.cut_account_links(true);
+        assert_eq!(
+            zm.relay.status().sessions.len(),
+            1,
+            "the Mac's session ended"
+        );
+        assert_eq!(ask(&mut to_mac, 5).unwrap_err(), CUT_OFF);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let ended = loop {
+            match from_mac.poll_line() {
+                Err(_) => break true,
+                Ok(_) if Instant::now() > deadline => break false,
+                Ok(_) => {}
+            }
+        };
+        assert!(ended, "the Mac's own session stayed open");
+        assert!(
+            zm.relay
+                .activity()
+                .iter()
+                .any(|a| a.device == "Mac" && a.what == "signed out of the account, link closed")
+        );
+        // The Mac cannot come back, and the laptop keeps working.
+        assert!(
+            open_account_session(
+                &relay,
+                &mac,
+                &zorin.public().sign_key,
+                &zorin.public().seal_key
+            )
+            .is_err()
+        );
+        assert!(zm.relay.open_account_device("s-2").is_err());
+        assert!(ask(&mut from_laptop, 6).is_ok());
+
+        // Zorin itself is signed out: every account link goes.
+        let mut to_laptop_side = open(laptop_dir.path(), &laptop, "s-1");
+        assert!(ask(&mut to_laptop_side, 7).is_ok());
+        zm.cut_account_links(false);
+        assert!(zm.relay.status().sessions.is_empty());
+        assert!(!zm.relay.has_account_links());
+        zm.relay
+            .configure(&relay, "Zorin", false, zm.clone())
+            .unwrap();
+        mm.relay
+            .configure(&relay, "Mac", false, mm.clone())
+            .unwrap();
     }
 }

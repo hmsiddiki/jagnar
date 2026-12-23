@@ -686,9 +686,18 @@ impl Master {
             }
             "account_device_sign_out" => {
                 let (site, client) = crate::account::home();
-                to(self
+                let out = self
                     .accounts
-                    .device_sign_out(&site, &client, &s(args, "id")))
+                    .device_sign_out(&site, &client, &s(args, "id"));
+                // PLAN-ACCOUNT-DEVICES 11: the device signed out from here is cut off here at once.
+                if out.is_ok()
+                    && let Some(me) = self.me.get().and_then(|w| w.upgrade())
+                {
+                    std::thread::spawn(move || {
+                        let _ = me.check_account_devices();
+                    });
+                }
+                to(out)
             }
             "account_me" => {
                 let (site, client) = crate::account::home();
@@ -705,6 +714,9 @@ impl Master {
                 self.signed_changed();
                 // PLAN-ACCOUNT-DEVICES 5: signed out, no devices are yours here.
                 self.keep_account_list(Vec::new());
+                // PLAN-ACCOUNT-DEVICES 11: and no link with them stays open; signing in again needs a new approval.
+                crate::device_trust::forget_account(&self.dir);
+                self.cut_account_links(false);
                 to(out)
             }
             "secrets_store" => Ok(json!(crate::secrets::kind())),
@@ -3147,10 +3159,25 @@ impl Master {
 
     /// PLAN-ACCOUNT-DEVICES 4: one look at the account's devices (approve itself when first, cards for new ones).
     /// Not signed in (or no device key): your devices' list is empty.
+    /// PLAN-ACCOUNT-DEVICES 11: a device that left the account's list (signed out) is cut off here; signed out itself
+    /// (the site refused this device's sign-in), this device says so, forgets the account's trust and drops all its
+    /// account links.
     pub fn check_account_devices(&self) -> Result<(), String> {
         let done = match self.with_device_trust(|c| crate::device_trust::check(c).map(|_| ())) {
-            Some(r) => r,
+            Some(Ok(())) => {
+                self.cut_account_links(true);
+                Ok(())
+            }
+            Some(Err(e)) if crate::account::is_signed_out_by_site(&e) => {
+                crate::device_trust::forget_account(&self.dir);
+                self.cut_account_links(false);
+                self.keep_account_list(Vec::new());
+                self.tell_signed_out(&crate::account::home().0);
+                Err(e)
+            }
+            Some(Err(e)) => Err(e),
             None => {
+                self.cut_account_links(false);
                 self.keep_account_list(Vec::new());
                 Ok(())
             }
@@ -3158,6 +3185,19 @@ impl Master {
         // PLAN-ACCOUNT-DEVICES 6: once signed in, the relay learns this device's key (the account's devices find it).
         self.relay.announce_device();
         done
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 11: ends the links with this account's devices that may no longer be open: every one when
+    /// this device is not signed in (or not on the account's list), else those whose device left the list.
+    pub(crate) fn cut_account_links(&self, signed_in: bool) {
+        let trust = crate::device_trust::Trust::read(&self.dir);
+        let on_list = signed_in && !trust.uid.is_empty() && trust.listed.contains(&trust.me);
+        let cut = self
+            .relay
+            .cut_account_links(&|k| on_list && trust.peer(k).is_some());
+        if !cut.is_empty() {
+            eprintln!("Account links closed (signed out): {}", cut.len());
+        }
     }
 
     /// PLAN-ACCOUNT-DEVICES 5: keeps your devices' list; a change is told to the windows on `remote_watch`.
@@ -4052,6 +4092,9 @@ pub fn accounts_at(dir: &Path) -> crate::account::Accounts {
 
 /// How often a master asks the account site for phones removed there.
 const LOST_CHECK_EVERY: Duration = Duration::from_secs(5 * 60);
+/// PLAN-ACCOUNT-DEVICES 11: how often the account's list is looked at while a link with one of its devices is open, so
+/// a device signed out is cut off within a minute (one call to the site; none while no such link is open).
+const ACCOUNT_LINK_CHECK_EVERY: Duration = Duration::from_secs(45);
 
 /// O1-D, after `jagnar-master login`: the server shows on the account's devices list at once. Quiet on failure (the
 /// running master reports again within the hour).
@@ -4256,6 +4299,17 @@ pub fn serve_core(dir: &Path) -> Result<(), String> {
             let _ = m.check_account_devices();
             drop(m);
             std::thread::sleep(LOST_CHECK_EVERY);
+        }
+    });
+    // PLAN-ACCOUNT-DEVICES 11: while an account link is open, a device signed out is cut off within a minute.
+    let me = Arc::downgrade(&master);
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(ACCOUNT_LINK_CHECK_EVERY);
+            let Some(m) = me.upgrade() else { return };
+            if m.relay.has_account_links() {
+                let _ = m.check_account_devices();
+            }
         }
     });
     // The daily backup (24z3 D3), as in the desktop app: checked 2 minutes after start, then every hour. On the app's
@@ -5062,6 +5116,18 @@ mod tests {
         let heard = heard.lock().unwrap();
         assert_eq!(heard.len(), 2);
         assert_eq!(heard[1], json!({"values": {"notifyEmail": "a@b.test"}}));
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 11: while an account link is open, the account's list is looked at often enough that a
+    /// device signed out is cut off within a minute; the five-minute full check stays as it was.
+    #[test]
+    fn a_signed_out_device_is_looked_for_within_a_minute() {
+        assert!(ACCOUNT_LINK_CHECK_EVERY < Duration::from_secs(60));
+        assert!(
+            ACCOUNT_LINK_CHECK_EVERY >= Duration::from_secs(30),
+            "one site call, not a stream of them"
+        );
+        assert_eq!(LOST_CHECK_EVERY, Duration::from_secs(5 * 60));
     }
 
     /// PLAN-ACCOUNT-DEVICES 5: your devices' list reaches the windows on `remote_watch` when it changes, `account_list`
