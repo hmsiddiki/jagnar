@@ -383,6 +383,8 @@ pub(crate) mod file_store {
             o.mode(0o600);
         }
         let written = o.open(&tmp).and_then(|mut f| {
+            #[cfg(target_os = "macos")]
+            exclude_from_backup(&f);
             f.write_all(text.as_bytes())?;
             f.sync_all()
         });
@@ -390,18 +392,32 @@ pub(crate) mod file_store {
             let _ = std::fs::remove_file(&tmp);
             return Err(e.to_string());
         }
-        #[cfg(target_os = "macos")]
-        {
-            // A sticky exclusion is kept on the file itself, so it moves into place with it.
-            let _ = std::process::Command::new("tmutil")
-                .arg("addexclusion")
-                .arg(&tmp)
-                .output();
-        }
         std::fs::rename(&tmp, dir.join(FILE)).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             e.to_string()
         })
+    }
+
+    /// Time Machine's sticky exclusion, the mark `tmutil addexclusion` sets, put on the file directly: it moves into
+    /// place with it. Running tmutil took about a second per save, and a master stopped in that second lost a renewed
+    /// sign-in the site had already rotated; the next renewal looked like a stolen copy and the site ended the
+    /// sign-in (owner 2026-12-23: signed out on the Mac on 2026-12-13 and 2026-12-23, never on Windows).
+    #[cfg(target_os = "macos")]
+    fn exclude_from_backup(f: &std::fs::File) {
+        use std::os::fd::AsRawFd;
+        const NAME: &[u8] = b"com.apple.metadata:com_apple_backup_excludeItem\0";
+        // A binary property list holding the string "com.apple.backupd", as tmutil writes it.
+        const VALUE: &[u8] = b"bplist00_\x10\x11com.apple.backupd\x08\0\0\0\0\0\0\x01\x01\0\0\0\0\0\0\0\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x1c";
+        unsafe {
+            libc::fsetxattr(
+                f.as_raw_fd(),
+                NAME.as_ptr().cast(),
+                VALUE.as_ptr().cast(),
+                VALUE.len(),
+                0,
+                0,
+            );
+        }
     }
 
     /// Moves the old store's items in once: each is kept in the file first, then deleted there; one the old store
