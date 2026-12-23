@@ -739,7 +739,12 @@ impl Remotes {
             streams: Mutex::default(),
             next: AtomicU64::new(0),
             info: Mutex::new(Value::Null),
-            direct: Default::default(),
+            // PLAN-ACCOUNT-DEVICES 7: an account device's session may run on a home-network link it opened with;
+            // that link is the connection's direct road (closed with it, shown as direct).
+            direct: match paired {
+                Some(_) => Default::default(),
+                None => conversation.direct_slot(),
+            },
         });
         // sl1: calls go out at once on their own thread; the reader below only reads (its wait held them before).
         let ended = Arc::new(AtomicBool::new(false));
@@ -790,6 +795,9 @@ impl Remotes {
                 }
             })
         };
+        if paired.is_none() && conversation.is_home() {
+            road(true);
+        }
         std::thread::spawn(move || {
             loop {
                 if c.closed.load(Ordering::SeqCst) {
