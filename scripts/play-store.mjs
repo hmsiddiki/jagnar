@@ -8,7 +8,7 @@
 // JAGNAR_UPLOAD_KEYSTORE and JAGNAR_UPLOAD_KEY_PASS_FILE). The upload uses a Play Console service account's key,
 // play-service-account.json (or JAGNAR_PLAY_SERVICE_ACCOUNT). None of these ever go into the repository.
 // An upload is a publish: the owner is asked first. On an app never released yet, the first release must be a
-// draft (--draft); the owner then sends it out in the Play Console.
+// draft (--draft); the owner then sends it out in the Play Console. The app is past that since build 8: upload without --draft.
 import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
