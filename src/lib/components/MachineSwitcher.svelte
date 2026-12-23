@@ -33,6 +33,7 @@
   import { pick } from "$lib/stores/machines";
   import { switcher } from "$lib/stores/switcher.svelte";
   import { projects } from "$lib/stores/projects.svelte";
+  import { deviceTryEnd } from "$lib/guard";
   import type { MasterSettings } from "$lib/stores/settings.svelte";
   import { working, workingText } from "$lib/stores/working.svelte";
   import { windows } from "$lib/stores/windows.svelte";
@@ -66,6 +67,13 @@
         await masters.connect(m);
         const st = masters.statusOf(server);
         if (st.state !== "on") {
+          // A guarded device (PLAN-ACCOUNT-DEVICES 18): shown on its not connected screen, where the code box is.
+          if (deviceTryEnd(st.error) === "show") {
+            open = false;
+            if (projects.persist) switcher.remember(server);
+            await masters.showUnreachable(server);
+            return;
+          }
           deviceError = st.error || `${d.name || "That device"} did not answer.`;
           return;
         }

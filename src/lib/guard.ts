@@ -19,6 +19,14 @@ export function needsCode(text: string | null | undefined): boolean {
   return !!text && text.startsWith(GUARD_NEEDED);
 }
 
+/**
+ * An account device picked from Your devices did not open: "show" when it asks for the code (it is shown on its not
+ * connected screen, which has the code box), else "list" (the reason goes on the list's error line).
+ */
+export function deviceTryEnd(error: string | null | undefined): "show" | "list" {
+  return needsCode(error) ? "show" : "list";
+}
+
 /** The reason to show beside the code box, without the core's marker. */
 export function guardWhy(text: string): string {
   const rest = text.startsWith(GUARD_NEEDED) ? text.slice(GUARD_NEEDED.length).replace(/^[:\s]+/, "") : text;

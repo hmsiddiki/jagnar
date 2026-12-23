@@ -1,11 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { GUARD_NEEDED, cleanCode, codeReady, guardText, guardWhy, needsCode } from "./guard";
+import { GUARD_NEEDED, cleanCode, codeReady, deviceTryEnd, guardText, guardWhy, needsCode } from "./guard";
 
 describe("the guard's code box", () => {
   it("shows on the guarded machine's answer only", () => {
     expect(needsCode(`${GUARD_NEEDED}: this machine asks for the code`)).toBe(true);
     expect(needsCode("Connection refused.")).toBe(false);
     expect(needsCode(undefined)).toBe(false);
+  });
+
+  it("opens a guarded account device on its not connected screen, where the box is", () => {
+    // Picked from Your devices, a guarded device that asks for the code is shown (its screen has the box); any other
+    // failure stays a line on the list.
+    expect(deviceTryEnd(`${GUARD_NEEDED}: this machine asks for the code`)).toBe("show");
+    expect(deviceTryEnd("Connection refused.")).toBe("list");
+    expect(deviceTryEnd(undefined)).toBe("list");
   });
 
   it("says why without the core's marker", () => {
