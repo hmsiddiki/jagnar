@@ -5,6 +5,12 @@
 //! the Inbox, accounts, other machines, this machine's own commands) is refused. A pairing kept before this (no limit
 //! kept) reaches every project as it always did, and sessions of your own account's devices are never limited.
 //!
+//! PLAN-ACCOUNT-DEVICES 13: a limit shares a project's files and versions, never this computer. A terminal, a pipe, an
+//! agent, a check command or a write into the project's `.git` folder (its hooks and config run on the next git call)
+//! would each run any program as this computer's user, which reaches every project, the data folder and this device's
+//! own key, so a limited pairing gets none of them. A pairing that needs them is given every project (no limit), which
+//! the Remote access panel says plainly is the whole computer.
+//!
 //! Later (collaborate mode, several people in one project): the limit is the place to grow a per-project role (look
 //! only, or work), so one project can be shared with several paired people at once; nothing here assumes one person.
 
@@ -29,10 +35,11 @@ const OWN_OPENED: [&str; 10] = [
     "browser_live_stop",
 ];
 
-/// Calls that work inside the project they name (`projectId`): its files, versions, terminals, agents and checks. A
-/// call not listed here is refused even when it names a shared project, so naming one never opens anything else.
-/// Plan runs, project secrets and running as administrator stay the owner's.
-const PROJECT_SCOPED: [&str; 50] = [
+/// Calls that work inside the project they name (`projectId`): its files and versions. A call not listed here is
+/// refused even when it names a shared project, so naming one never opens anything else. Terminals, pipes, agents,
+/// check commands, agent settings, plan runs, project secrets and running as administrator stay the owner's (step 13:
+/// each one runs programs as this computer's user).
+const PROJECT_SCOPED: [&str; 45] = [
     "files_list_dir",
     "files_list_all",
     "files_read",
@@ -55,12 +62,8 @@ const PROJECT_SCOPED: [&str; 50] = [
     "plan_data_set",
     "index_find",
     "index_outline",
-    "checks_run",
-    "term_spawn",
-    "pipe_start",
     "agent_config_list",
     "agent_config_read",
-    "agent_config_write",
     "git_status",
     "git_diff",
     "git_stage",
@@ -80,10 +83,33 @@ const PROJECT_SCOPED: [&str; 50] = [
     "git_blame",
     "agent_sessions",
     "agent_file_history",
-    "agent_start",
     "runs_save",
     "runs_list",
 ];
+
+/// Calls on an agent session by its id that only read it (a session of a shared project, started by the owner): sending
+/// it words, answers or grants would make it run programs, so those are refused (step 13).
+const SESSION_READ: [&str; 7] = [
+    "agent_session_events",
+    "agent_session_times",
+    "agent_session_page",
+    "agent_session_pictures",
+    "agent_session_picture",
+    "agent_watch",
+    "agent_unwatch",
+];
+
+/// Calls that write files at the paths they name (`path`, `from`, `to`): never into the project's `.git` folder.
+const FILE_WRITES: [&str; 4] = ["files_write", "files_create", "files_rename", "files_trash"];
+
+/// Whether a project path reaches into its `.git` folder (whatever the letter case, with Windows' trailing dots and
+/// spaces, or its short name `GIT~1`), where hooks and config run programs on the next git call.
+fn into_git(path: &str) -> bool {
+    path.split(['/', '\\']).any(|part| {
+        let p = part.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+        p == ".git" || (p.starts_with("git~") && p.len() > 4)
+    })
+}
 
 /// Calls that name their project by `id` and only touch that project's place in the list.
 const PROJECT_BY_ID: [&str; 1] = ["projects_touch"];
@@ -114,7 +140,9 @@ pub fn allows(
                     .is_none_or(|id| id.trim().is_empty() || shared(id.trim()))
             })
     });
-    let ok = if !others_shared {
+    let git_write =
+        FILE_WRITES.contains(&cmd) && ["path", "from", "to"].iter().any(|k| into_git(&text(k)));
+    let ok = if !others_shared || git_write {
         false
     } else if PROJECT_SCOPED.contains(&cmd) {
         shared(&project)
@@ -125,7 +153,7 @@ pub fn allows(
     } else if OWN_OPENED.contains(&cmd) {
         let id = text("id");
         !id.is_empty() && opened.contains(&id)
-    } else if cmd.starts_with("agent_") && !text("sessionId").is_empty() {
+    } else if SESSION_READ.contains(&cmd) && !text("sessionId").is_empty() {
         project_of_session(&text("sessionId")).is_some_and(|p| shared(&p))
     } else {
         false
@@ -200,8 +228,6 @@ mod tests {
             "files_read",
             json!({"projectId": "p-shared", "path": "a"})
         ));
-        assert!(check("term_spawn", json!({"projectId": "p-shared"})));
-        assert!(check("agent_start", json!({"projectId": "p-shared"})));
         assert!(!check(
             "files_read",
             json!({"projectId": "p-other", "path": "a"})
@@ -237,6 +263,90 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.contains("shares only some"), "{e}");
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 13: a limited pairing shares files and versions, never the computer: nothing that runs a
+    /// program as this computer's user passes, even in a shared project.
+    #[test]
+    fn a_limited_pairing_runs_no_programs_even_in_a_shared_project() {
+        for cmd in [
+            "term_spawn",
+            "pipe_start",
+            "agent_start",
+            "checks_run",
+            "agent_config_write",
+            "setup_install_start",
+        ] {
+            assert!(
+                !check(cmd, json!({"projectId": "p-shared", "command": "id"})),
+                "{cmd} should be refused"
+            );
+        }
+        // An agent session of a shared project (the owner's) can be read, never driven.
+        assert!(check(
+            "agent_session_page",
+            json!({"sessionId": "s-shared"})
+        ));
+        assert!(check("agent_watch", json!({"sessionId": "s-shared"})));
+        for cmd in [
+            "agent_respond",
+            "agent_question",
+            "agent_configure",
+            "agent_grants",
+            "agent_interrupt",
+            "agent_handover",
+        ] {
+            assert!(
+                !check(cmd, json!({"sessionId": "s-shared", "text": "run id"})),
+                "{cmd} should be refused"
+            );
+        }
+        // Files of a shared project are written, but never its .git folder (hooks and config run programs).
+        assert!(check(
+            "files_write",
+            json!({"projectId": "p-shared", "path": "src/a.js", "text": "x"})
+        ));
+        assert!(check(
+            "files_read",
+            json!({"projectId": "p-shared", "path": ".git/config"})
+        ));
+        for (cmd, args) in [
+            (
+                "files_write",
+                json!({"projectId": "p-shared", "path": ".git/config", "text": "x"}),
+            ),
+            (
+                "files_write",
+                json!({"projectId": "p-shared", "path": ".GIT/hooks/pre-commit"}),
+            ),
+            (
+                "files_write",
+                json!({"projectId": "p-shared", "path": "sub\\.git.\\config"}),
+            ),
+            (
+                "files_write",
+                json!({"projectId": "p-shared", "path": "GIT~1/config"}),
+            ),
+            (
+                "files_create",
+                json!({"projectId": "p-shared", "path": ".git/hooks/post-checkout"}),
+            ),
+            (
+                "files_rename",
+                json!({"projectId": "p-shared", "from": "hook.sh", "to": ".git/hooks/pre-commit"}),
+            ),
+            (
+                "files_rename",
+                json!({"projectId": "p-shared", "from": ".git/config", "to": "c"}),
+            ),
+            (
+                "files_trash",
+                json!({"projectId": "p-shared", "path": ".git"}),
+            ),
+        ] {
+            assert!(!check(cmd, args.clone()), "{cmd} {args} should be refused");
+        }
+        assert!(!into_git(".github/workflows/a.yml") && !into_git(".gitignore"));
     }
 
     #[test]
