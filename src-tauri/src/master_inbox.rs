@@ -186,6 +186,22 @@ impl Master {
         {
             return;
         }
+        // PLAN-ACCOUNT-DEVICES 4: Yes or No to a new device of the account (a call to the site: not on this thread).
+        if item
+            .source
+            .as_ref()
+            .is_some_and(|s| s["kind"] == "device-approve")
+        {
+            if let Some(me) = self.me.get().and_then(|w| w.upgrade()) {
+                let item = item.clone();
+                std::thread::spawn(move || {
+                    me.with_device_trust(|c| crate::device_trust::answered(c, &item));
+                    let _ = crate::inbox::resolve(&me.db, item.key.as_deref().unwrap_or(""));
+                    me.inbox_changed("remove", None);
+                });
+            }
+            return;
+        }
         // O1-M: a Yes or No to a device asking for the memory key (a call to the site: not on the answering thread).
         if item
             .source

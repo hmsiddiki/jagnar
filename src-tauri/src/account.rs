@@ -1021,6 +1021,27 @@ impl Accounts {
         self.call_site(site, client_id, "DELETE", &format!("devices/{id}"), None)
     }
 
+    /// PLAN-ACCOUNT-DEVICES 4: this device approves device `id` of the account with its signature of the device's
+    /// keys at `at`; answers the list.
+    pub fn device_approve(
+        &self,
+        site: &str,
+        client_id: &str,
+        id: &str,
+        at: i64,
+        signature: &str,
+    ) -> Result<Value, String> {
+        let id = device_id(id)?;
+        let body = serde_json::json!({ "at": at, "signature": signature });
+        self.call_site(
+            site,
+            client_id,
+            "POST",
+            &format!("devices/{id}/approve"),
+            Some(&body),
+        )
+    }
+
     /// O1-M: one call to the account's synced memory (`memory...` under the Jagnar API) as this machine's sign-in.
     pub fn memory_call(
         &self,

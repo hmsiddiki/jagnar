@@ -1,0 +1,485 @@
+//! PLAN-ACCOUNT-DEVICES 4: a new device of the account is approved once, from a device the account already has.
+//!
+//! The site keeps each device's public keys and the approvals (step 3), but a device never takes the site's word: it
+//! trusts its own key, the keys it approved itself, and keys whose approval signature checks out against a key it
+//! already trusts. What it trusts is kept in `device-trust.json` in its data folder, so a site that later drops or
+//! changes approvals cannot take trust away or add any.
+//!
+//! - The account's very first device approves itself (the site refuses that once any device is approved).
+//! - A device that is approved (and trusted) shows one Inbox card per new device: "Zorin signed in. Let it reach your
+//!   other machines?". Yes signs the new device's keys with this device's signing key and sends the signature to the
+//!   site; No is remembered and not asked again.
+//! - A new device shows a code in its own Inbox until it is approved; the card on the other devices shows the code of
+//!   the keys it would approve, so a device the site made up shows a code nobody sees on a real screen.
+//! - A new device has nothing to check its approver against yet: the first time it finds itself approved, it takes the
+//!   chain of approvals that led to it (approver, the approver's approver, down to the device that approved itself),
+//!   each signature checked. This is the one place it trusts on first sight; after that, only signatures count.
+
+use crate::device_keys::{DeviceKeys, verify};
+use crate::store::Db;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+/// The Inbox key of the card asking to approve a device (followed by its signing key).
+pub const ASK_KEY: &str = "device-approve:";
+/// The Inbox key of this device's own "waiting for approval" line.
+pub const WAIT_KEY: &str = "device-wait";
+/// What is trusted, in the data folder.
+pub const FILE: &str = "device-trust.json";
+/// The longest approval chain a new device follows.
+const CHAIN_MAX: usize = 32;
+
+/// The account's devices as the site sees them (only what trust needs).
+pub trait Site {
+    /// GET devices: the site's device list.
+    fn devices(&self) -> Result<Value, String>;
+    /// POST devices/{id}/approve.
+    fn approve(&self, id: &str, at: i64, signature: &str) -> Result<Value, String>;
+    /// The account's user id (part of every approval).
+    fn user_id(&self) -> Result<String, String>;
+}
+
+/// One approval as the site keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct By {
+    pub device: String,
+    pub key: String,
+    pub signature: String,
+}
+
+/// One device of the account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    pub id: String,
+    pub name: String,
+    pub sign_key: String,
+    pub seal_key: String,
+    pub approved_by: Option<By>,
+    pub approved_at: i64,
+    pub this: bool,
+}
+
+/// The site's device list, read.
+pub fn rows(v: &Value) -> Vec<Row> {
+    let s = |r: &Value, k: &str| r[k].as_str().unwrap_or("").trim().to_string();
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .map(|r| Row {
+                    id: s(r, "id"),
+                    name: s(r, "name"),
+                    sign_key: s(r, "signKey"),
+                    seal_key: s(r, "sealKey"),
+                    approved_by: r["approvedBy"].as_object().map(|_| By {
+                        device: s(&r["approvedBy"], "device"),
+                        key: s(&r["approvedBy"], "key"),
+                        signature: s(&r["approvedBy"], "signature"),
+                    }),
+                    approved_at: r["approvedAt"].as_i64().unwrap_or(0),
+                    this: r["this"].as_bool().unwrap_or(false),
+                })
+                .filter(|r| !r.id.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// What an approver signs (the site checks the same text): the account, the approved device's keys and the time.
+pub fn approval_message(uid: &str, sign_key: &str, seal_key: &str, at: i64) -> String {
+    format!("jagnar-device-approval-v1\n{uid}\n{sign_key}\n{seal_key}\n{at}")
+}
+
+/// The code a device's keys show on both screens (six digits).
+pub fn code(sign_key: &str, seal_key: &str) -> String {
+    let h = Sha256::new()
+        .chain_update(b"jagnar device code\n")
+        .chain_update(sign_key.trim().as_bytes())
+        .chain_update(b"\n")
+        .chain_update(seal_key.trim().as_bytes())
+        .finalize();
+    let n = u32::from_be_bytes([h[0], h[1], h[2], h[3]]) % 1_000_000;
+    format!("{:03} {:03}", n / 1000, n % 1000)
+}
+
+/// Whether the row's approval is a valid signature (by whatever key it names).
+fn signed(uid: &str, r: &Row) -> bool {
+    r.approved_by.as_ref().is_some_and(|b| {
+        !r.sign_key.is_empty()
+            && !r.seal_key.is_empty()
+            && verify(
+                &b.key,
+                approval_message(uid, &r.sign_key, &r.seal_key, r.approved_at).as_bytes(),
+                &b.signature,
+            )
+    })
+}
+
+/// A key this device trusts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Known {
+    pub seal: String,
+    pub device: String,
+    pub name: String,
+}
+
+/// What this device trusts, kept in its data folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Trust {
+    /// This device's own signing key (a copied folder with another key starts over).
+    pub me: String,
+    /// The account this is for (another account starts over).
+    pub uid: String,
+    /// Trusted signing keys (not this device's own).
+    pub keys: BTreeMap<String, Known>,
+    /// Keys the owner said No to here: not asked again.
+    pub declined: BTreeSet<String>,
+}
+
+impl Trust {
+    pub fn read(dir: &Path) -> Self {
+        std::fs::read_to_string(dir.join(FILE))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn write(&self, dir: &Path) -> Result<(), String> {
+        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        let tmp = dir.join(format!("{FILE}.tmp"));
+        std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, dir.join(FILE)).map_err(|e| e.to_string())
+    }
+
+    /// Starts over for another device key or another account.
+    fn for_(mut self, me: &str, uid: &str) -> Self {
+        if self.me != me || self.uid != uid {
+            self = Trust {
+                me: me.to_string(),
+                uid: uid.to_string(),
+                ..Default::default()
+            };
+        }
+        self
+    }
+
+    fn trusts(&self, key: &str) -> bool {
+        !key.is_empty() && (key == self.me || self.keys.contains_key(key))
+    }
+
+    fn take(&mut self, r: &Row) -> bool {
+        if r.sign_key.is_empty() || self.trusts(&r.sign_key) {
+            return false;
+        }
+        self.declined.remove(&r.sign_key);
+        self.keys.insert(
+            r.sign_key.clone(),
+            Known {
+                seal: r.seal_key.clone(),
+                device: r.id.clone(),
+                name: r.name.clone(),
+            },
+        );
+        true
+    }
+}
+
+/// What one look at the list comes to.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Look {
+    /// No device of the account is approved: this one approves itself.
+    pub approve_self: bool,
+    /// This device is approved and trusts its approval: it may approve others.
+    pub approved: bool,
+    /// Devices to ask the owner about (keys not trusted, not declined).
+    pub ask: Vec<Row>,
+    /// The trust changed (write it).
+    pub changed: bool,
+}
+
+/// Reads the list against what is trusted: takes a new device's chain once, adds keys signed by trusted keys, and
+/// says what to do. `trust` must already be for this device and account.
+pub fn look(trust: &mut Trust, rows: &[Row]) -> Look {
+    let mut out = Look::default();
+    let Some(me) = rows
+        .iter()
+        .find(|r| r.this && !r.sign_key.is_empty() && r.sign_key == trust.me)
+    else {
+        return out;
+    };
+    let uid = trust.uid.clone();
+    if rows.iter().all(|r| r.approved_by.is_none()) {
+        out.approve_self = true;
+        return out;
+    }
+    // A new device (it trusts nobody yet) found approved: the chain that approved it, each link checked.
+    if trust.keys.is_empty() && signed(&uid, me) {
+        let mut cur = me;
+        for _ in 0..CHAIN_MAX {
+            let Some(by) = cur.approved_by.as_ref() else {
+                break;
+            };
+            if by.key == cur.sign_key {
+                break;
+            }
+            let Some(next) = rows
+                .iter()
+                .find(|r| r.sign_key == by.key && signed(&uid, r))
+            else {
+                // Its approver left the account: its key is still the one that signed this device.
+                out.changed |= trust.take(&Row {
+                    id: by.device.clone(),
+                    name: String::new(),
+                    sign_key: by.key.clone(),
+                    seal_key: String::new(),
+                    approved_by: None,
+                    approved_at: 0,
+                    this: false,
+                });
+                break;
+            };
+            out.changed |= trust.take(next);
+            cur = next;
+        }
+    }
+    // Keys signed by a trusted key are trusted, as far as the signatures reach.
+    loop {
+        let mut more = false;
+        for r in rows {
+            if !trust.trusts(&r.sign_key)
+                && signed(&uid, r)
+                && r.approved_by
+                    .as_ref()
+                    .is_some_and(|b| b.key != r.sign_key && trust.trusts(&b.key))
+            {
+                more |= trust.take(r);
+            }
+        }
+        out.changed |= more;
+        if !more {
+            break;
+        }
+    }
+    out.approved = signed(&uid, me)
+        && me
+            .approved_by
+            .as_ref()
+            .is_some_and(|b| trust.trusts(&b.key));
+    if out.approved {
+        out.ask = rows
+            .iter()
+            .filter(|r| {
+                !r.this
+                    && !r.sign_key.is_empty()
+                    && !r.seal_key.is_empty()
+                    && !trust.trusts(&r.sign_key)
+                    && !trust.declined.contains(&r.sign_key)
+            })
+            .cloned()
+            .collect();
+    }
+    out
+}
+
+/// The signature approving `r` from this device, at `at`.
+pub fn sign_approval(keys: &DeviceKeys, uid: &str, r: &Row, at: i64) -> String {
+    keys.sign(approval_message(uid, &r.sign_key, &r.seal_key, at).as_bytes())
+}
+
+/// What the account's device checks work with.
+pub struct Ctx<'a> {
+    pub db: &'a Db,
+    pub dir: &'a Path,
+    pub site: &'a dyn Site,
+    pub keys: &'a DeviceKeys,
+    /// Tells a change of the machine's Inbox to its windows.
+    pub tell: &'a dyn Fn(&Value),
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// This device's trust, read and set for its key and account.
+fn trust_for(ctx: &Ctx) -> Result<Trust, String> {
+    let me = ctx.keys.public().sign_key;
+    let kept = Trust::read(ctx.dir);
+    // The account id is asked once and kept (it does not change while the same sign-in lasts).
+    let uid = if kept.me == me && !kept.uid.is_empty() {
+        kept.uid.clone()
+    } else {
+        ctx.site.user_id()?
+    };
+    Ok(kept.for_(&me, &uid))
+}
+
+/// Forgets which account the trust is for, so the next look asks again (a new sign-in).
+pub fn forget_account(dir: &Path) {
+    let mut t = Trust::read(dir);
+    if !t.uid.is_empty() {
+        t.uid.clear();
+        t.keys.clear();
+        t.declined.clear();
+        let _ = t.write(dir);
+    }
+}
+
+/// One look at the account's devices: approves itself when it is the first, shows a card per device to approve, and
+/// its own waiting line until it is approved. Answers what it saw.
+pub fn check(ctx: &Ctx) -> Result<Look, String> {
+    let mut list = rows(&ctx.site.devices()?);
+    let mut trust = trust_for(ctx)?;
+    let mut seen = look(&mut trust, &list);
+    if seen.approve_self {
+        let me = list
+            .iter()
+            .find(|r| r.this)
+            .cloned()
+            .ok_or("This device is not on the account's list.")?;
+        let at = now();
+        list = rows(&ctx.site.approve(
+            &me.id,
+            at,
+            &sign_approval(ctx.keys, &trust.uid, &me, at),
+        )?);
+        seen = look(&mut trust, &list);
+        seen.changed = true;
+    }
+    if seen.changed {
+        trust.write(ctx.dir)?;
+    }
+    // Cards for the devices to approve; the ones no longer asked about go.
+    let mut open = BTreeSet::new();
+    for r in &seen.ask {
+        let ikey = format!("{ASK_KEY}{}", r.sign_key);
+        open.insert(ikey.clone());
+        let name = if r.name.is_empty() {
+            "A new device"
+        } else {
+            r.name.as_str()
+        };
+        let item = crate::inbox::NewItem {
+            kind_of: "answer".into(),
+            kind: "sign-in".into(),
+            title: format!("{name} signed in. Let it reach your other machines?"),
+            text: format!(
+                "{name} signed in to your Jagnar account. It shows the code {} in its Inbox: say Yes only if that is the code there. Yes lets it reach your other machines; No leaves it out (it stays signed in until you sign it out on jagnar.com).",
+                code(&r.sign_key, &r.seal_key)
+            ),
+            key: Some(ikey),
+            open: None,
+            form: Some(
+                json!({"choices": [{"id": "yes", "label": "Yes, let it in"}, {"id": "no", "label": "No"}]}),
+            ),
+            source: Some(
+                json!({"kind": "device-approve", "device": r.id, "signKey": r.sign_key, "sealKey": r.seal_key, "name": r.name}),
+            ),
+        };
+        if let Ok((added, new)) = crate::inbox::add_new(ctx.db, &item)
+            && new
+        {
+            (ctx.tell)(&json!({"change": "add", "item": added, "new": new}));
+        }
+    }
+    let gone: Vec<String> = crate::inbox::list(ctx.db)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|i| i.status == "open")
+        .filter_map(|i| i.key)
+        .filter(|k| k.starts_with(ASK_KEY) && !open.contains(k))
+        .collect();
+    for k in gone {
+        if crate::inbox::resolve(ctx.db, &k).unwrap_or(false) {
+            (ctx.tell)(&json!({"change": "remove", "item": null}));
+        }
+    }
+    // This device's own line: waiting, with its code, until it is approved.
+    let me = list.iter().find(|r| r.this);
+    if seen.approved || me.is_none() {
+        if crate::inbox::resolve(ctx.db, WAIT_KEY).unwrap_or(false) {
+            (ctx.tell)(&json!({"change": "remove", "item": null}));
+        }
+    } else if let Some(me) = me.filter(|m| !m.sign_key.is_empty()) {
+        let item = crate::inbox::NewItem {
+            kind_of: "info".into(),
+            kind: "sign-in".into(),
+            title: "Approve this device from one of your others".into(),
+            text: format!(
+                "This device is signed in to your Jagnar account but cannot reach your other machines yet. One of them shows a card for it: say Yes there if it shows the code {}.",
+                code(&me.sign_key, &me.seal_key)
+            ),
+            key: Some(WAIT_KEY.into()),
+            open: None,
+            form: None,
+            source: Some(json!({"kind": "device-wait"})),
+        };
+        if let Ok((added, new)) = crate::inbox::add_new(ctx.db, &item)
+            && new
+        {
+            (ctx.tell)(&json!({"change": "add", "item": added, "new": new}));
+        }
+    }
+    Ok(seen)
+}
+
+/// The owner answered a card: Yes signs the device's keys and sends the approval, No is remembered. False when the
+/// item is not such a card.
+pub fn answered(ctx: &Ctx, item: &crate::inbox::InboxItem) -> bool {
+    let Some(src) = item
+        .source
+        .as_ref()
+        .filter(|s| s["kind"] == "device-approve")
+    else {
+        return false;
+    };
+    let sign = src["signKey"].as_str().unwrap_or("").to_string();
+    let yes = item.answer.as_ref().and_then(|a| a["choice"].as_str()) == Some("yes");
+    let done = (|| -> Result<(), String> {
+        let list = rows(&ctx.site.devices()?);
+        let mut trust = trust_for(ctx)?;
+        if !yes {
+            trust.declined.insert(sign.clone());
+            return trust.write(ctx.dir);
+        }
+        // The device as it is now, with the same keys the card showed.
+        let r = list
+            .iter()
+            .find(|r| r.sign_key == sign && r.seal_key == src["sealKey"].as_str().unwrap_or(""))
+            .cloned()
+            .ok_or("That device is not signed in with those keys any more.")?;
+        let seen = look(&mut trust, &list);
+        if !seen.approved {
+            return Err("This device is not approved itself yet.".into());
+        }
+        let at = now();
+        ctx.site
+            .approve(&r.id, at, &sign_approval(ctx.keys, &trust.uid, &r, at))?;
+        trust.take(&r);
+        trust.write(ctx.dir)
+    })();
+    if let Err(e) = done {
+        let note = crate::inbox::NewItem {
+            kind_of: "problem".into(),
+            kind: "sign-in".into(),
+            title: "The device was not approved".into(),
+            text: e,
+            key: Some(format!("{ASK_KEY}{sign}-failed")),
+            open: None,
+            form: None,
+            source: None,
+        };
+        if let Ok((added, new)) = crate::inbox::add_new(ctx.db, &note) {
+            (ctx.tell)(&json!({"change": "add", "item": added, "new": new}));
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+#[path = "device_trust_tests.rs"]
+mod tests;

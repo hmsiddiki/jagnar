@@ -75,6 +75,12 @@ impl DeviceKeys {
         b64(&self.sign.sign(message).to_bytes())
     }
 
+    /// A fresh pair for another module's tests.
+    #[cfg(test)]
+    pub fn for_test() -> Self {
+        Self::new().expect("test key")
+    }
+
     /// The key a link between this device and `peer` (its sealing key, base64) is sealed with, for one purpose
     /// (`context`). Both sides get the same key: the two public keys go in sorted.
     pub fn link_key(&self, peer: &str, context: &[u8]) -> Result<[u8; 32], String> {

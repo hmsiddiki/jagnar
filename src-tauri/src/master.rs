@@ -655,6 +655,13 @@ impl Master {
                 if who.is_ok() {
                     // O1-D: on the account's devices list at once, not only at the next hourly report.
                     let _ = self.report_device();
+                    // PLAN-ACCOUNT-DEVICES 4: a new sign-in may be another account; its approval looked at now.
+                    crate::device_trust::forget_account(&self.dir);
+                    if let Some(me) = self.me.get().and_then(|w| w.upgrade()) {
+                        std::thread::spawn(move || {
+                            let _ = me.check_account_devices();
+                        });
+                    }
                 }
                 to(who)
             }
@@ -3083,6 +3090,39 @@ impl Master {
         crate::memory_account::is_on(&crate::settings::get_all(&self.db).unwrap_or_default())
     }
 
+    /// PLAN-ACCOUNT-DEVICES 4: runs `f` with this machine's account devices, device key and Inbox. None when it is not
+    /// signed in or has no device key.
+    pub(crate) fn with_device_trust<R>(
+        &self,
+        f: impl FnOnce(&crate::device_trust::Ctx) -> R,
+    ) -> Option<R> {
+        let (site, client) = crate::account::home();
+        if self.accounts.kept_via(&site).is_empty() {
+            return None;
+        }
+        let keys = crate::device_keys::this_device().ok()?;
+        let live = DeviceSite {
+            accounts: &self.accounts,
+            site,
+            client,
+        };
+        let teller = self.inbox_teller();
+        let tell = move |v: &Value| teller(v);
+        Some(f(&crate::device_trust::Ctx {
+            db: &self.db,
+            dir: &self.dir,
+            site: &live,
+            keys: &keys,
+            tell: &tell,
+        }))
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 4: one look at the account's devices (approve itself when first, cards for new ones).
+    pub fn check_account_devices(&self) -> Result<(), String> {
+        self.with_device_trust(|c| crate::device_trust::check(c).map(|_| ()))
+            .unwrap_or(Ok(()))
+    }
+
     /// O1-M: runs `f` with this machine's account, memory key store and Inbox.
     pub(crate) fn with_memory_account<R>(
         &self,
@@ -3943,6 +3983,32 @@ const LOST_CHECK_EVERY: Duration = Duration::from_secs(5 * 60);
 
 /// O1-D, after `jagnar-master login`: the server shows on the account's devices list at once. Quiet on failure (the
 /// running master reports again within the hour).
+/// PLAN-ACCOUNT-DEVICES 4: the account site as device trust sees it (this machine's sign-in).
+struct DeviceSite<'a> {
+    accounts: &'a crate::account::Accounts,
+    site: String,
+    client: String,
+}
+
+impl crate::device_trust::Site for DeviceSite<'_> {
+    fn devices(&self) -> Result<Value, String> {
+        self.accounts.devices(&self.site, &self.client)
+    }
+
+    fn approve(&self, id: &str, at: i64, signature: &str) -> Result<Value, String> {
+        self.accounts
+            .device_approve(&self.site, &self.client, id, at, signature)
+    }
+
+    fn user_id(&self) -> Result<String, String> {
+        let who = self.accounts.me_at(&self.site, &self.client)?;
+        if who.user_id.trim().is_empty() {
+            return Err("The site did not say which account this is.".into());
+        }
+        Ok(who.user_id)
+    }
+}
+
 pub fn report_device_at(dir: &Path) {
     let (site, client) = crate::account::home();
     let info = crate::account::DeviceInfo::this_device(&crate::machine::lasting_id(dir));
@@ -4099,6 +4165,8 @@ pub fn serve_core(dir: &Path) -> Result<(), String> {
         loop {
             let Some(m) = me.upgrade() else { return };
             let _ = m.check_lost_devices();
+            // PLAN-ACCOUNT-DEVICES 4: new devices to approve, and this one's own approval.
+            let _ = m.check_account_devices();
             drop(m);
             std::thread::sleep(LOST_CHECK_EVERY);
         }
