@@ -70,12 +70,24 @@ class ChatSession {
   }
 }
 
-/// Claude Code's models, as the window offers them.
+/// Claude Code's current models, as the window offers them (its built-in list; the window reads the installed
+/// Claude Code's own list).
 const chatModels = [
-  ('claude-sonnet-5-5', 'Sonnet 5.5'),
-  ('claude-opus-5-5', 'Opus 5.5'),
+  ('claude-sonnet-5-6', 'Sonnet 5.6'),
+  ('claude-opus-5-6', 'Opus 5.6'),
   ('claude-haiku-5-5', 'Haiku 5.5'),
   ('claude-fable-5-2', 'Fable 5.2'),
+];
+
+/// Earlier versions the window offers under "More models": a chat on one of them still shows its name.
+const _olderModels = [
+  ('claude-sonnet-5-5', 'Sonnet 5.5'),
+  ('claude-sonnet-5', 'Sonnet 5'),
+  ('claude-opus-5-5', 'Opus 5.5'),
+  ('claude-opus-5', 'Opus 5'),
+  ('claude-haiku-4-5', 'Haiku 4.5'),
+  ('claude-fable-5-1', 'Fable 5.1'),
+  ('claude-fable-5', 'Fable 5'),
 ];
 
 /// The permission modes, with the window's names.
@@ -86,7 +98,8 @@ const chatModes = [
   ('plan', 'Plan', 'Explores and presents a plan; changes nothing.'),
 ];
 
-String modelName(String id) => chatModels.where((m) => m.$1 == id).firstOrNull?.$2 ?? id;
+String modelName(String id) =>
+    [...chatModels, ..._olderModels].where((m) => m.$1 == id).firstOrNull?.$2 ?? id;
 String modeName(String id) => chatModes.where((m) => m.$1 == id).firstOrNull?.$2 ?? id;
 
 String statusName(String s) => switch (s) {
@@ -942,7 +955,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     children: [
                       for (final (id, name) in [
                         ...chatModels,
-                        if (!chatModels.any((m) => m.$1 == model)) (model, model),
+                        if (!chatModels.any((m) => m.$1 == model)) (model, modelName(model)),
                       ])
                         ChoiceChip(
                           key: Key('model-$id'),

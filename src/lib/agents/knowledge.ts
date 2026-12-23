@@ -5,6 +5,7 @@
  */
 import { parseGuides, type FreeProvider, type Guide, type LocalModel } from "./guides";
 import type { StrengthRow } from "$lib/voiceStrength";
+import type { ClaudeModelRow } from "./claudeModels";
 
 /** A note on one model (or every model whose id starts with `model` without its last `*`). */
 export interface ModelNote {
@@ -34,6 +35,8 @@ export interface KnowledgeRelease {
     /** PLAN-VOICE-HANDS 19: rows that correct the voice's built-in model strength table. */
     modelStrength?: Part<StrengthRow>;
     responses?: Part<{ id: string; say: string }>;
+    /** Claude models with their prices and whether they are still served (before the built-in table). */
+    claudeModels?: Part<ClaudeModelRow>;
   };
   /** Parts that need a newer Jagnar. */
   skipped: string[];
@@ -80,6 +83,7 @@ export function releaseSummary(r: KnowledgeRelease): string {
     say(n("modelNotes"), "model note", "model notes"),
     say(n("modelStrength"), "model strength", "model strengths"),
     say(n("responses"), "smart response", "smart responses"),
+    say(n("claudeModels"), "Claude model", "Claude models"),
   ]
     .filter(Boolean)
     .join(", ");

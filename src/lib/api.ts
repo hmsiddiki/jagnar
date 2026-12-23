@@ -434,6 +434,14 @@ export interface MemorySlice {
   left_out: number;
 }
 
+/** The shown machine's answer about Claude Code's models (`claude_models`). */
+export interface ClaudeModelsAnswer {
+  source: "claude-code" | "built-in";
+  /** The Claude Code version that answered ("" for the built-in list). */
+  version: string;
+  models: unknown[];
+}
+
 export const api = {
   startupPath: () => invoke<string | null>("startup_path"),
   projects: {
@@ -629,6 +637,11 @@ export const api = {
   },
   agent: {
     info: () => invoke<AgentInfo>("agent_info"),
+    /**
+     * The models the shown machine's Claude Code offers (claude_models.rs): its kept answer, or with `fresh` after
+     * asking Claude Code again when its version changed. `models` is empty when it never answered.
+     */
+    claudeModels: (fresh: boolean) => invoke<ClaudeModelsAnswer>("claude_models", { fresh }),
     sessions: (projectId: string) => invoke<Session[]>("agent_sessions", { projectId }),
     events: (sessionId: string) => invoke<string[]>("agent_session_events", { sessionId }),
     /** When each event line arrived (seconds; 0 for old lines), in the order of `events`. */

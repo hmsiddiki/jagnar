@@ -462,7 +462,7 @@ fn is_js_space(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plan::prompts::CLAUDE_CODE_MODELS;
+    use crate::plan::prompts::claude_code_models;
 
     const ANSWER: &str = "I read src/cart.js and src/tax.js. Here is the plan:\n\n```tasklist\n## Plan\n- [ ] **1. Add VAT to the cart total**\n  - Give `cartTotal(items, { vat })` an optional VAT using `addVat` from src/tax.js.\n  - Validate: new tests in test/cart.test.js pass.\n  - Model: claude-sonnet-5-5\n\n- [x] **2. Document it**\n  - Add a README line.\n  - Model: claude-haiku-5-5\n```\n\nLet me know if you want changes.";
 
@@ -475,10 +475,10 @@ mod tests {
     }
 
     fn models() -> Vec<AgentModel> {
-        CLAUDE_CODE_MODELS
-            .iter()
+        claude_code_models()
+            .into_iter()
             .map(|id| AgentModel {
-                id: id.to_string(),
+                id,
                 label: String::new(),
                 price: None,
             })

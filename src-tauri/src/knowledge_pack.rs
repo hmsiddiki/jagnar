@@ -27,7 +27,8 @@ const CHECKED: &str = "knowledge-checked";
 /// The Inbox line a taken release leaves.
 pub const INBOX_KEY: &str = "knowledge:";
 
-const PARTS: [&str; 6] = [
+const PARTS: [&str; 7] = [
+    "claudeModels",
     "guides",
     "freeProviders",
     "localModels",
@@ -121,6 +122,14 @@ impl Pack {
             .unwrap_or_default()
     }
 
+    /// The Claude model rows it brings (ids, prices, served or retired), before the built-in table.
+    pub fn claude_models(&self) -> Vec<crate::claude_models::ModelRow> {
+        self.parts
+            .get("claudeModels")
+            .and_then(|p| serde_json::from_value(p["items"].clone()).ok())
+            .unwrap_or_default()
+    }
+
     /// What it brings, for the Inbox line ("3 free providers, notes for 4 models, 2 smart responses").
     pub fn summary(&self) -> String {
         let n = |part: &str| {
@@ -141,6 +150,7 @@ impl Pack {
         say(n("modelNotes"), "model note", "model notes");
         say(n("modelStrength"), "model strength", "model strengths");
         say(n("responses"), "smart response", "smart responses");
+        say(n("claudeModels"), "Claude model", "Claude models");
         out.join(", ")
     }
 }
@@ -271,6 +281,41 @@ fn check_items(part: &str, items: &[Value]) -> Result<(), String> {
                     && text(it, "tools").is_empty()
                 {
                     return Err(format!("{part}: {id}: the note says nothing."));
+                }
+            }
+            "claudeModels" => {
+                let price_ok = it["price"].as_array().is_some_and(|a| {
+                    a.len() == 2
+                        && a.iter()
+                            .all(|p| p.as_f64().is_some_and(|p| (0.0..1000.0).contains(&p)))
+                });
+                if !price_ok {
+                    return Err(format!(
+                        "{part}: {id}: \"price\" must be [input, output] in US dollars per million tokens."
+                    ));
+                }
+                let r: crate::claude_models::ModelRow = serde_json::from_value(it.clone())
+                    .map_err(|e| format!("{part}: {id}: {e}."))?;
+                if r.label.trim().is_empty() || r.label.chars().count() > 40 {
+                    return Err(format!(
+                        "{part}: {id}: \"label\" must be a name up to 40 characters."
+                    ));
+                }
+                if r.family.is_empty()
+                    || r.family.len() > 20
+                    || !r.family.chars().all(|c| c.is_ascii_lowercase())
+                {
+                    return Err(format!(
+                        "{part}: {id}: \"family\" must be a lowercase word (\"opus\")."
+                    ));
+                }
+                if !matches!(r.status.as_str(), "served" | "retiring" | "retired") {
+                    return Err(format!(
+                        "{part}: {id}: \"status\" must be \"served\", \"retiring\" or \"retired\"."
+                    ));
+                }
+                if !r.retires.is_empty() && !is_date(&r.retires) {
+                    return Err(format!("{part}: {id}: \"retires\" must be a date."));
                 }
             }
             "responses" => {

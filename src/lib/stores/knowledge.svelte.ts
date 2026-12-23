@@ -21,6 +21,7 @@ import {
   type ModelNote,
 } from "$lib/agents/knowledge";
 import { guides } from "./guides.svelte";
+import { claudeModels } from "$lib/agents/claudeModelsState.svelte";
 
 /** What windows before O1-K kept themselves (a file kept after a Yes); the machine keeps it now. */
 const OLD_KEYS = ["jagnar.knowledge.v1", "jagnar.knowledge.checked", "jagnar.knowledge.skipped"];
@@ -47,6 +48,7 @@ class KnowledgeStore {
     guides.release = releaseGuides(this.release);
     guides.catalogue = this.localModels;
     strengthRelease.rows = this.modelStrength;
+    claudeModels.release = this.release?.parts.claudeModels?.items ?? [];
   }
 
   /** Reads the shown machine's release (a machine from before O1-K has none: the shipped lists are used). */

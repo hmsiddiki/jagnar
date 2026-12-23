@@ -4,6 +4,7 @@
   import { masterUpdate } from "$lib/stores/masterUpdate.svelte";
   import { startup } from "$lib/stores/startup.svelte";
   import { claudeUpdate } from "$lib/stores/claudeUpdate.svelte";
+  import { claudeModelsStore } from "$lib/stores/claudeModels.svelte";
   import { usage } from "$lib/stores/usage.svelte";
   import ContextMenu from "$lib/components/ContextMenu.svelte";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -156,6 +157,7 @@
     masterUpdate.switched();
     startup.start().catch(() => {});
     claudeUpdate.start();
+    void claudeModelsStore.load();
     usage.start();
     // i1: a window that goes keeps its unsaved text as drafts on the shown machine.
     beforeWindowGoes(keepUnsavedOnClose);

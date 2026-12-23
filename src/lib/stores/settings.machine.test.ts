@@ -164,7 +164,7 @@ describe("settings changed elsewhere reach the window (F56)", () => {
   it("a change heard on the stream shows in the settings, and the run start reads it", async () => {
     await settings.follow();
     expect(watcher).not.toBeNull();
-    expect(settings.value.agents["claude-code"].model).toBe("claude-sonnet-5-5");
+    expect(settings.value.agents["claude-code"].model).toBe("claude-sonnet-5-6");
     const agents = { "claude-code": { ...settings.value.agents["claude-code"], model: "claude-opus-5" } };
     watcher!.onmessage!({ values: { agents, approveMinutes: 77 } });
     expect(settings.agent("claude-code").model).toBe("claude-opus-5");

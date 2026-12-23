@@ -9,15 +9,22 @@ import CodeXml from "@lucide/svelte/icons/code-xml";
 import NotebookPen from "@lucide/svelte/icons/notebook-pen";
 import Zap from "@lucide/svelte/icons/zap";
 import { own } from "./ownModels.svelte";
+import { claudeModels } from "./claudeModelsState.svelte";
+import { BUILT_IN_CLAUDE, currentModels, familyOf, mergeRows, moreModels, today } from "./claudeModels";
 
 export interface AgentModel {
   id: string;
   label: string;
   /** API price in US dollars per million tokens, [input, output], when known (for cost comparisons). */
   price?: [number, number];
+  /** An earlier version shown under "More models" (not one of the agent's current models). */
+  older?: true;
+  /** Whether it is still served; a retiring one goes on `retires` (YYYY-MM-DD). */
+  status?: "served" | "retiring" | "retired";
+  retires?: string;
 }
 
-/** Models no longer offered, so older sessions and plans still show their names. */
+/** Models no longer offered and no longer in the Claude model table, so older sessions and plans still show their names. */
 const RETIRED_LABELS: Record<string, string> = { "claude-fable-5-1": "Fable 5.1" };
 
 export interface AgentMode {
@@ -35,7 +42,10 @@ export interface AgentProvider {
   /** Letter or symbol for the agent's badge. */
   badge: string;
   color: string;
+  /** The current models, strongest first (what plans, routing and checks choose from). */
   models: AgentModel[];
+  /** Earlier versions the pickers offer under "More models" (each marked `older`); none for most agents. */
+  moreModels?: AgentModel[];
   defaultModel: string;
   modes: AgentMode[];
   defaultMode: string;
@@ -56,13 +66,19 @@ export const CLAUDE_CODE: AgentProvider = {
   kind: "Command-line coding agent",
   badge: "C",
   color: "#d97757",
-  models: [
-    { id: "claude-fable-5-2", label: "Fable 5.2", price: [8, 40] },
-    { id: "claude-opus-5-5", label: "Opus 5.5", price: [4, 20] },
-    { id: "claude-sonnet-5-5", label: "Sonnet 5.5", price: [2, 10] },
-    { id: "claude-haiku-5-5", label: "Haiku 5.5", price: [0.1, 0.5] },
-  ],
-  defaultModel: "claude-sonnet-5-5",
+  // Read from the installed Claude Code (claudeModels.ts), so a new model needs no Jagnar update; the built-in list
+  // when it cannot be asked.
+  get models() {
+    return currentModels(claudeModels.current, mergeRows(claudeModels.release));
+  },
+  get moreModels() {
+    const rows = mergeRows(claudeModels.release);
+    return moreModels(currentModels(claudeModels.current, rows), rows, today());
+  },
+  /** The current Sonnet: strong enough for everyday work at a fifth of Opus's price. */
+  get defaultModel() {
+    return this.models.find((m) => familyOf(m.id) === "sonnet")?.id ?? "claude-sonnet-5-6";
+  },
   modes: [
     {
       id: "default",
@@ -155,7 +171,9 @@ export function modelLabel(provider: AgentProvider, id: string): string {
   // Another agent's model (a plan run that used both): its own label.
   return (
     provider.models.find((m) => m.id === id)?.label ??
-    PROVIDERS.flatMap((p) => p.models).find((m) => m.id === id)?.label ??
+    PROVIDERS.flatMap((p) => [...p.models, ...(p.moreModels ?? [])]).find((m) => m.id === id)?.label ??
+    mergeRows(claudeModels.release).find((r) => r.id === id)?.label ??
+    BUILT_IN_CLAUDE.find((r) => r.id === id)?.label ??
     RETIRED_LABELS[id] ??
     id
   );

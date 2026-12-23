@@ -28,7 +28,7 @@ describe("parseSettings", () => {
     const s = parseSettings(null);
     expect(s.agent).toBe("claude-code");
     expect(s.agents["claude-code"]).toEqual({
-      model: "claude-sonnet-5-5",
+      model: "claude-sonnet-5-6",
       mode: "default",
       effort: "medium",
       baseUrl: "",
@@ -56,7 +56,7 @@ describe("parseSettings", () => {
     const s = parseSettings(
       JSON.stringify({ agents: { "claude-code": { mode: "bypassPermissions", effort: "huge", model: "two words" } } }),
     );
-    expect(s.agents["claude-code"]).toMatchObject({ mode: "default", effort: "medium", model: "claude-sonnet-5-5" });
+    expect(s.agents["claude-code"]).toMatchObject({ mode: "default", effort: "medium", model: "claude-sonnet-5-6" });
   });
 });
 

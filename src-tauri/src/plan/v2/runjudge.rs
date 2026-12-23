@@ -316,11 +316,11 @@ pub fn pick_review_model(
     if agent == "claude-code"
         && let Some(m) = models
             .iter()
-            .map(|m| m.id.as_str())
-            .chain(crate::plan::prompts::CLAUDE_CODE_MODELS.iter().copied())
+            .map(|m| m.id.clone())
+            .chain(crate::plan::prompts::claude_code_models())
             .find(|m| m.to_ascii_lowercase().contains("sonnet"))
     {
-        return m.to_string();
+        return m;
     }
     if agent == "jagnar" {
         return String::new();

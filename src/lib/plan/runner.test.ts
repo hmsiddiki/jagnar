@@ -49,7 +49,7 @@ describe("free models first", () => {
 
   it("counts what free models saved from what paid steps of the same kind cost before", () => {
     const stats = new Map([
-      ["docs|claude-sonnet-5-5", { tries: 4, successes: 4, costUsd: 0.4 }],
+      ["docs|claude-sonnet-5-6", { tries: 4, successes: 4, costUsd: 0.4 }],
       ["docs|jagnar:auto", { tries: 3, successes: 3, costUsd: 0 }],
     ]);
     const per = paidPerStep(stats);
@@ -70,7 +70,7 @@ describe("free models first", () => {
           title: "Feature",
           status: "done" as const,
           jobType: "feature" as const,
-          attempts: [a(FREE_MODEL, "open"), a("claude-sonnet-5-5", "done", 0.3)],
+          attempts: [a(FREE_MODEL, "open"), a("claude-sonnet-5-6", "done", 0.3)],
         },
       ],
     };
@@ -87,12 +87,12 @@ describe("runTotals with the decider", () => {
     const totals = runTotals({
       steps: [],
       deciderCalls: [
-        { model: "claude-sonnet-5-5", costUsd: 0.01 },
-        { model: "claude-sonnet-5-5", costUsd: 0.02 },
+        { model: "claude-sonnet-5-6", costUsd: 0.01 },
+        { model: "claude-sonnet-5-6", costUsd: 0.02 },
       ],
     });
     expect(totals.costUsd).toBeCloseTo(0.03);
-    expect(totals.byModel.get("decider:claude-sonnet-5-5")).toMatchObject({ attempts: 2 });
+    expect(totals.byModel.get("decider:claude-sonnet-5-6")).toMatchObject({ attempts: 2 });
   });
 });
 
@@ -116,8 +116,8 @@ describe("run settings: one model, Team per run", () => {
   const models = CLAUDE_CODE.models;
   it("compares one model on every step with the plan's own models", () => {
     // Sonnet ($10 out) on every step, against Opus ($20) and Haiku ($0.50): (10 * 2) / 20.5.
-    expect(costRatio(models, ["claude-opus-5-5", "claude-haiku-5-5"], "claude-sonnet-5-5")).toBeCloseTo(0.976, 2);
-    expect(costRatio(models, ["claude-sonnet-5-5"], "claude-fable-5-2")).toBe(4);
+    expect(costRatio(models, ["claude-opus-5-6", "claude-haiku-5-5"], "claude-sonnet-5-6")).toBeCloseTo(0.976, 2);
+    expect(costRatio(models, ["claude-sonnet-5-6"], "claude-fable-5-2")).toBe(4);
     expect(costRatio(models, ["unknown"], "claude-fable-5-2")).toBeNull();
     expect(costRatio(models, [], "claude-fable-5-2")).toBeNull();
   });

@@ -900,8 +900,8 @@ fn a_set_review_model_is_used_for_every_review_question() {
         RUN,
         MODEL,
     );
-    let reviewer = crate::plan::prompts::CLAUDE_CODE_MODELS[2];
-    cfg.review_model = reviewer.into();
+    let reviewer = crate::plan::prompts::claude_code_models()[2].clone();
+    cfg.review_model = reviewer.clone();
     let report = run_plan(
         &w.db,
         w.plan,
@@ -1090,11 +1090,8 @@ fn a_picked_claims_model_asks_in_its_own_session() {
         RUN,
         MODEL,
     );
-    let small = crate::plan::prompts::CLAUDE_CODE_MODELS
-        .last()
-        .copied()
-        .unwrap();
-    cfg.claims_model = small.into();
+    let small = crate::plan::prompts::claude_code_models().pop().unwrap();
+    cfg.claims_model = small.clone();
     let report = run_plan(
         &w.db,
         w.plan,

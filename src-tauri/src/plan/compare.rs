@@ -149,10 +149,11 @@ fn run(name: &str, a: &[Value]) -> Value {
                 &s(2),
             ))
         }
-        "taskListPrompt" => json!(prompts::task_list_prompt(
-            &s(0),
-            &prompts::CLAUDE_CODE_MODELS
-        )),
+        "taskListPrompt" => {
+            let ids = prompts::claude_code_models();
+            let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+            json!(prompts::task_list_prompt(&s(0), &refs))
+        }
         "parsePlan" => to(tasklist::parse_plan(&s(0))),
         "setStepStatus" => tried(tasklist::set_step_status(
             &s(0),

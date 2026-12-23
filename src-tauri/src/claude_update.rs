@@ -53,7 +53,8 @@ fn hidden(cmd: &mut Command) {
     let _ = cmd;
 }
 
-fn installed() -> Result<String, String> {
+/// The installed Claude Code's version ("2.1.302").
+pub(crate) fn installed() -> Result<String, String> {
     let path = crate::agent::find_claude().ok_or("Claude Code is not installed.")?;
     let mut cmd = Command::new(path);
     cmd.arg("--version");

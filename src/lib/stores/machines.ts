@@ -12,6 +12,7 @@ import { projects } from "./projects.svelte";
 import { settings } from "./settings.svelte";
 import { guides } from "./guides.svelte";
 import { knowledge } from "./knowledge.svelte";
+import { claudeModelsStore } from "./claudeModels.svelte";
 import { usage } from "./usage.svelte";
 import { startup } from "./startup.svelte";
 import { claudeUpdate } from "./claudeUpdate.svelte";
@@ -81,6 +82,7 @@ export async function show(machine: string | null): Promise<void> {
   usage.switched();
   guides.switched();
   knowledge.switched();
+  claudeModelsStore.switched();
   startup.switched();
   claudeUpdate.switched();
   // M8c: the status bar's update button and Settings, Updates are the new machine's (a master's own update).

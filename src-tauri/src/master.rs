@@ -1186,6 +1186,9 @@ impl Master {
             "startup_headroom" => to(Ok(crate::startup::headroom_path())),
             "claude_settings_base_url" => to(Ok(crate::claude_update::settings_base_url())),
             "claude_versions" => to(crate::claude_update::versions()),
+            // The models the installed Claude Code offers (kept answer at once; `fresh`: asked again first when its
+            // version changed). No tokens are spent: Claude Code answers from its own list.
+            "claude_models" => to(Ok(crate::claude_models::answer(b(args, "fresh")))),
             "claude_update" => to(crate::claude_update::update()),
             // Memory entries (24z3 D7): this master's own memory, as the desktop answers them for This PC.
             "memory_list" => to(crate::memory::list(
@@ -2042,6 +2045,14 @@ impl Master {
         self.offer_home_install();
         // Tasks and reminders (T1, T2): due ones are run by this master, window or not.
         self.start_task_timer();
+        // Claude Code's current models, asked again when its version changed since the kept answer (plan steps and
+        // the picker read the kept answer; nothing waits for this).
+        if !cfg!(test) {
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_secs(5));
+                crate::claude_models::refresh();
+            });
+        }
         let me = Arc::downgrade(self);
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(20));
@@ -2404,6 +2415,7 @@ impl Master {
                     &s(args, "words"),
                     &s(args, "language"),
                     &from,
+                    &crate::voice::claude_talk_model(&self.voice_settings()),
                     &tell,
                 )?;
                 // Bit by bit: every place the look touched goes into the index for the next look.
@@ -2486,7 +2498,12 @@ impl Master {
                 .send(&json!({"cmd": "meaning_warm", "choices": args["choices"]}))
                 .map(|()| Value::Null),
             // The voice's answer from the paid agent when no free models are set up (the window asks).
-            "voice_think" => to(crate::voice::think_with_agent(&self.dir, &s(args, "system"), &s(args, "prompt"))),
+            "voice_think" => to(crate::voice::think_with_agent(
+                &self.dir,
+                &s(args, "system"),
+                &s(args, "prompt"),
+                &crate::voice::claude_talk_model(&self.voice_settings()),
+            )),
             // S2: the voice was woken; its thinking session starts while the user talks.
             "voice_warm" => {
                 // "local": the chosen Ollama model is loaded instead (who thinks: Settings, Voice).
@@ -2495,7 +2512,8 @@ impl Master {
                     std::thread::spawn(move || crate::voice_think::warm_local(&url, &model));
                 } else if crate::voice_think::possible() {
                     let (dir, system) = (self.dir.clone(), s(args, "system"));
-                    std::thread::spawn(move || crate::voice_think::warm_up(&dir, &system));
+                    let model = crate::voice::claude_talk_model(&self.voice_settings());
+                    std::thread::spawn(move || crate::voice_think::warm_up(&dir, &system, &model));
                 }
                 Ok(Value::Null)
             }
@@ -2715,7 +2733,8 @@ impl Master {
                 } else if local {
                     crate::voice_think::answer_local(&s(args, "url"), &s(args, "model"), &system, &prompt, &mut speak_so_far)
                 } else {
-                    crate::voice_think::answer(&self.dir, &system, &prompt, &mut speak_so_far)
+                    let model = crate::voice::claude_talk_model(&self.voice_settings());
+                    crate::voice_think::answer(&self.dir, &system, &model, &prompt, &mut speak_so_far)
                 }?;
                 if started {
                     // The last words, in case the answer's end was never seen as complete.

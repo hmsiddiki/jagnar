@@ -6,6 +6,7 @@
   import Plug from "@lucide/svelte/icons/plug";
   import { api, errorText, type AgentConfigFile } from "$lib/api";
   import { COMING, PROVIDERS, type AgentProvider } from "$lib/agents/providers";
+  import { priceWords, statusWords } from "$lib/agents/claudeModels";
   import { agent } from "$lib/stores/agent.svelte";
   import { editor } from "$lib/stores/editor.svelte";
   import { projects } from "$lib/stores/projects.svelte";
@@ -148,6 +149,13 @@
             }}
           >
             {#each p.models as m (m.id)}<option value={m.id}>{m.label}</option>{/each}
+            {#if p.moreModels?.length}
+              <optgroup label="More models">
+                {#each p.moreModels as m (m.id)}<option value={m.id}
+                    >{[m.label, priceWords(m.price), statusWords(m)].filter(Boolean).join(" · ")}</option
+                  >{/each}
+              </optgroup>
+            {/if}
           </select>
         </label>
         <label>

@@ -174,10 +174,10 @@ fn ensure<'a>(
 }
 
 /// Starts the session now (the user woke the voice), so the answer does not wait for it. Errors are left for the
-/// answer to report.
-pub fn warm_up(data: &Path, system: &str) {
+/// answer to report. `model` is the Claude model the voice talks with (`voice::claude_talk_model`).
+pub fn warm_up(data: &Path, system: &str, model: &str) {
     let mut g = slot(Seat::Voice).lock().unwrap_or_else(|e| e.into_inner());
-    let _ = ensure(&mut g, data, Seat::Voice, system, "haiku", MAX_TURNS);
+    let _ = ensure(&mut g, data, Seat::Voice, system, model, MAX_TURNS);
 }
 
 /// Starts the screen loop's session now (a job is starting), with its model.
@@ -191,11 +191,12 @@ pub fn warm_screen(data: &Path, system: &str, model: &str) {
 pub fn answer(
     data: &Path,
     system: &str,
+    model: &str,
     prompt: &str,
     on_text: impl FnMut(&str),
 ) -> Result<String, String> {
     let content = json!([{"type": "text", "text": prompt}]);
-    answer_with(data, Seat::Voice, system, "haiku", &content, on_text)
+    answer_with(data, Seat::Voice, system, model, &content, on_text)
 }
 
 /// One answer for the screen loop (V3): the text and the screens' pictures (PNG in base64) to its own warm session.
@@ -743,7 +744,7 @@ mod live {
             let mut first = None;
             let mut parts = Vec::new();
             let mut said = 0;
-            let raw = super::answer(&dir, system, q, |text| {
+            let raw = super::answer(&dir, system, "haiku", q, |text| {
                 if let Some((say, done)) = super::say_so_far(text) {
                     let end = if done {
                         say.len()

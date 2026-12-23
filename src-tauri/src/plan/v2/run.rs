@@ -2216,11 +2216,7 @@ impl<'a> Runner<'a> {
         mode: &str,
         forward: &mut dyn FnMut(&AgentEvent),
     ) -> Res<crate::plan::turn::Turn> {
-        let model = if step.model.trim().is_empty() {
-            self.cfg.model.clone()
-        } else {
-            step.model.clone()
-        };
+        let model = self.step_model(step).0;
         let (t, _) = self.one_turn(step, session, prompt, &model, false, mode, forward)?;
         if let Some(id) = t.session_id.as_deref().or(session) {
             self.env.agent_stop(id);
@@ -2359,11 +2355,7 @@ impl<'a> Runner<'a> {
         chat: Option<ChatStart>,
         forward: &mut dyn FnMut(&AgentEvent),
     ) -> Res<Worked> {
-        let mut model = if step.model.trim().is_empty() {
-            self.cfg.model.clone()
-        } else {
-            step.model.clone()
-        };
+        let (mut model, moved) = self.step_model(step);
         db::step_set_status(&self.db, step.id, Status::Working)?;
         let return_point = match self.snapshot() {
             Ok(id) => id,
@@ -2386,6 +2378,15 @@ impl<'a> Runner<'a> {
             &format!("step {} started{from} ({model})", step.number),
             json!({"snapshot": return_point, "model": model, "chat": chat.as_ref().map(|c| c.blocker_id)}),
         )?;
+        // The plan names a Claude model that is no longer served: the step log says which one it uses instead.
+        if let Some(why) = moved {
+            self.line(
+                Some(step.id),
+                "model_switch",
+                &why,
+                json!({"from": step.model, "to": model}),
+            )?;
+        }
         let (mut session, mut prompt, mut carry, mut spent) = match chat {
             // The blocker's chat goes on in its own session: its first message is the go-ahead with the packet.
             Some(c) => (c.session, c.prompt, 0.0, c.spent),
@@ -3735,11 +3736,7 @@ impl<'a> Runner<'a> {
         } else {
             handover::pause_request()
         };
-        let model = if step.model.trim().is_empty() {
-            self.cfg.model.clone()
-        } else {
-            step.model.clone()
-        };
+        let model = self.step_model(step).0;
         let mode = self.cfg.mode.clone();
         self.note_only = true;
         let r = self.one_turn(step, Some(&sid), &ask, &model, false, &mode, forward);
@@ -4743,11 +4740,29 @@ impl<'a> Runner<'a> {
     fn checker_model(&self, step: &Step) -> String {
         if !self.cfg.review_model.is_empty() {
             self.cfg.review_model.clone()
-        } else if !step.model.is_empty() {
-            step.model.clone()
         } else {
-            self.cfg.model.clone()
+            self.step_model(step).0
         }
+    }
+
+    /// The step's model as it runs: its written one (else the run's), kept while it is still served; when the Claude
+    /// model table (knowledge release, then built-in) marks it retired, its family's current model, with the plain
+    /// reason for the step log.
+    fn step_model(&self, step: &Step) -> (String, Option<String>) {
+        let written = if step.model.trim().is_empty() {
+            self.cfg.model.clone()
+        } else {
+            step.model.clone()
+        };
+        if !written.starts_with("claude-") {
+            return (written, None);
+        }
+        crate::claude_models::served_or_current(
+            &written,
+            &crate::claude_models::rows(&self.db),
+            &crate::plan::prompts::claude_code_models(),
+            &crate::claude_models::today(),
+        )
     }
 
     /// The step's short case for its handover check (empty when it cannot be built: the check is still asked, without

@@ -5,6 +5,7 @@
   import { agent } from "$lib/stores/agent.svelte";
   import { ui } from "$lib/stores/ui.svelte";
   import { itemsToMarkdown } from "$lib/agent/events";
+  import { priceWords, statusWords } from "$lib/agents/claudeModels";
 
   interface Props {
     disabled?: boolean;
@@ -113,6 +114,27 @@
           {#if agent.model === m.id}<Check size={14} />{/if}
         </button>
       {/each}
+      {#if provider.moreModels?.length}
+        <div class="section">More models</div>
+        {#each provider.moreModels as m (m.id)}
+          <button
+            type="button"
+            role="menuitemradio"
+            aria-checked={agent.model === m.id}
+            onclick={() => {
+              agent.pickModel(m.id);
+              close();
+            }}
+          >
+            <span
+              >{m.label}
+              <small class="model-facts">{[priceWords(m.price), statusWords(m)].filter(Boolean).join(" · ")}</small
+              ></span
+            >
+            {#if agent.model === m.id}<Check size={14} />{/if}
+          </button>
+        {/each}
+      {/if}
       {#if provider.efforts.length}
         <div class="effort">
           <span>Effort <em>({agent.effort})</em></span>
@@ -171,6 +193,12 @@
 
   .section {
     padding: var(--qx-space-2) var(--qx-space-2) var(--qx-space-1);
+    color: var(--qx-text-muted);
+    font-size: var(--qx-text-small);
+  }
+
+  .model-facts {
+    margin-left: var(--qx-space-1);
     color: var(--qx-text-muted);
     font-size: var(--qx-text-small);
   }

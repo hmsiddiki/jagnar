@@ -6,6 +6,7 @@
 import { routed as invoke, shownMachine } from "$lib/remote";
 import { errorText } from "$lib/api";
 import { agent } from "./agent.svelte";
+import { claudeModelsStore } from "./claudeModels.svelte";
 
 interface Versions {
   installed: string;
@@ -42,6 +43,8 @@ class ClaudeUpdateStore {
       const out = await invoke<string>("claude_update");
       await this.check();
       if (machine === shownMachine()) await agent.loadInfo();
+      // A newer Claude Code may offer newer models.
+      if (machine === shownMachine()) void claudeModelsStore.load();
       note = this.versions && !this.versions.newer ? `Claude Code is ${this.versions.installed} now.` : out;
     } catch (e) {
       note = `The update did not finish: ${errorText(e)}`;

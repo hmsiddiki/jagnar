@@ -6,8 +6,8 @@ import { parsePicks, pickPrompt, type StepBrief } from "$lib/core/decider";
 
 const models = CLAUDE_CODE.models; // fable, opus, sonnet, haiku
 const F = "claude-fable-5-2";
-const O = "claude-opus-5-5";
-const S = "claude-sonnet-5-5";
+const O = "claude-opus-5-6";
+const S = "claude-sonnet-5-6";
 
 /** Shaped like a real record: Fable finishes less often and burns far more per finished step. */
 function record(): Map<string, ModelStats> {

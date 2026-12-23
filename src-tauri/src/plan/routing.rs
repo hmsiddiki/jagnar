@@ -401,14 +401,14 @@ mod tests {
     use crate::plan::runner::Attempt;
 
     const H: &str = "claude-haiku-5-5";
-    const S: &str = "claude-sonnet-5-5";
+    const S: &str = "claude-sonnet-5-6";
     const F: &str = "claude-fable-5-2";
 
     fn models() -> Vec<AgentModel> {
-        crate::plan::prompts::CLAUDE_CODE_MODELS
-            .iter()
+        crate::plan::prompts::claude_code_models()
+            .into_iter()
             .map(|id| AgentModel {
-                id: id.to_string(),
+                id,
                 label: String::new(),
                 price: None,
             })

@@ -778,11 +778,9 @@ pub fn parse_check(answer: &str) -> Option<(bool, String)> {
 pub fn small_model(setup: &TurnSetup, run_model: &str) -> String {
     let agent = setup.agent_override.as_deref().unwrap_or(&setup.provider);
     if agent == "claude-code" {
-        return crate::plan::prompts::CLAUDE_CODE_MODELS
-            .last()
-            .copied()
-            .unwrap_or(run_model)
-            .to_string();
+        return crate::plan::prompts::claude_code_models()
+            .pop()
+            .unwrap_or_else(|| run_model.to_string());
     }
     run_model.to_string()
 }

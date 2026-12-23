@@ -690,8 +690,13 @@ fn download_helper(data: &Path) -> Result<(), String> {
 
 /// The voice's thinking with the user's own paid agent when no free models are set up (owner, 2026-12-01: suggested,
 /// never forced): one question to Claude Code's quick model, no tools, no MCP servers, in a folder of its own, the
-/// prompt on stdin. About 5 seconds.
-pub fn think_with_agent(data: &Path, system: &str, prompt: &str) -> Result<String, String> {
+/// prompt on stdin. About 5 seconds. `model` is the one chosen in Settings, Voice (`claude_talk_model`).
+pub fn think_with_agent(
+    data: &Path,
+    system: &str,
+    prompt: &str,
+    model: &str,
+) -> Result<String, String> {
     let program = crate::agent::find_claude().ok_or(
         "No model to think with: set up free models in Settings, Models, or install Claude Code.",
     )?;
@@ -702,7 +707,7 @@ pub fn think_with_agent(data: &Path, system: &str, prompt: &str) -> Result<Strin
         .args([
             "-p",
             "--model",
-            "haiku",
+            model,
             "--output-format",
             "text",
             "--tools",
@@ -748,6 +753,14 @@ pub fn think_with_agent(data: &Path, system: &str, prompt: &str) -> Result<Strin
         });
     }
     Ok(text)
+}
+
+/// The Claude model the voice talks and looks with: the one chosen in Settings, Voice, else Claude Code's quick model.
+pub fn claude_talk_model(settings: &Value) -> String {
+    match settings["claude_talk_model"].as_str().map(str::trim) {
+        Some(m) if !m.is_empty() => m.to_string(),
+        _ => "haiku".into(),
+    }
 }
 
 /// The voice settings with their defaults filled in.
@@ -821,6 +834,9 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
     // switch writes learn_misheard_set; a saved false from before, written with the other settings, is not a choice).
     v["learn_misheard"] = json!(true);
     v["learn_misheard_set"] = json!(false);
+    // The Claude model the voice talks with through Claude Code ("" = Claude Code's quick model, "haiku"). Offered in
+    // Settings, Voice; never switched by Jagnar itself.
+    v["claude_talk_model"] = json!("");
     if let Some(Value::Object(saved)) = all.get(SETTINGS_KEY) {
         for (k, val) in saved {
             v[k] = val.clone();
@@ -1020,6 +1036,7 @@ pub fn look_with_agent(
     words: &str,
     language: &str,
     from: &LookFrom,
+    model: &str,
     step: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<(String, crate::places::Seen), String> {
     let program = crate::agent::find_claude()
@@ -1031,7 +1048,7 @@ pub fn look_with_agent(
         .args([
             "-p",
             "--model",
-            "haiku",
+            model,
             "--output-format",
             "stream-json",
             "--verbose",
@@ -1544,6 +1561,16 @@ mod tests {
         assert_eq!(v["ask_paid"], true);
         assert_eq!(v["talk_model"], "");
         assert_eq!(v["cf_model"], "");
+        assert_eq!(v["claude_talk_model"], "");
+        assert_eq!(
+            claude_talk_model(&v),
+            "haiku",
+            "empty: Claude Code's quick model, as before"
+        );
+        assert_eq!(
+            claude_talk_model(&json!({"claude_talk_model": " claude-haiku-5-5 "})),
+            "claude-haiku-5-5"
+        );
         // What was saved comes back as saved (a restart reads the same settings row).
         let mut all = serde_json::Map::new();
         all.insert(

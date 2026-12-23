@@ -8,7 +8,7 @@ describe("taskListPrompt", () => {
     expect(prompt).toContain("PLAN.md");
     const example = prompt.slice(prompt.indexOf("## Section name"), prompt.indexOf("For each step"));
     const step = parsePlan(example).steps[0];
-    expect(step).toMatchObject({ number: "1", title: "Step title", model: "claude-opus-5-5" });
+    expect(step).toMatchObject({ number: "1", title: "Step title", model: "claude-opus-5-6" });
     expect(step.details).toHaveLength(2);
   });
 });

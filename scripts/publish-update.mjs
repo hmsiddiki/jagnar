@@ -470,15 +470,26 @@ async function releaseCheck(root) {
   } catch {
     console.warn("(The newest Claude Code version could not be looked up; going on.)");
   }
-  // The models the installed Claude Code knows, by family, against the ones Jagnar offers.
+  // The models the installed Claude Code knows, by family, against Jagnar's built-in fallback table. The window
+  // reads the current models from Claude Code itself, so this only keeps the fallback (no Claude Code answer) and the
+  // prices of new models current.
   try {
     const exe = execSync(process.platform === "win32" ? "where claude" : "command -v claude", { encoding: "utf8" })
       .split(/\r?\n/)[0]
       .trim();
     const text = fs.readFileSync(fs.realpathSync(exe)).toString("latin1");
     const known = new Set(text.match(/claude-(fable|opus|sonnet|haiku)-\d+(?:-\d+)?(?![\w.-])/g) ?? []);
-    const providers = fs.readFileSync(path.join(root, "src/lib/agents/providers.ts"), "utf8");
-    const offered = new Set(providers.match(/claude-(fable|opus|sonnet|haiku)-\d+(?:-\d+)?/g) ?? []);
+    const tables = ["src/lib/agents/claudeModels.ts", "src-tauri/src/claude_models.rs"];
+    const offeredIn = tables.map(
+      (f) =>
+        new Set(
+          // Test data after the Rust file's tests marker is not the table.
+          fs
+            .readFileSync(path.join(root, f), "utf8")
+            .split("#[cfg(test)]")[0]
+            .match(/claude-(fable|opus|sonnet|haiku)-\d+(?:-\d+)?/g) ?? [],
+        ),
+    );
     const ver = (id) => id.split("-").slice(2).map(Number);
     const newer = (x, y) => {
       const [a, b] = [ver(x), ver(y)];
@@ -490,11 +501,13 @@ async function releaseCheck(root) {
       const best = (set) =>
         [...set].filter((m) => m.startsWith(`claude-${family}-`)).reduce((t, m) => (!t || newer(m, t) ? m : t), "");
       const k = best(known);
-      const o = best(offered);
-      if (k && (!o || newer(k, o)))
-        problems.push(
-          `Claude Code knows ${k}, but Jagnar offers ${o || "no " + family + " model"}: add it to src/lib/agents/providers.ts (and the knowledge file).`,
-        );
+      offeredIn.forEach((offered, i) => {
+        const o = best(offered);
+        if (k && (!o || newer(k, o)))
+          problems.push(
+            `Claude Code knows ${k}, but the built-in table in ${tables[i]} has ${o || "no " + family + " model"}: add its row (id, name, price) there and in the knowledge release's claude-models.json.`,
+          );
+      });
     }
   } catch {
     console.warn("(Claude Code's models could not be read; going on.)");

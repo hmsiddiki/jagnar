@@ -18,6 +18,7 @@ pub mod chat_compact;
 pub mod chat_handover;
 pub mod chat_limit_wait;
 pub mod checks;
+pub mod claude_models;
 pub mod claude_update;
 pub mod compress;
 pub mod compress_proxy;

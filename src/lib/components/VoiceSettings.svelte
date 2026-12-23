@@ -38,6 +38,8 @@
   import { TALKER_NAMES } from "$lib/voiceFallback";
   import { PROJECT_MODEL_PICKS, projectModelsOf } from "$lib/voiceStudy";
   import { gradeWords } from "$lib/voiceStrength";
+  import { CLAUDE_CODE } from "$lib/agents/providers";
+  import { claudeTalkChoices } from "$lib/agents/claudeModels";
   import { PERSONALITIES, type Personality } from "$lib/voiceMood";
 
   // Teach it my voice: the user says "Hey Jagnar" five times (close, and from where they sit); how the listener writes
@@ -668,6 +670,26 @@
             placeholder={CLOUDFLARE_TALK}
             onchange={(e) => set({ cf_model: e.currentTarget.value.trim() })}
           />
+        </div>
+      {/if}
+      {#if s.thinker === "claude" || thinkers?.claude}
+        <div class="row">
+          <span>
+            <strong>Claude model</strong>
+            <span class="muted"
+              >The model the paid agent talks with when it is the voice's talker. Automatic: Claude Code's quick model.
+              A cheaper one costs less per turn; Jagnar never switches it by itself.</span
+            >
+          </span>
+          <select value={s.claude_talk_model ?? ""} onchange={(e) => set({ claude_talk_model: e.currentTarget.value })}>
+            <option value="">Automatic (Claude Code's quick model)</option>
+            {#each claudeTalkChoices([...CLAUDE_CODE.models, ...(CLAUDE_CODE.moreModels ?? [])]) as c (c.id)}
+              <option value={c.id}>{c.label}</option>
+            {/each}
+            {#if s.claude_talk_model && ![...CLAUDE_CODE.models, ...(CLAUDE_CODE.moreModels ?? [])].some((m) => m.id === s.claude_talk_model)}
+              <option value={s.claude_talk_model}>{s.claude_talk_model} (no longer offered)</option>
+            {/if}
+          </select>
         </div>
       {/if}
       {#if s.thinker === "nemotron" && thinkers && !thinkers.nvidiaKey}

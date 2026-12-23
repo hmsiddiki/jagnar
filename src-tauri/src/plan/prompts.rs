@@ -1,13 +1,11 @@
 //! The request Jagnar prepares when the user asks the agent to write a task list Jagnar can read (ported from
 //! `src/lib/plan/prompts.ts`).
 
-/// Claude Code's models, strongest first (as in `src/lib/agents/providers.ts`).
-pub const CLAUDE_CODE_MODELS: [&str; 4] = [
-    "claude-fable-5-2",
-    "claude-opus-5-5",
-    "claude-sonnet-5-5",
-    "claude-haiku-5-5",
-];
+/// Claude Code's current models, strongest first: what the installed Claude Code offers (its kept answer, see
+/// `claude_models.rs`), else the built-in ids. No Jagnar update is needed for a new model.
+pub fn claude_code_models() -> Vec<String> {
+    crate::claude_models::family_ids()
+}
 
 /// The task-list request for a file, with the agent's models (strongest first) to choose from.
 pub fn task_list_prompt(file: &str, models: &[&str]) -> String {
@@ -44,15 +42,17 @@ mod tests {
 
     #[test]
     fn names_the_file_and_shows_a_step_format() {
-        let p = task_list_prompt("PLAN.md", &CLAUDE_CODE_MODELS);
+        let ids = claude_code_models();
+        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let p = task_list_prompt("PLAN.md", &refs);
         assert!(p.contains("PLAN.md"));
-        assert!(p.contains("  - Model: claude-opus-5-5"));
+        assert!(p.contains("  - Model: claude-opus-5-6"));
         // The example step is one Jagnar itself can read.
         let example = &p[p.find("## Section name").unwrap()..p.find("For each step").unwrap()];
         let step = &crate::plan::tasklist::parse_plan(example).steps[0];
         assert_eq!(step.number.as_deref(), Some("1"));
         assert_eq!(step.title, "Step title");
-        assert_eq!(step.model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(step.model.as_deref(), Some("claude-opus-5-6"));
         assert_eq!(step.details.len(), 2);
     }
 }

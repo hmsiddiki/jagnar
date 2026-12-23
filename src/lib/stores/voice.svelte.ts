@@ -153,6 +153,9 @@ export type VoiceSettings = {
   talk_model?: string;
   /** PLAN-VOICE-HANDS 11: the Cloudflare Workers AI model "cloudflare" talks with ("" = CLOUDFLARE_TALK). */
   cf_model?: string;
+  /** The Claude model "claude" talks with through Claude Code ("" = Claude Code's quick model, as before). Offered in
+   * Settings, Voice; never switched by Jagnar itself. */
+  claude_talk_model?: string;
   /** Where real jobs go: "auto" (the paid agent when there is one and its limit allows, else a free agent the user
    * set up), "paid", "free", or "same" (all on the voice's own model). */
   worker?: Worker;
@@ -2044,6 +2047,7 @@ class Voice {
     if (t === "gemini") return GEMINI_TALK;
     if (t === "local") return this.#localModel();
     if (t === "free") return this.lastFreeModel;
+    if (t === "claude") return this.status?.settings.claude_talk_model?.trim() || "";
     return "";
   }
 

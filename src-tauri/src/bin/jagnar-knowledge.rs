@@ -7,8 +7,9 @@
 //! jagnar-knowledge verify <knowledge.json>   checks <knowledge.json>.sig against the key built into Jagnar
 //!
 //! The jagnar-brain folder: `release.json` (`{"version": 3, "note": "what is new"}`), `data/guides.json`,
-//! `data/free-providers.json`, `data/local-models.json`, `data/model-notes.json` (each `{"needs": "0.1.60",
-//! "checkedOn": "2026-11-30", "items": [...]}`, any may be missing) and `responses/*.json` (each `{"needs", "items"}`;
+//! `data/free-providers.json`, `data/local-models.json`, `data/model-notes.json`, `data/claude-models.json` (each
+//! `{"needs": "0.1.60", "checkedOn": "2026-11-30", "items": [...]}`, any may be missing) and `responses/*.json`
+//! (each `{"needs", "items"}`;
 //! all put together into one part that needs the highest of their versions).
 
 use jagnar_lib::{knowledge, knowledge_pack};
@@ -64,6 +65,7 @@ fn build(dir: &Path, out: &Path) -> Result<(), String> {
         ("local-models.json", "localModels"),
         ("model-notes.json", "modelNotes"),
         ("model-strength.json", "modelStrength"),
+        ("claude-models.json", "claudeModels"),
     ] {
         let path = dir.join("data").join(file);
         if path.exists() {

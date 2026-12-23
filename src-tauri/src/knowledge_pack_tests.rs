@@ -273,3 +273,50 @@ fn a_kept_release_clears_older_knowledge_lines_and_keeps_its_own() {
         "the old line went, the new one stays"
     );
 }
+
+#[test]
+fn claude_model_rows_are_checked_and_read() {
+    let with = |items: Value| {
+        release(
+            4,
+            json!({"claudeModels": {"needs": "0.1.60", "checkedOn": "2026-12-23", "items": items}}),
+        )
+    };
+    let good = json!([
+        {"id": "claude-opus-5-6", "label": "Opus 5.6", "family": "opus", "price": [4, 20], "status": "served"},
+        {"id": "claude-opus-5", "label": "Opus 5", "family": "opus", "price": [5, 25], "status": "retiring",
+            "retires": "2027-02-01"},
+        {"id": "claude-fable-5", "label": "Fable 5", "family": "fable", "price": [10, 50], "status": "retired"},
+    ]);
+    let p = parse(&with(good.clone()), "0.1.60").unwrap();
+    let rows = p.claude_models();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[1].retires, "2027-02-01");
+    assert_eq!(rows[2].status, "retired");
+    assert_eq!(p.summary(), "3 Claude models");
+    // A row without a status is served.
+    let p = parse(
+        &with(json!([{"id": "claude-x-1", "label": "X 1", "family": "x", "price": [1, 2]}])),
+        "0.1.60",
+    )
+    .unwrap();
+    assert_eq!(p.claude_models()[0].status, "served");
+
+    let bad = |what: &str, change: &dyn Fn(&mut Value)| {
+        let mut items = good.clone();
+        change(&mut items);
+        let e = parse(&with(items), "0.1.60").unwrap_err();
+        assert!(e.contains(what), "{what}: {e}");
+    };
+    bad("status", &|i| i[0]["status"] = json!("gone"));
+    bad("price", &|i| i[0]["price"] = json!([4]));
+    bad("price", &|i| i[0]["price"] = json!([-1, 2]));
+    bad("family", &|i| i[0]["family"] = json!("Opus"));
+    bad("label", &|i| i[0]["label"] = json!(""));
+    bad("retires", &|i| i[1]["retires"] = json!("soon"));
+    bad("twice", &|i| {
+        let one = i[0].clone();
+        i.as_array_mut().unwrap().push(one)
+    });
+    bad("bad name", &|i| i[0]["id"] = json!("claude opus"));
+}
