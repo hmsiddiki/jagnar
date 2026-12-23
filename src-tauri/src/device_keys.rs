@@ -81,6 +81,16 @@ impl DeviceKeys {
         Self::new().expect("test key")
     }
 
+    /// Tests: this pair's signing key with `other`'s sealing key (a device that got hold of another's sealing key
+    /// but not its signing key).
+    #[cfg(test)]
+    pub fn with_seal_of(&self, other: &DeviceKeys) -> Self {
+        Self {
+            sign: self.sign.clone(),
+            seal: other.seal.clone(),
+        }
+    }
+
     /// The key a link between this device and `peer` (its sealing key, base64) is sealed with, for one purpose
     /// (`context`). Both sides get the same key: the two public keys go in sorted.
     pub fn link_key(&self, peer: &str, context: &[u8]) -> Result<[u8; 32], String> {

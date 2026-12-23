@@ -985,6 +985,7 @@ pub fn open_session(p: &Paired) -> Result<Conversation, String> {
         pairing: p.pairing.clone(),
         nonce: b64(&nonce),
         session: 0,
+        device: String::new(),
     })?;
     match link.wait(30, |m| matches!(m, Msg::Accept { .. } | Msg::Reject { .. }))? {
         Msg::Accept {
@@ -1063,6 +1064,178 @@ impl Conversation {
 
     pub fn close(&mut self) {
         self.sender().close();
+    }
+}
+
+// Links between devices of one Jagnar account (PLAN-ACCOUNT-DEVICES 6) -------------------------------------------------
+//
+// Two devices of the same account need no pairing: each has its own device keys (device_keys.rs) and trusts the other's
+// signing key through the approvals (device_trust.rs). The app asks the relay for the other device by its signing key
+// (the relay knows which master proved that key, DeviceHello), with `pairing` set to ACCOUNT followed by its own
+// signing key. Both sides seal the session with a key from their two sealing keys (link_key) and both random values,
+// so the relay passes only sealed text. Before any line passes, each side's first line is its proof: its signature of
+// both random values and both signing keys, checked against the key it trusts. A device that is not trusted, not on
+// the account's list, or cannot sign as the key it names is refused. Paired machines keep the pairing key road as it
+// was; an older relay or master answers an account device "not online" or "not paired" and nothing else changes.
+
+/// The `pairing` of a Connect from a device of the same account: this, then its signing key.
+pub const ACCOUNT: &str = "account:";
+/// The first sealed line each way on an account link: the proof, then the signature (base64).
+#[cfg(not(phone_core))]
+const PROOF: &str = "\u{2}proof ";
+/// The master's line once the other device's proof checked out: the link is open from here on.
+#[cfg(not(phone_core))]
+const PROVEN: &str = "\u{2}proven";
+/// What the account link's key is made for (link_key's context).
+#[cfg(not(phone_core))]
+const LINK_CONTEXT: &[u8] = b"jagnar account link v1";
+
+/// What a side signs to prove it holds its signing key on this session: its role, both random values (as sent) and
+/// both signing keys, so a proof is good for one session, one direction and one pair of devices only.
+#[cfg(not(phone_core))]
+fn proof_message(
+    role: &str,
+    handler_nonce: &str,
+    master_nonce: &str,
+    signer: &str,
+    peer: &str,
+) -> String {
+    format!("jagnar-account-link-v1\n{role}\n{handler_nonce}\n{master_nonce}\n{signer}\n{peer}")
+}
+
+/// Whether `line` is `signer`'s proof for this session.
+#[cfg(not(phone_core))]
+fn proof_checks(line: &[u8], role: &str, hn: &str, mn: &str, signer: &str, peer: &str) -> bool {
+    line.strip_prefix(PROOF.as_bytes())
+        .and_then(|sig| std::str::from_utf8(sig).ok())
+        .is_some_and(|sig| {
+            crate::device_keys::verify(
+                signer,
+                proof_message(role, hn, mn, signer, peer).as_bytes(),
+                sig.trim(),
+            )
+        })
+}
+
+/// Opens a sealed session with another device of this account through `relay`: `peer_sign` and `peer_seal` are its
+/// public keys as this device trusts them (device_trust.rs `Trust::peer`). Answers once the other device proved its
+/// signing key; the conversation then carries the same lines as a paired session.
+#[cfg(not(phone_core))]
+pub fn open_account_session(
+    relay: &str,
+    keys: &crate::device_keys::DeviceKeys,
+    peer_sign: &str,
+    peer_seal: &str,
+) -> Result<Conversation, String> {
+    open_account_as(relay, keys, &keys.public().sign_key, peer_sign, peer_seal)
+}
+
+/// The same, naming itself as `me` (tests: a device that names a key it does not hold).
+#[cfg(not(phone_core))]
+fn open_account_as(
+    relay: &str,
+    keys: &crate::device_keys::DeviceKeys,
+    me: &str,
+    peer_sign: &str,
+    peer_seal: &str,
+) -> Result<Conversation, String> {
+    if peer_sign.is_empty() || peer_sign == me {
+        return Err("That is not another device of this account.".into());
+    }
+    let key = keys.link_key(peer_seal, LINK_CONTEXT)?;
+    let mut link = Link::connect(relay)?;
+    let nonce = random_bytes::<16>()?;
+    let hn = b64(&nonce);
+    link.send(&Msg::Connect {
+        master_id: String::new(),
+        pairing: format!("{ACCOUNT}{me}"),
+        nonce: hn.clone(),
+        session: 0,
+        device: peer_sign.to_string(),
+    })?;
+    let (session, mn) =
+        match link.wait(30, |m| matches!(m, Msg::Accept { .. } | Msg::Reject { .. }))? {
+            Msg::Accept { session, nonce, .. } => (session, nonce),
+            Msg::Reject { reason, .. } => return Err(reason),
+            _ => unreachable!(),
+        };
+    let crypto = Session::new(&key, &nonce, &unb64(&mn)?, false)?;
+    let mut c = Conversation {
+        link,
+        session,
+        crypto: Arc::new(Mutex::new(crypto)),
+        joiner: Joiner::default(),
+        packing: Arc::default(),
+    };
+    let sig = keys.sign(proof_message("handler", &hn, &mn, me, peer_sign).as_bytes());
+    c.send_line(&format!("{PROOF}{sig}"))?;
+    // The other device's proof comes first, then its word that this device's proof checked out; nothing else is
+    // taken before them.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut proven = false;
+    loop {
+        if Instant::now() > deadline {
+            c.close();
+            return Err("The other device did not prove who it is in time.".into());
+        }
+        let line = c
+            .poll_line()
+            .map_err(|_| "The other device refused the link.".to_string())?;
+        let Some(line) = line else { continue };
+        if !proven {
+            if !proof_checks(line.as_bytes(), "master", &hn, &mn, peer_sign, me) {
+                c.close();
+                return Err(
+                    "The other device could not prove it is the device you approved.".into(),
+                );
+            }
+            proven = true;
+        } else if line == PROVEN {
+            break;
+        } else {
+            c.close();
+            return Err("The other device did not open the link.".into());
+        }
+    }
+    // S4: asks whether the other device unpacks long lines (as for a paired session).
+    c.send_line(PACK_PROBE)?;
+    Ok(c)
+}
+
+/// PLAN-ACCOUNT-DEVICES 6, for the window's list of account devices (step 5): opens a sealed session with the device
+/// `device` of this account (its id on the account, `s-…`, or its signing key) through `relay`. Refused unless this
+/// device is signed in to the account (its trust in `dir` is for `keys`) and `device` is trusted and on the account's
+/// list.
+#[cfg(not(phone_core))]
+pub fn open_account_device(
+    dir: &Path,
+    relay: &str,
+    keys: &crate::device_keys::DeviceKeys,
+    device: &str,
+) -> Result<Conversation, String> {
+    let trust = crate::device_trust::Trust::read(dir);
+    if trust.uid.is_empty() || trust.me != keys.public().sign_key {
+        return Err("This device is not signed in to a Jagnar account yet.".into());
+    }
+    let (sign, known) = trust
+        .peer_named(device)
+        .ok_or("That device is not one of your approved devices on this account.")?;
+    open_account_session(relay, keys, &sign, &known.seal)
+}
+
+/// The master's wait for an account device's proof: who it must be and the session's random values.
+#[cfg(not(phone_core))]
+struct Proof {
+    peer: String,
+    me: String,
+    hn: String,
+    mn: String,
+}
+
+#[cfg(not(phone_core))]
+impl Proof {
+    fn checks(&self, line: &[u8]) -> bool {
+        proof_checks(line, "handler", &self.hn, &self.mn, &self.peer, &self.me)
     }
 }
 
@@ -1172,6 +1345,8 @@ struct LiveSession {
     pairing: String,
     key: [u8; 32],
     direct: crate::direct::Slot,
+    /// PLAN-ACCOUNT-DEVICES 6: an account device's session waits for its proof; no line passes before it.
+    proof: Option<Proof>,
 }
 
 /// PLAN-ACCOUNT-DEVICES 1: the app's line in a new relay session that joins it to the session it had before (the
@@ -1255,13 +1430,20 @@ pub struct RelayMaster {
     watching: AtomicBool,
     /// Itself, for the sessions' readers (a phone's push token is kept by the link that carried it).
     me: std::sync::Weak<RelayMaster>,
+    /// PLAN-ACCOUNT-DEVICES 6: this device's keys when not the process's own (tests run several devices at once).
+    keys: Mutex<Option<Arc<crate::device_keys::DeviceKeys>>>,
+    /// The device key the relay was told on the current link (DeviceHello), empty before.
+    told_key: Mutex<String>,
 }
 
 #[cfg(not(phone_core))]
 impl crate::direct::Sessions for RelayMaster {
     fn attach(&self, session: u64, pairing: &str) -> Option<crate::direct::Attach> {
         let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let live = i.sessions.get(&session).filter(|s| s.pairing == pairing)?;
+        let live = i
+            .sessions
+            .get(&session)
+            .filter(|s| s.pairing == pairing && s.proof.is_none())?;
         let (me, slot) = (self.me.clone(), live.direct.clone());
         Some(crate::direct::Attach {
             key: live.key,
@@ -1453,7 +1635,77 @@ impl RelayMaster {
             direct_port: Mutex::new(None),
             watching: AtomicBool::new(false),
             me: me.clone(),
+            keys: Mutex::default(),
+            told_key: Mutex::default(),
         })
+    }
+
+    /// Tests: this master is the device with `keys`.
+    #[cfg(test)]
+    pub fn use_device_keys(&self, keys: Arc<crate::device_keys::DeviceKeys>) {
+        *self.keys.lock().unwrap_or_else(|e| e.into_inner()) = Some(keys);
+    }
+
+    /// The data folder (relay.json's, where device-trust.json is too).
+    fn dir(&self) -> &Path {
+        self.file.parent().unwrap_or(Path::new("."))
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 6: this device's keys, only once it signed in to an account (its trust names its key), so
+    /// a master that never signed in makes no key for this.
+    fn device_keys(&self) -> Option<Arc<crate::device_keys::DeviceKeys>> {
+        let keys = match self.keys.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            Some(k) => k,
+            None => {
+                if crate::device_trust::Trust::read(self.dir()).me.is_empty() {
+                    return None;
+                }
+                crate::device_keys::this_device().ok()?
+            }
+        };
+        let trust = crate::device_trust::Trust::read(self.dir());
+        (trust.me == keys.public().sign_key).then_some(keys)
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 6: tells the relay this device's signing key (signed for this master's relay id), so the
+    /// account's other devices can ask for it by that key. Once per link and key; called after each look at the
+    /// account's devices too (a device that signed in while connected).
+    pub fn announce_device(&self) {
+        let Some(keys) = self.device_keys() else {
+            return;
+        };
+        let (id, connected) = {
+            let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            (i.config.master_id.clone(), i.connected)
+        };
+        let key = keys.public().sign_key;
+        let mut told = self.told_key.lock().unwrap_or_else(|e| e.into_inner());
+        if !connected || id.is_empty() || *told == key {
+            return;
+        }
+        let proof = keys.sign(crate::relay::device_hello_message(&id).as_bytes());
+        if self
+            .send(Msg::DeviceHello {
+                key: key.clone(),
+                proof,
+            })
+            .is_ok()
+        {
+            *told = key;
+        }
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 6, for the window's list (step 5): opens a sealed session with the account device `device`
+    /// (its id on the account or its signing key) through this computer's relay. See `open_account_device`.
+    pub fn open_account_device(&self, device: &str) -> Result<Conversation, String> {
+        let keys = self
+            .device_keys()
+            .ok_or("This device is not signed in to a Jagnar account yet.")?;
+        let relay = {
+            let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            check_relay_url(&i.config.relay)?
+        };
+        open_account_device(self.dir(), &relay, &keys, device)
     }
 
     /// S3: listens for direct links the first time remote access is on (tests take any free port).
@@ -1786,7 +2038,15 @@ impl RelayMaster {
                     let c = i.config.clone();
                     drop(i);
                     self.save(&c);
+                } else {
+                    drop(i);
                 }
+                // A new link: the relay knows no device key for it yet.
+                self.told_key
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear();
+                self.announce_device();
             }
             Msg::Error { message } => {
                 self.inner.lock().unwrap_or_else(|e| e.into_inner()).error = message;
@@ -1872,8 +2132,12 @@ impl RelayMaster {
                 pairing,
                 nonce,
                 session,
+                device,
                 ..
             } => {
+                if let Some(peer) = pairing.strip_prefix(ACCOUNT) {
+                    return self.account_connect(peer, &device, &nonce, session, tx, master);
+                }
                 let device = {
                     let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                     i.config
@@ -1894,72 +2158,16 @@ impl RelayMaster {
                     None => return Ok(()),
                 };
                 let mine = random_bytes::<16>()?;
-                let crypto = Arc::new(Mutex::new(Session::new(
-                    &key,
-                    &unb64(&nonce)?,
-                    &mine,
-                    true,
-                )?));
-                let (input, rx) = channel::<Vec<u8>>();
-                let route = Arc::new(Mutex::new(RelayRoute {
+                let crypto = Session::new(&key, &unb64(&nonce)?, &mine, true)?;
+                self.start_session(
                     session,
+                    (&device.name, &device.pairing),
+                    key,
                     crypto,
-                    outbox: tx.clone(),
-                    packing: Arc::new(AtomicBool::new(false)),
-                    up: true,
-                }));
-                let direct = crate::direct::Slot::default();
-                let out: Arc<Mutex<Box<dyn Write + Send>>> =
-                    Arc::new(Mutex::new(Box::new(SealingWriter {
-                        route: route.clone(),
-                        pending: Vec::new(),
-                        direct: direct.clone(),
-                    })));
-                let before = self
-                    .inner
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .sessions
-                    .insert(
-                        session,
-                        LiveSession {
-                            device: device.name.clone(),
-                            since: now_secs(),
-                            input,
-                            route,
-                            joiner: Joiner::default(),
-                            out: out.clone(),
-                            pairing: device.pairing.clone(),
-                            key,
-                            direct,
-                        },
-                    );
-                // A session the relay forgot, carried on by its direct link, under an id the relay now gives again.
-                if let Some(old) = before {
-                    old.end();
-                }
-                self.log(&device.name, "connected");
-                let _ = tx.send(Msg::Accept {
-                    session,
-                    nonce: b64(&mine),
-                    direct: None,
-                });
-                let master = master.clone();
-                let pairing = device.pairing.clone();
-                let relay = self.me.clone();
-                std::thread::spawn(move || {
-                    let reader = std::io::BufReader::new(ChannelReader {
-                        rx,
-                        buf: Vec::new(),
-                        pos: 0,
-                        on_push: Box::new(move |token| {
-                            if let Some(r) = relay.upgrade() {
-                                r.set_push(&pairing, token);
-                            }
-                        }),
-                    });
-                    crate::master::handle_connection(master, reader, out);
-                });
+                    (&mine, None),
+                    tx,
+                    master,
+                );
             }
             Msg::Data {
                 session,
@@ -1985,6 +2193,35 @@ impl RelayMaster {
                         Some(l) if l != PACK_PROBE.as_bytes() => unpack(l).map(Some),
                         other => Ok(other),
                     });
+                // PLAN-ACCOUNT-DEVICES 6: an account device's first line is its proof; anything else ends the session.
+                if let Some(p) = live.proof.as_ref() {
+                    match &plain {
+                        Ok(None) => return Ok(()),
+                        Ok(Some(line)) if p.checks(line) => {
+                            live.proof = None;
+                            let device = live.device.clone();
+                            let out = live.out.clone();
+                            drop(i);
+                            let _ = out
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .write_all(format!("{PROVEN}\n").as_bytes());
+                            self.note(&format!("{device}: an account device proved its key"));
+                            return Ok(());
+                        }
+                        _ => {
+                            let device = live.device.clone();
+                            if let Some(l) = i.sessions.remove(&session) {
+                                l.end();
+                            }
+                            drop(i);
+                            let _ = tx.send(Msg::Close { session });
+                            self.note(&format!("{device}: refused, its proof did not check out"));
+                            self.log(&device, "refused: not proven");
+                            return Ok(());
+                        }
+                    }
+                }
                 match plain {
                     // S3: the app asks for a direct road; answered (sealed, over the relay) when this master has one.
                     Ok(Some(line)) if line == crate::direct::ASK.as_bytes() => {
@@ -2086,6 +2323,159 @@ impl RelayMaster {
             }
             _ => {}
         }
+        Ok(())
+    }
+
+    /// Opens a session the relay asked for: `who` is the device's name and pairing, `key` the key its direct link
+    /// uses, `crypto` its sealing; `mine` is this side's random value (sent in the Accept) and `proof` what an account
+    /// device must prove first (this side's own proof line, sent right after the Accept, and the wait for the other's).
+    #[allow(clippy::too_many_arguments)]
+    fn start_session(
+        &self,
+        session: u64,
+        who: (&str, &str),
+        key: [u8; 32],
+        crypto: Session,
+        (mine, proof): (&[u8], Option<(Proof, String)>),
+        tx: &Sender<Msg>,
+        master: &Arc<crate::master::Master>,
+    ) {
+        let (name, pairing) = who;
+        let (input, rx) = channel::<Vec<u8>>();
+        let route = Arc::new(Mutex::new(RelayRoute {
+            session,
+            crypto: Arc::new(Mutex::new(crypto)),
+            outbox: tx.clone(),
+            packing: Arc::new(AtomicBool::new(false)),
+            up: true,
+        }));
+        let direct = crate::direct::Slot::default();
+        let out: Arc<Mutex<Box<dyn Write + Send>>> =
+            Arc::new(Mutex::new(Box::new(SealingWriter {
+                route: route.clone(),
+                pending: Vec::new(),
+                direct: direct.clone(),
+            })));
+        let (proof, first) = match proof {
+            Some((p, line)) => (Some(p), Some(line)),
+            None => (None, None),
+        };
+        let before = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .sessions
+            .insert(
+                session,
+                LiveSession {
+                    device: name.to_string(),
+                    since: now_secs(),
+                    input,
+                    route,
+                    joiner: Joiner::default(),
+                    out: out.clone(),
+                    pairing: pairing.to_string(),
+                    key,
+                    direct,
+                    proof,
+                },
+            );
+        // A session the relay forgot, carried on by its direct link, under an id the relay now gives again.
+        if let Some(old) = before {
+            old.end();
+        }
+        self.log(name, "connected");
+        let _ = tx.send(Msg::Accept {
+            session,
+            nonce: b64(mine),
+            direct: None,
+        });
+        if let Some(line) = first {
+            let _ = out
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .write_all(format!("{line}\n").as_bytes());
+        }
+        let master = master.clone();
+        let pairing = pairing.to_string();
+        let relay = self.me.clone();
+        std::thread::spawn(move || {
+            let reader = std::io::BufReader::new(ChannelReader {
+                rx,
+                buf: Vec::new(),
+                pos: 0,
+                on_push: Box::new(move |token| {
+                    if let Some(r) = relay.upgrade() {
+                        r.set_push(&pairing, token);
+                    }
+                }),
+            });
+            crate::master::handle_connection(master, reader, out);
+        });
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 6: a device of this account asks for a session (`peer` its signing key, `asked` the key it
+    /// asked the relay for). Refused unless this device is signed in, was the one asked for, and trusts `peer` as a
+    /// device on the account's list; the session is sealed with the two devices' sealing keys, and nothing passes
+    /// until `peer` proved its signing key.
+    fn account_connect(
+        &self,
+        peer: &str,
+        asked: &str,
+        nonce: &str,
+        session: u64,
+        tx: &Sender<Msg>,
+        master: &Arc<crate::master::Master>,
+    ) -> Result<(), String> {
+        let reject = |reason: &str| {
+            let _ = tx.send(Msg::Reject {
+                session,
+                reason: reason.into(),
+            });
+            Ok(())
+        };
+        let Some(keys) = self.device_keys() else {
+            return reject("That computer is not signed in to a Jagnar account.");
+        };
+        let me = keys.public().sign_key;
+        if !asked.is_empty() && asked != me {
+            return reject("That computer is another device now.");
+        }
+        let trust = crate::device_trust::Trust::read(self.dir());
+        let Some(known) = trust.peer(peer).cloned() else {
+            self.note("refused a device that is not an approved device of this account");
+            return reject("This device is not an approved device of that computer's account.");
+        };
+        let Ok(key) = keys.link_key(&known.seal, LINK_CONTEXT) else {
+            return reject("This device's sealing key cannot be used.");
+        };
+        let Ok(theirs) = unb64(nonce) else {
+            return reject("Bad message.");
+        };
+        let mine = random_bytes::<16>()?;
+        let mn = b64(&mine);
+        let crypto = Session::new(&key, &theirs, &mine, true)?;
+        let sig = keys.sign(proof_message("master", nonce, &mn, &me, peer).as_bytes());
+        let name = if known.name.is_empty() {
+            "A device of this account".to_string()
+        } else {
+            known.name.clone()
+        };
+        let wait = Proof {
+            peer: peer.to_string(),
+            me,
+            hn: nonce.to_string(),
+            mn,
+        };
+        self.start_session(
+            session,
+            (&name, &format!("{ACCOUNT}{peer}")),
+            key,
+            crypto,
+            (&mine, Some((wait, format!("{PROOF}{sig}")))),
+            tx,
+            master,
+        );
         Ok(())
     }
 
@@ -3496,5 +3886,211 @@ mod tests {
         // A short line stays one message, as before.
         assert_eq!(seal_line(&mut send, 9, b"{}", true).unwrap().len(), 1);
         assert_eq!(seal_line(&mut send, 9, b"", true).unwrap().len(), 1);
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 6: two devices of one account (Zorin approved itself, Zorin approved the Mac) link through a
+    /// relay with no pairing, by their device keys, and real commands pass sealed; the relay is handed nothing
+    /// readable. A device of another account, a signed-in device nobody approved, a device that holds the Mac's
+    /// sealing key but not its signing key, and a first line that is not a proof are all refused; a paired device
+    /// still works beside them.
+    #[test]
+    fn account_devices_link_by_their_keys_and_strangers_are_refused() {
+        use crate::device_keys::DeviceKeys;
+        use crate::device_trust::{By, Row, Trust, look, sign_approval};
+        let (relay, server) = crate::relay_server::start_local_relay(
+            crate::relay_wire::PING_EVERY,
+            crate::relay_wire::SILENT,
+        )
+        .unwrap();
+        let uid = "7";
+        let zorin = Arc::new(DeviceKeys::for_test());
+        let mac = Arc::new(DeviceKeys::for_test());
+        let fresh = DeviceKeys::for_test();
+        let other = DeviceKeys::for_test();
+        let row = |id: &str, name: &str, k: &DeviceKeys, by: Option<&DeviceKeys>| {
+            let p = k.public();
+            let mut r = Row {
+                id: id.into(),
+                name: name.into(),
+                sign_key: p.sign_key,
+                seal_key: p.seal_key,
+                approved_by: None,
+                approved_at: 0,
+                this: false,
+            };
+            if let Some(by) = by {
+                r.approved_at = 100;
+                r.approved_by = Some(By {
+                    device: String::new(),
+                    key: by.public().sign_key,
+                    signature: sign_approval(by, uid, &r, 100),
+                });
+            }
+            r
+        };
+        let list = vec![
+            row("s-1", "Zorin", &zorin, Some(&zorin)),
+            row("s-2", "Mac", &mac, Some(&zorin)),
+            row("s-3", "Fresh", &fresh, None),
+        ];
+        let trust_of = |dir: &Path, k: &DeviceKeys, uid: &str, rows: &[Row]| {
+            let me = k.public().sign_key;
+            let rows: Vec<Row> = rows
+                .iter()
+                .cloned()
+                .map(|mut r| {
+                    r.this = r.sign_key == me;
+                    r
+                })
+                .collect();
+            let mut t = Trust {
+                me,
+                uid: uid.into(),
+                ..Default::default()
+            };
+            look(&mut t, &rows);
+            t.write(dir).unwrap();
+            t
+        };
+        let zorin_dir = tempfile::tempdir().unwrap();
+        let mac_dir = tempfile::tempdir().unwrap();
+        let other_dir = tempfile::tempdir().unwrap();
+        let zt = trust_of(zorin_dir.path(), &zorin, uid, &list);
+        assert!(zt.peer(&mac.public().sign_key).is_some());
+        assert!(zt.peer(&fresh.public().sign_key).is_none());
+        trust_of(mac_dir.path(), &mac, uid, &list);
+        trust_of(
+            other_dir.path(),
+            &other,
+            "99",
+            &[row("s-9", "Other", &other, Some(&other))],
+        );
+
+        let project = tempfile::Builder::new()
+            .prefix("plainmarker")
+            .tempdir()
+            .unwrap();
+        let master = crate::master::Master::open(zorin_dir.path())
+            .unwrap()
+            .shared();
+        let rm = RelayMaster::open(zorin_dir.path());
+        rm.use_device_keys(zorin.clone());
+        rm.configure(&relay, "Zorin", true, master.clone()).unwrap();
+        let (zsign, zseal) = (zorin.public().sign_key, zorin.public().seal_key);
+
+        // The Mac opens Zorin by its id on the account (Zorin's key reaches the relay just after its welcome).
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut c = loop {
+            match open_account_device(mac_dir.path(), &relay, &mac, "s-1") {
+                Ok(c) => break c,
+                Err(e) => {
+                    assert!(Instant::now() < deadline, "no account link: {e}");
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        };
+        c.send_line(&serde_json::json!({"id": 1, "cmd": "projects_add", "args": {"path": project.path().to_string_lossy()}}).to_string())
+            .unwrap();
+        let mut answer = None;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while answer.is_none() && Instant::now() < deadline {
+            answer = c.poll_line().unwrap();
+        }
+        let v: serde_json::Value = serde_json::from_str(&answer.unwrap()).unwrap();
+        assert_eq!(v["id"], 1);
+        assert!(v["ok"]["id"].is_string(), "{v}");
+        assert!(v.to_string().contains("plainmarker"), "{v}");
+        assert!(
+            rm.activity()
+                .iter()
+                .any(|a| a.device == "Mac" && a.what == "projects_add")
+        );
+        assert_eq!(rm.status().sessions.len(), 1);
+        // By its signing key works the same.
+        let mut by_key = open_account_device(mac_dir.path(), &relay, &mac, &zsign).unwrap();
+        by_key.close();
+
+        // A device of another account: its own trust knows no Zorin, and Zorin refuses it when it asks anyway.
+        assert!(open_account_device(other_dir.path(), &relay, &other, "s-1").is_err());
+        assert!(open_account_session(&relay, &other, &zsign, &zseal).is_err());
+        // Signed in but not approved: the Mac will not open it, and Zorin refuses it.
+        assert!(open_account_device(mac_dir.path(), &relay, &mac, "s-3").is_err());
+        assert!(open_account_session(&relay, &fresh, &zsign, &zseal).is_err());
+        // Holds the Mac's sealing key but signs with its own key: the session opens at the relay, the proof fails, and
+        // Zorin ends it before any line passes.
+        let forger = DeviceKeys::for_test().with_seal_of(&mac);
+        let forged = open_account_as(&relay, &forger, &mac.public().sign_key, &zsign, &zseal);
+        assert!(forged.is_err());
+        // A first line that is not a proof: ended too, and the command never reaches the master.
+        {
+            let key = mac.link_key(&zseal, LINK_CONTEXT).unwrap();
+            let mut link = Link::connect(&relay).unwrap();
+            let nonce = random_bytes::<16>().unwrap();
+            link.send(&Msg::Connect {
+                master_id: String::new(),
+                pairing: format!("{ACCOUNT}{}", mac.public().sign_key),
+                nonce: b64(&nonce),
+                session: 0,
+                device: zsign.clone(),
+            })
+            .unwrap();
+            let Msg::Accept {
+                session, nonce: mn, ..
+            } = link.wait(10, |m| matches!(m, Msg::Accept { .. })).unwrap()
+            else {
+                unreachable!()
+            };
+            let crypto = Session::new(&key, &nonce, &unb64(&mn).unwrap(), false).unwrap();
+            let mut bare = Conversation {
+                link,
+                session,
+                crypto: Arc::new(Mutex::new(crypto)),
+                joiner: Joiner::default(),
+                packing: Arc::default(),
+            };
+            bare.send_line(r#"{"id":2,"cmd":"projects_list"}"#).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let ended = loop {
+                match bare.poll_line() {
+                    Err(_) => break true,
+                    Ok(_) if Instant::now() > deadline => break false,
+                    Ok(_) => {}
+                }
+            };
+            assert!(ended, "a session with no proof stayed open");
+        }
+        assert!(
+            !rm.activity().iter().any(|a| a.what == "projects_list"),
+            "a line passed before the proof"
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while rm.status().sessions.len() != 1 {
+            assert!(Instant::now() < deadline, "{:?}", rm.status().sessions);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        // A paired device works beside the account devices, as before.
+        let code = rm.pair_start().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let paired = pair(&relay, &code, "Client PC", "").unwrap();
+        let mut p = open_session(&paired).unwrap();
+        p.send_line(r#"{"id":3,"cmd":"projects_list"}"#).unwrap();
+        let mut answer = None;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while answer.is_none() && Instant::now() < deadline {
+            answer = p.poll_line().unwrap();
+        }
+        assert!(answer.unwrap().contains("plainmarker"));
+
+        // The relay was handed sealed text only: no command, no path, no answer.
+        let seen = server.tap.lock().unwrap().clone();
+        assert!(seen.iter().any(|t| t.contains(r#""t":"data""#)));
+        for t in &seen {
+            assert!(
+                !t.contains("plainmarker") && !t.contains("projects_") && !t.contains("\"cmd\""),
+                "the relay saw: {t}"
+            );
+        }
+        rm.configure(&relay, "Zorin", false, master).unwrap();
     }
 }

@@ -131,6 +131,9 @@ struct State {
     pruned: i64,
     /// Mobile step 11: each master's pushes in the last hour.
     pushes: HashMap<String, Vec<Instant>>,
+    /// PLAN-ACCOUNT-DEVICES 6: device signing keys masters proved (DeviceHello): key -> master id, and back.
+    devices: HashMap<String, String>,
+    device_of: HashMap<String, String>,
 }
 
 /// 24rl F3: one master's use of the relay today.
@@ -176,6 +179,9 @@ pub struct Relay {
     slow_to: u64,
     /// Mobile step 11: the Firebase worker (None: this relay has no Firebase key and pushes nothing).
     pusher: Mutex<Option<std::sync::mpsc::Sender<PushJob>>>,
+    /// Tests: every text message the relay was handed, as it came (to show it never holds anything readable).
+    #[cfg(test)]
+    pub tap: Mutex<Vec<String>>,
 }
 
 /// Mobile step 11: a phone's push token as a master hands it on: plain token characters, of a sane length.
@@ -236,6 +242,8 @@ impl Relay {
             cap: None,
             slow_to: SLOW_TO,
             pusher: Mutex::new(None),
+            #[cfg(test)]
+            tap: Mutex::default(),
         })
     }
 
@@ -524,13 +532,44 @@ impl Relay {
                     reply(&st, handler, Msg::PairDone { handler, ok });
                 }
             }
+            Msg::DeviceHello { key, proof } => {
+                let Some(id) = master_of.clone() else { return };
+                if key.is_empty()
+                    || !crate::device_keys::verify(
+                        &key,
+                        crate::relay::device_hello_message(&id).as_bytes(),
+                        &proof,
+                    )
+                {
+                    return;
+                }
+                if let Some(old) = st.device_of.insert(id.clone(), key.clone())
+                    && old != key
+                    && st.devices.get(&old) == Some(&id)
+                {
+                    st.devices.remove(&old);
+                }
+                // The same key proved by another master id now (the device came back under a new id): the newer one.
+                if let Some(before) = st.devices.insert(key, id.clone())
+                    && before != id
+                {
+                    st.device_of.remove(&before);
+                }
+            }
             Msg::Connect {
                 master_id,
                 pairing,
                 nonce,
+                device,
                 ..
             } => {
                 let session = self.next.fetch_add(1, Ordering::SeqCst);
+                // PLAN-ACCOUNT-DEVICES 6: asked for by its device key, the master that proved that key.
+                let master_id = if master_id.is_empty() && !device.is_empty() {
+                    st.devices.get(&device).cloned().unwrap_or_default()
+                } else {
+                    master_id
+                };
                 if st.masters.contains_key(&master_id) {
                     st.add_session(session, me, &master_id);
                     to_master(
@@ -541,6 +580,7 @@ impl Relay {
                             pairing,
                             nonce,
                             session,
+                            device,
                         },
                     );
                 } else {
@@ -635,6 +675,11 @@ impl Relay {
             && st.masters.get(id).is_some_and(|(c, _)| *c == me)
         {
             st.masters.remove(id);
+            if let Some(key) = st.device_of.remove(id)
+                && st.devices.get(&key) == Some(id)
+            {
+                st.devices.remove(&key);
+            }
         }
         let mine = st.by_conn.remove(&me).unwrap_or_default();
         let mut count = 0;
@@ -726,6 +771,8 @@ impl Relay {
                 got = incoming.next() => match got {
                     Some(Ok(Message::Text(text))) => {
                         heard = Instant::now();
+                        #[cfg(test)]
+                        self.tap.lock().unwrap_or_else(|e| e.into_inner()).push(text.as_str().to_string());
                         if let Ok(msg) = serde_json::from_str::<Msg>(text.as_str()) {
                             // 24rl F3: over its daily cap, a master's messages wait their turn here (this link
                             // reads nothing meanwhile, so its sender is slowed too); at most a few seconds each.
@@ -1264,6 +1311,7 @@ mod tests {
                 pairing: "p".into(),
                 nonce: "n".into(),
                 session: 0,
+                device: String::new(),
             },
         );
         let Some(Msg::Connect { session, .. }) = next(&mut master, 5) else {
@@ -1368,6 +1416,7 @@ mod tests {
                 pairing: "p".into(),
                 nonce: "n".into(),
                 session: 0,
+                device: String::new(),
             },
         );
         assert!(matches!(next(&mut other, 5), Some(Msg::Reject { .. })));
@@ -1488,6 +1537,7 @@ mod tests {
                 pairing: "p".into(),
                 nonce: "n".into(),
                 session: 0,
+                device: String::new(),
             },
         );
         let Some(Msg::Connect { session, .. }) = next(master, 5) else {
@@ -1676,6 +1726,90 @@ mod tests {
         let e = certs.reload_if_changed().unwrap_err();
         assert!(e.contains("could not be read"), "{e}");
         assert!(Arc::ptr_eq(&before, &certs.current()));
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 6: a master is found by its device key only after it signed that key for its own relay id;
+    /// a signature by another key, or one made for another master id, is not taken, and asking for an unknown key is
+    /// answered "not online". A Connect without a device key reads as before.
+    #[test]
+    fn a_master_is_found_by_its_device_key_only_with_a_good_signature() {
+        let (relay, _r) = start_local_relay(PING_EVERY, SILENT).unwrap();
+        let mut master = link(&relay);
+        let (master_id, _) = hello_master(&mut master);
+        let keys = crate::device_keys::DeviceKeys::for_test();
+        let stranger = crate::device_keys::DeviceKeys::for_test();
+        let key = keys.public().sign_key;
+        let ask = |device: &str| {
+            let mut handler = link(&relay);
+            say(
+                &mut handler,
+                &Msg::Connect {
+                    master_id: String::new(),
+                    pairing: "account:x".into(),
+                    nonce: "n".into(),
+                    session: 0,
+                    device: device.into(),
+                },
+            );
+            handler
+        };
+        let refused =
+            |mut handler: Client| matches!(next(&mut handler, 5), Some(Msg::Reject { .. }));
+        // Signed by another key, or for another master id: not taken.
+        for proof in [
+            stranger.sign(crate::relay::device_hello_message(&master_id).as_bytes()),
+            keys.sign(crate::relay::device_hello_message("someone-else").as_bytes()),
+        ] {
+            say(
+                &mut master,
+                &Msg::DeviceHello {
+                    key: key.clone(),
+                    proof,
+                },
+            );
+            assert!(refused(ask(&key)));
+        }
+        assert!(refused(ask("")), "no id and no key: not online");
+        say(
+            &mut master,
+            &Msg::DeviceHello {
+                key: key.clone(),
+                proof: keys.sign(crate::relay::device_hello_message(&master_id).as_bytes()),
+            },
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        let _handler = ask(&key);
+        match next(&mut master, 5) {
+            Some(Msg::Connect {
+                master_id: to,
+                device,
+                pairing,
+                ..
+            }) => {
+                assert_eq!(to, master_id);
+                assert_eq!(device, key);
+                assert_eq!(pairing, "account:x");
+            }
+            other => panic!("the master was not asked: {other:?}"),
+        }
+        // The master leaves: its key is forgotten with it.
+        drop(master);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !refused(ask(&key)) {
+            assert!(Instant::now() < deadline, "the key outlived its master");
+        }
+        // Older relays and masters read a Connect without a device key as before.
+        let plain = text(&Msg::Connect {
+            master_id: "m".into(),
+            pairing: "p".into(),
+            nonce: "n".into(),
+            session: 0,
+            device: String::new(),
+        });
+        assert_eq!(
+            plain,
+            r#"{"t":"connect","master_id":"m","pairing":"p","nonce":"n","session":0}"#
+        );
     }
 
     #[test]

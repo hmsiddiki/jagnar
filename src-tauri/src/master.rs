@@ -3143,13 +3143,16 @@ impl Master {
     /// PLAN-ACCOUNT-DEVICES 4: one look at the account's devices (approve itself when first, cards for new ones).
     /// Not signed in (or no device key): your devices' list is empty.
     pub fn check_account_devices(&self) -> Result<(), String> {
-        match self.with_device_trust(|c| crate::device_trust::check(c).map(|_| ())) {
+        let done = match self.with_device_trust(|c| crate::device_trust::check(c).map(|_| ())) {
             Some(r) => r,
             None => {
                 self.keep_account_list(Vec::new());
                 Ok(())
             }
-        }
+        };
+        // PLAN-ACCOUNT-DEVICES 6: once signed in, the relay learns this device's key (the account's devices find it).
+        self.relay.announce_device();
+        done
     }
 
     /// PLAN-ACCOUNT-DEVICES 5: keeps your devices' list; a change is told to the windows on `remote_watch`.
