@@ -1269,6 +1269,10 @@ pub struct Device {
     /// Mobile step 11: the phone's push token (Firebase), when it gave one; empty = no pushes.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub push: String,
+    /// PLAN-ACCOUNT-DEVICES 10: the projects this paired computer may reach (their ids, pair_limits.rs); none kept =
+    /// every project, as for every pairing made before limits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projects: Option<Vec<String>>,
 }
 
 #[cfg(not(phone_core))]
@@ -1325,6 +1329,9 @@ pub struct Status {
     pub road: String,
     /// 24rl F3: today's use of the relay as it last told it (None before it said; older relays never do).
     pub usage: Option<Usage>,
+    /// PLAN-ACCOUNT-DEVICES 10: the paired devices limited to chosen projects (pairing id to project ids); a device
+    /// not named here reaches every project.
+    pub limits: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 #[cfg(not(phone_core))]
@@ -1889,6 +1896,12 @@ impl RelayMaster {
             usage: i
                 .usage
                 .filter(|u| u.slowed_until == 0 || u.slowed_until > now_secs()),
+            limits: i
+                .config
+                .devices
+                .iter()
+                .filter_map(|d| Some((d.pairing.clone(), d.projects.clone()?)))
+                .collect(),
         }
     }
 
@@ -2214,6 +2227,7 @@ impl RelayMaster {
                         key: b64(&key),
                         machine: account_machine(&c.machine),
                         push: String::new(),
+                        projects: None,
                     });
                     let cfg = i.config.clone();
                     i.pending = None;
@@ -2494,7 +2508,7 @@ impl RelayMaster {
         let pairing = pairing.to_string();
         let peer = match pairing.strip_prefix(ACCOUNT) {
             Some(key) => crate::master::Peer::Account(key.to_string()),
-            None => crate::master::Peer::Paired(pairing.clone()),
+            None => crate::master::Peer::Paired(pairing.clone(), self.me.clone()),
         };
         let relay = self.me.clone();
         std::thread::spawn(move || {
@@ -2723,6 +2737,34 @@ impl RelayMaster {
             "is one of your devices on the Jagnar account now, so its pairing was removed",
         );
         true
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 10: the projects a paired computer may reach: None for every project, else their ids (none
+    /// at all once it is no longer paired).
+    pub fn device_projects(&self, pairing: &str) -> Option<Vec<String>> {
+        let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        match i.config.devices.iter().find(|d| d.pairing == pairing) {
+            Some(d) => d.projects.clone(),
+            None => Some(Vec::new()),
+        }
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 10: limits a paired computer to the projects `projects` (None: every project again). It
+    /// holds at once, for its open sessions too.
+    pub fn limit_device(&self, pairing: &str, projects: Option<Vec<String>>) -> Result<(), String> {
+        let mut i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let d = i
+            .config
+            .devices
+            .iter_mut()
+            .find(|d| d.pairing == pairing)
+            .ok_or("That device is not paired any more.")?;
+        d.projects = projects;
+        let (name, c) = (d.name.clone(), i.config.clone());
+        drop(i);
+        self.save(&c);
+        self.log(&name, "its projects were changed");
+        Ok(())
     }
 
     /// Whether a paired device carries an account id (only then is the account's removed list worth asking for).

@@ -68,6 +68,7 @@ pub mod notify_send;
 pub mod omniroute;
 pub mod openrouter_auth;
 pub mod own_process;
+pub mod pair_limits;
 pub mod pairing_keys;
 pub mod paths;
 pub mod pictures;

@@ -882,10 +882,8 @@ mod tests {
         let p = two_devices(true);
         let pairing = p.paired();
         let args = json!({"pairing": pairing});
-        for peer in [
-            super::super::Peer::Own,
-            super::super::Peer::Paired(pairing.clone()),
-        ] {
+        let paired = super::super::Peer::Paired(pairing.clone(), Arc::downgrade(&p.z.relay));
+        for peer in [super::super::Peer::Own, paired] {
             assert!(p.z.forget_pairing_for(&peer, &args).is_err());
         }
         let stranger = DeviceKeys::for_test().public().sign_key;
@@ -894,6 +892,96 @@ mod tests {
                 .is_err()
         );
         assert_eq!(p.zorin_pairings(), std::slice::from_ref(&pairing));
+        p.end();
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 10: a paired computer reaches every project until it is limited; limited, it sees and
+    /// works on the chosen projects only (the others hidden and refused, and so is anything beyond a project), at once
+    /// on its open session; a session of one of your account's devices is never limited.
+    #[test]
+    fn a_paired_computer_limited_to_a_project_sees_and_reaches_only_that_one() {
+        let p = two_devices(true);
+        let other = tempfile::Builder::new()
+            .prefix("othermarker")
+            .tempdir()
+            .unwrap();
+        crate::projects::add(&p.z.db, &other.path().to_string_lossy()).unwrap();
+        let ids: Vec<(String, String)> = crate::projects::list(&p.z.db)
+            .unwrap()
+            .into_iter()
+            .map(|x| (x.id, x.path))
+            .collect();
+        let id_of = |marker: &str| {
+            ids.iter()
+                .find(|(_, path)| path.contains(marker))
+                .unwrap()
+                .0
+                .clone()
+        };
+        let (shared, hidden) = (id_of("plainmarker"), id_of("othermarker"));
+        let pairing = p.paired();
+        let ask = |cmd: &str, args: Value| {
+            crate::pipes::Link::call(
+                &p.m.remotes.route("srv-zorin", vec![]).unwrap(),
+                cmd,
+                args,
+                None,
+            )
+        };
+        // Not limited (every pairing made before limits): every project.
+        let all = ask("projects_list", json!({})).unwrap().to_string();
+        assert!(
+            all.contains("plainmarker") && all.contains("othermarker"),
+            "{all}"
+        );
+
+        call(
+            &p.z,
+            "relay_device_limit",
+            json!({"pairing": pairing, "projects": [shared]}),
+        )
+        .unwrap();
+        assert_eq!(
+            p.z.relay.status().limits.get(&pairing),
+            Some(&vec![shared.clone()])
+        );
+        let list = ask("projects_list", json!({})).unwrap().to_string();
+        assert!(
+            list.contains("plainmarker") && !list.contains("othermarker"),
+            "{list}"
+        );
+        assert!(ask("files_list_dir", json!({"projectId": shared, "path": ""})).is_ok());
+        let e = ask("files_list_dir", json!({"projectId": hidden, "path": ""})).unwrap_err();
+        assert!(e.contains("shares only some"), "{e}");
+        assert!(ask("settings_get", json!({"projectId": shared})).is_err());
+        assert!(ask("servers_list", json!({})).is_err());
+
+        // One of your devices on an account session: not limited.
+        let account =
+            json!({"id": "account-s-1", "target": "account", "account": {"device": "s-1"}});
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while call(&p.m, "remote_connect", account.clone()).is_err() {
+            assert!(Instant::now() < deadline, "no account link");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let mine = call(
+            &p.m,
+            "remote_call",
+            json!({"master": "account-s-1", "cmd": "projects_list", "args": {}}),
+        )
+        .unwrap()
+        .to_string();
+        assert!(mine.contains("othermarker"), "{mine}");
+
+        // Every project again.
+        call(
+            &p.z,
+            "relay_device_limit",
+            json!({"pairing": pairing, "projects": null}),
+        )
+        .unwrap();
+        assert!(p.z.relay.status().limits.is_empty());
+        assert!(ask("files_list_dir", json!({"projectId": hidden, "path": ""})).is_ok());
         p.end();
     }
 

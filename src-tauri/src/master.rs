@@ -395,6 +395,18 @@ impl Master {
         }
     }
 
+    /// The project of an agent session (PLAN-ACCOUNT-DEVICES 10: a limited pairing reaches its projects' only).
+    fn session_project(&self, session: &str) -> Option<String> {
+        self.db
+            .conn()
+            .query_row(
+                "SELECT project_id FROM sessions WHERE id = ?1",
+                [session],
+                |r| r.get(0),
+            )
+            .ok()
+    }
+
     fn root(&self, args: &Value) -> Result<PathBuf, String> {
         Ok(PathBuf::from(
             projects::get(&self.db, &s(args, "projectId"))?.path,
@@ -477,6 +489,14 @@ impl Master {
                 self.relay.remove_device(&s(args, "pairing"));
                 Ok(Value::Null)
             }
+            // PLAN-ACCOUNT-DEVICES 10: a paired computer (someone else's) limited to chosen projects, or to all again.
+            "relay_device_limit" => self
+                .relay
+                .limit_device(
+                    &s(args, "pairing"),
+                    crate::pair_limits::read_limit(&args["projects"])?,
+                )
+                .map(|_| Value::Null),
             "relay_device_rename" => self
                 .relay
                 .rename_device(&s(args, "pairing"), &s(args, "name"))
@@ -1894,15 +1914,16 @@ pub fn handle_connection(master: Arc<Master>, input: impl BufRead, out: Out) {
 }
 
 /// Who is at the other end of a connection to this master.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum Peer {
     /// The window, the command line, an SSH link or a local link: everything this master offers.
     Own,
     /// PLAN-ACCOUNT-DEVICES 6: another device of this machine's Jagnar account, over a session sealed by the two
     /// devices' keys (its signing key).
     Account(String),
-    /// A computer paired through the relay (its pairing id).
-    Paired(String),
+    /// A computer paired through the relay: its pairing id, and the relay side that keeps the pairing (with its
+    /// project limit, PLAN-ACCOUNT-DEVICES 10).
+    Paired(String, std::sync::Weak<crate::relay_client::RelayMaster>),
 }
 
 /// PLAN-ACCOUNT-DEVICES 9: what one of your devices asks after its first good link by device keys with this machine:
@@ -1948,6 +1969,25 @@ pub fn handle_connection_as(
             } else {
                 Ok(())
             };
+            // PLAN-ACCOUNT-DEVICES 10: a paired computer limited to chosen projects reaches only those.
+            let limit = match &peer {
+                // A pairing whose relay side is gone reaches nothing.
+                Peer::Paired(pairing, relay) => match relay.upgrade() {
+                    Some(r) => r.device_projects(pairing),
+                    None => Some(Vec::new()),
+                },
+                Peer::Own | Peer::Account(_) => None,
+            };
+            let done = done.and_then(|_| match &limit {
+                Some(allowed) => crate::pair_limits::allows(
+                    cmd,
+                    &msg["args"],
+                    allowed,
+                    &terminals.lock().unwrap_or_else(|e| e.into_inner()),
+                    &|id| master.session_project(id),
+                ),
+                None => Ok(()),
+            });
             let reply = match done.and_then(|_| {
                 if cmd == FORGET_PAIRING {
                     master.forget_pairing_for(&peer, &msg["args"])
@@ -1955,6 +1995,11 @@ pub fn handle_connection_as(
                     master.dispatch(cmd, &msg["args"], &stream, &terminals)
                 }
             }) {
+                Ok(v) if limit.is_some() => json!({"id": id, "ok": crate::pair_limits::filter(
+                    cmd,
+                    limit.as_deref().unwrap_or_default(),
+                    v,
+                )}),
                 Ok(v) => json!({"id": id, "ok": v}),
                 Err(e) => json!({"id": id, "err": e}),
             };

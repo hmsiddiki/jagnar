@@ -248,9 +248,12 @@
       <p class="muted">No servers yet.</p>
     {/each}
 
-    <h3>Pair with a computer through the relay</h3>
+    <h3>Pair with someone else's computer through the relay</h3>
+    <!-- PLAN-ACCOUNT-DEVICES 10: pairing is for other people's machines; your own join through the account. -->
     <p class="muted">
-      On the other computer, turn on remote access and press "Pair a device"; type the code it shows here.
+      For a computer that is not yours, such as a client's PC: on it, turn on remote access and press "Pair a device";
+      type the code it shows here. Your own devices need no pairing: sign in to your Jagnar account on each one and they
+      show up by themselves.
     </p>
     <form class="add" onsubmit={pairNow}>
       <label>
