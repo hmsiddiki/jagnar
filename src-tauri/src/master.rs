@@ -124,6 +124,8 @@ pub struct Master {
     remote_errors: Mutex<std::collections::HashMap<String, String>>,
     /// PLAN-ACCOUNT-DEVICES 5: the account's devices that are yours (account_list.rs), as the last trust check saw them.
     account_list: Mutex<crate::account_list::Kept>,
+    /// PLAN-ACCOUNT-DEVICES 9: held while pairings with your devices move over (one look at a time does it).
+    moving: Mutex<()>,
     /// Servers disconnected on purpose (finding z2): not connected again every minute until a connect asks for them
     /// (their "connect by itself" setting stays as it is; the next start of the master tries them again).
     held_off: Mutex<std::collections::HashSet<String>>,
@@ -340,6 +342,7 @@ impl Master {
             quit_question: Default::default(),
             remote_errors: Mutex::default(),
             account_list: Mutex::default(),
+            moving: Mutex::default(),
             held_off: Mutex::default(),
             retrying: Mutex::default(),
             relay: {
@@ -1890,17 +1893,46 @@ pub fn handle_connection(master: Arc<Master>, input: impl BufRead, out: Out) {
     handle_connection_from(master, input, out, false)
 }
 
+/// Who is at the other end of a connection to this master.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Peer {
+    /// The window, the command line, an SSH link or a local link: everything this master offers.
+    Own,
+    /// PLAN-ACCOUNT-DEVICES 6: another device of this machine's Jagnar account, over a session sealed by the two
+    /// devices' keys (its signing key).
+    Account(String),
+    /// A computer paired through the relay (its pairing id).
+    Paired(String),
+}
+
+/// PLAN-ACCOUNT-DEVICES 9: what one of your devices asks after its first good link by device keys with this machine:
+/// to forget the relay pairing it had with this machine (`{"pairing": id}`), now that the account links the two.
+/// Answered only on an account session; forgetting a pairing that is gone already is no error.
+pub const FORGET_PAIRING: &str = "relay_forget_pairing";
+
 /// O1 (f): as handle_connection; `gated` for the window's and the command line's own connections (their hello says
 /// "from"), whose calls beyond the editor need this machine signed in. Links from other masters are not gated here:
 /// the master that sent the call checked its own window.
 pub fn handle_connection_from(master: Arc<Master>, input: impl BufRead, out: Out, gated: bool) {
+    handle_connection_as(master, input, out, gated, Peer::Own)
+}
+
+/// As handle_connection_from, for a connection from `peer` (a relay session says whose it is).
+pub fn handle_connection_as(
+    master: Arc<Master>,
+    input: impl BufRead,
+    out: Out,
+    gated: bool,
+    peer: Peer,
+) {
     let terminals: Arc<Mutex<HashSet<String>>> = Arc::default();
     let mut running = Vec::new();
     for line in input.lines().map_while(Result::ok) {
         let Ok(msg) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
-        let (master, out, terminals) = (master.clone(), out.clone(), terminals.clone());
+        let (master, out, terminals, peer) =
+            (master.clone(), out.clone(), terminals.clone(), peer.clone());
         running.push(std::thread::spawn(move || {
             let id = msg["id"].clone();
             let cmd = msg["cmd"].as_str().unwrap_or("");
@@ -1916,11 +1948,16 @@ pub fn handle_connection_from(master: Arc<Master>, input: impl BufRead, out: Out
             } else {
                 Ok(())
             };
-            let reply =
-                match done.and_then(|_| master.dispatch(cmd, &msg["args"], &stream, &terminals)) {
-                    Ok(v) => json!({"id": id, "ok": v}),
-                    Err(e) => json!({"id": id, "err": e}),
-                };
+            let reply = match done.and_then(|_| {
+                if cmd == FORGET_PAIRING {
+                    master.forget_pairing_for(&peer, &msg["args"])
+                } else {
+                    master.dispatch(cmd, &msg["args"], &stream, &terminals)
+                }
+            }) {
+                Ok(v) => json!({"id": id, "ok": v}),
+                Err(e) => json!({"id": id, "err": e}),
+            };
             send_line(&out, &reply);
         }));
         running.retain(|t| !t.is_finished());
@@ -3147,12 +3184,10 @@ impl Master {
         if let Some(v) = live.last.take() {
             let trust = crate::device_trust::Trust::read(&self.dir);
             let servers = crate::servers::list(&self.db).unwrap_or_default();
-            self.keep_account_list(crate::account_list::build(
-                &v,
-                &trust,
-                &servers,
-                crate::store::now(),
-            ));
+            let list = crate::account_list::build(&v, &trust, &servers, crate::store::now());
+            // PLAN-ACCOUNT-DEVICES 9: device-key entries of devices no longer yours leave the server list.
+            self.drop_leftover_account_entries(&list);
+            self.keep_account_list(list);
         }
         Some(out)
     }
@@ -3166,12 +3201,15 @@ impl Master {
         let done = match self.with_device_trust(|c| crate::device_trust::check(c).map(|_| ())) {
             Some(Ok(())) => {
                 self.cut_account_links(true);
+                // PLAN-ACCOUNT-DEVICES 9: pairings with devices that are yours now move over to device-key links.
+                self.move_pairings_over();
                 Ok(())
             }
             Some(Err(e)) if crate::account::is_signed_out_by_site(&e) => {
                 crate::device_trust::forget_account(&self.dir);
                 self.cut_account_links(false);
                 self.keep_account_list(Vec::new());
+                self.drop_leftover_account_entries(&[]);
                 self.tell_signed_out(&crate::account::home().0);
                 Err(e)
             }
@@ -3179,6 +3217,10 @@ impl Master {
             None => {
                 self.cut_account_links(false);
                 self.keep_account_list(Vec::new());
+                // Signed out (not a device key that could not be read just now): no device-key entry can open.
+                if self.accounts.kept_via(&crate::account::home().0).is_empty() {
+                    self.drop_leftover_account_entries(&[]);
+                }
                 Ok(())
             }
         };

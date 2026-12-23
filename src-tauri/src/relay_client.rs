@@ -2492,6 +2492,10 @@ impl RelayMaster {
         }
         let master = master.clone();
         let pairing = pairing.to_string();
+        let peer = match pairing.strip_prefix(ACCOUNT) {
+            Some(key) => crate::master::Peer::Account(key.to_string()),
+            None => crate::master::Peer::Paired(pairing.clone()),
+        };
         let relay = self.me.clone();
         std::thread::spawn(move || {
             let reader = std::io::BufReader::new(ChannelReader {
@@ -2504,7 +2508,7 @@ impl RelayMaster {
                     }
                 }),
             });
-            crate::master::handle_connection(master, reader, out);
+            crate::master::handle_connection_as(master, reader, out, false, peer);
         });
     }
 
@@ -2698,6 +2702,27 @@ impl RelayMaster {
             let _ = self.send(Msg::Close { session: s });
             self.log(&device, "removed from this computer");
         }
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 9: one of your devices linked with this computer by the account's device keys and asked
+    /// it to forget the pairing it had: removed like `remove_device` (its open sessions end). Answers whether it was
+    /// still paired.
+    pub fn forget_pairing(&self, pairing: &str) -> bool {
+        let name = {
+            let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            i.config
+                .devices
+                .iter()
+                .find(|d| d.pairing == pairing)
+                .map(|d| d.name.clone())
+        };
+        let Some(name) = name else { return false };
+        self.remove_device(pairing);
+        self.log(
+            &name,
+            "is one of your devices on the Jagnar account now, so its pairing was removed",
+        );
+        true
     }
 
     /// Whether a paired device carries an account id (only then is the account's removed list worth asking for).

@@ -84,6 +84,8 @@ export interface WatchEvent {
   direct?: boolean;
   /** PLAN-ACCOUNT-DEVICES 5 (This PC's master only): your devices' list changed. */
   accountDevices?: AccountDevice[];
+  /** PLAN-ACCOUNT-DEVICES 9: this entry changed how it is reached (a pairing moved over to your account's device keys). */
+  changed?: string;
 }
 
 /**
@@ -649,6 +651,9 @@ class MastersStore {
   async #thisPcWatched(e: WatchEvent): Promise<void> {
     if (e.accountDevices) return accountDevices.set(e.accountDevices);
     if (e.road) return this.#road(e.road, !!e.direct);
+    // The same machine, reached another way: the window's copy of the entry is read again, so a connect from here
+    // asks for the new road (the old pairing's key is gone).
+    if (e.changed) return this.load();
     const id = e.connected ?? e.closed;
     if (!id) return;
     let m = this.list.find((x) => x.id === id);

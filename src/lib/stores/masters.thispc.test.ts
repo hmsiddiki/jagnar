@@ -59,6 +59,8 @@ const local = { id: "loc", name: "Test", target: "local", program: "", identity:
 let thisPcStates: Record<string, unknown>;
 let thisPcWatch: ((e: unknown) => void) | null;
 let thisPcCalls: Call[];
+/** This PC's kept server list when it differs from the window's (null: the same). */
+let thisPcServers: unknown[] | null;
 
 const flush = async () => {
   for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
@@ -72,6 +74,7 @@ beforeEach(async () => {
   thisPcStates = {};
   thisPcWatch = null;
   thisPcCalls = [];
+  thisPcServers = null;
   settings.set("masters", [vps, local]);
   vi.mocked(invoke).mockReset();
   vi.mocked(invoke).mockImplementation((async (cmd: string, a?: Call) => {
@@ -84,7 +87,7 @@ beforeEach(async () => {
         if (a.onEvent) thisPcWatch = (e) => a.onEvent!.onmessage(e);
         return thisPcStates;
       }
-      if (a.cmd === "servers_list") return { imported: true, servers: settings.value.masters };
+      if (a.cmd === "servers_list") return { imported: true, servers: thisPcServers ?? settings.value.masters };
       if (a.cmd === "account_list") return [{ id: "s-1", name: "Test PC", this: true }];
     }
     return /list|sessions|status|runs|active/.test(a.cmd) ? [] : null;
@@ -212,6 +215,19 @@ describe("This PC's servers are held by This PC's master", () => {
     await flush();
     expect(masters.list.map((m) => m.id)).toEqual(["loc"]);
     expect(masters.status.vps).toBeUndefined();
+  });
+
+  it("a pairing moved over to the account's device keys: the window reads the entry again (PLAN-ACCOUNT-DEVICES 9)", async () => {
+    const paired = { ...vps, id: "mac", target: "relay", relay: { url: "u", masterId: "m", pairing: "p" } };
+    settings.set("masters", [paired, local]);
+    await masters.followThisPc();
+    const moved = { ...vps, id: "mac", target: "account", account: { device: "s-2" } };
+    thisPcServers = [moved, local];
+    thisPcWatch!({ changed: "mac" });
+    await flush();
+    const m = masters.find("mac")!;
+    expect(m.target).toBe("account");
+    expect(m.relay).toBeUndefined();
   });
 
   it("shows a connection's road: direct at home, back to the relay, and news that came before it was on (sl1 S3)", async () => {
