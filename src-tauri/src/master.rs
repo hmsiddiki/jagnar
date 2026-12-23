@@ -3278,12 +3278,20 @@ impl Master {
                 self.keep_account_list(Vec::new());
                 // Signed out (not a device key that could not be read just now): no device-key entry can open.
                 if self.accounts.kept_via(&crate::account::home().0).is_empty() {
+                    // PLAN-ACCOUNT-DEVICES 15: the account's trust goes as on a sign-out by the site, so the home and
+                    // direct listeners (kept while signed in, remote access off or on) answer none of its devices.
+                    crate::device_trust::forget_account(&self.dir);
                     self.drop_leftover_account_entries(&[]);
                 }
                 Ok(())
             }
         };
         // PLAN-ACCOUNT-DEVICES 6: once signed in, the relay learns this device's key (the account's devices find it).
+        // PLAN-ACCOUNT-DEVICES 15: signed in = linked for the account's devices even with remote access off; signed
+        // out with it off = the link ends.
+        if let Some(me) = self.me.get().and_then(|w| w.upgrade()) {
+            self.relay.follow_account(me);
+        }
         self.relay.announce_device();
         done
     }

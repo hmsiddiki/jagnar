@@ -97,10 +97,11 @@
     <!-- The shown machine cannot be reached (24z3 Part E): nothing here can be read or changed until it is back. -->
     <p class="muted">Not connected. Its remote access shows here once it is back.</p>
   {:else}
+    <!-- PLAN-ACCOUNT-DEVICES 15: signed in = your devices connected; this switch only lets other people's computers in. -->
     <p class="muted">
-      Let {place} be reached from anywhere, through a relay: by your own devices signed in to your Jagnar account, and by
-      computers you pair. Everything between them is encrypted end to end; the relay only passes it on. Nothing is opened
-      on {here ? "this computer's" : "its"} network.
+      Your own signed-in devices always reach each other; this switch is for other people's computers. With it on, {place}
+      can be reached through a relay by computers you pair. Everything between them is encrypted end to end; the relay only
+      passes it on. Nothing is opened on {here ? "this computer's" : "its"} network.
     </p>
     <div class="row">
       <input class="short" bind:value={name} placeholder={here ? "This computer's name" : "Its name on your devices"} />

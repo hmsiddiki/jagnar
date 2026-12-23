@@ -243,7 +243,8 @@ const WATCH_EVERY: Duration = Duration::from_secs(60);
 const STUCK_AFTER: Duration = Duration::from_secs(180);
 
 #[cfg(not(phone_core))]
-/// The link thread is stuck: remote access is on, nothing is connected, and it has not come round for a while.
+/// The link thread is stuck: a link is wanted (remote access on, or signed in), nothing is connected, and it has not
+/// come round for a while.
 fn link_stuck(enabled: bool, connected: bool, quiet_for: Option<Duration>) -> bool {
     enabled && !connected && quiet_for.is_none_or(|q| q > STUCK_AFTER)
 }
@@ -1614,6 +1615,8 @@ pub struct RelayMaster {
     direct_port: Mutex<Option<Option<u16>>>,
     /// The watchdog thread is running (one per master).
     watching: AtomicBool,
+    /// PLAN-ACCOUNT-DEVICES 15: a link to the relay is kept (remote access on, or signed in to an account).
+    linked: AtomicBool,
     /// Itself, for the sessions' readers (a phone's push token is kept by the link that carried it).
     me: std::sync::Weak<RelayMaster>,
     /// PLAN-ACCOUNT-DEVICES 6: this device's keys when not the process's own (tests run several devices at once).
@@ -1956,6 +1959,7 @@ impl RelayMaster {
             file,
             direct_port: Mutex::new(None),
             watching: AtomicBool::new(false),
+            linked: AtomicBool::new(false),
             me: me.clone(),
             keys: Mutex::default(),
             told_key: Mutex::default(),
@@ -2004,6 +2008,12 @@ impl RelayMaster {
     #[cfg(test)]
     pub fn not_on_home_network(&self) {
         self.no_home.store(true, Ordering::SeqCst);
+    }
+
+    /// Tests: a link to the relay is kept (PLAN-ACCOUNT-DEVICES 15).
+    #[cfg(test)]
+    pub fn is_linked(&self) -> bool {
+        self.linked.load(Ordering::SeqCst)
     }
 
     /// Tests (here and the phone core's, which run a real master): this master is the device with `keys`.
@@ -2283,6 +2293,10 @@ impl RelayMaster {
             i.config.relay = relay;
             i.config.name = clean_name(name);
             i.config.enabled = enabled;
+            // PLAN-ACCOUNT-DEVICES 15: turned off, a waiting pairing code is gone too.
+            if !enabled {
+                i.pending = None;
+            }
             i.generation += 1;
             // ra1: the old link gives way now; "connected" waits for the new one's welcome (turned off: never).
             i.connected = false;
@@ -2293,21 +2307,41 @@ impl RelayMaster {
             self.save(&c);
         }
         if !enabled {
-            self.stop_sessions();
+            // PLAN-ACCOUNT-DEVICES 15: only other people's computers lose their sessions; your own devices stay.
+            self.stop_paired_sessions();
         }
         self.start(master);
         Ok(())
     }
 
-    /// Starts the link (when remote access is on); a running one notices a newer generation and gives way.
+    /// PLAN-ACCOUNT-DEVICES 15: whether this computer keeps a link to the relay and its home and direct listeners:
+    /// with remote access on (pairings), or while it is signed in to an account (its own devices always reach each
+    /// other; the Remote access switch is only for other people's computers).
+    fn wants_link(&self) -> bool {
+        let enabled = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .config
+            .enabled;
+        enabled
+            || (self.device_keys().is_some()
+                && !crate::device_trust::Trust::read(self.dir()).uid.is_empty())
+    }
+
+    /// Starts the link (remote access on, or signed in to an account); a running one notices a newer generation and
+    /// gives way.
     pub fn start(self: &Arc<Self>, master: Arc<crate::master::Master>) {
-        let (enabled, generation) = {
-            let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            (i.config.enabled, i.generation)
-        };
-        if !enabled {
+        if !self.wants_link() {
+            self.linked.store(false, Ordering::SeqCst);
             return;
         }
+        let generation = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .generation;
+        self.linked.store(true, Ordering::SeqCst);
         *self.master.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&master);
         self.listen_direct();
         self.listen_home();
@@ -2315,6 +2349,27 @@ impl RelayMaster {
         self.watch(&master);
         let me = self.clone();
         std::thread::spawn(move || me.run(generation, master));
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 15: after each look at the account: signed in just now (remote access off), the link
+    /// starts, so the account's devices find this one; signed out with remote access off, the link ends (every
+    /// account link was cut already, and the home and direct listeners answer no device: the trust is gone).
+    pub fn follow_account(self: &Arc<Self>, master: Arc<crate::master::Master>) {
+        let want = self.wants_link();
+        let had = self.linked.load(Ordering::SeqCst);
+        if want && !had {
+            self.note("signed in to the account: linked for its devices");
+            self.start(master);
+        } else if !want && had {
+            self.linked.store(false, Ordering::SeqCst);
+            {
+                let mut i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                i.generation += 1;
+                i.connected = false;
+            }
+            self.stop_sessions();
+            self.note("signed out with remote access off: link ended");
+        }
     }
 
     /// The link thread is alive (its loop came round).
@@ -2358,8 +2413,11 @@ impl RelayMaster {
                 };
                 let stuck = {
                     let mut i = me.inner.lock().unwrap_or_else(|e| e.into_inner());
-                    let stuck =
-                        link_stuck(i.config.enabled, i.connected, i.beat.map(|b| b.elapsed()));
+                    let stuck = link_stuck(
+                        me.linked.load(Ordering::SeqCst),
+                        i.connected,
+                        i.beat.map(|b| b.elapsed()),
+                    );
                     if stuck {
                         i.generation += 1;
                     }
@@ -2432,7 +2490,8 @@ impl RelayMaster {
         let (relay, id, secret) = {
             let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             (
-                i.config.relay.clone(),
+                // PLAN-ACCOUNT-DEVICES 15: remote access off keeps the box as typed (an empty one is Jagnar's relay).
+                check_relay_url(&i.config.relay).unwrap_or_else(|_| i.config.relay.clone()),
                 i.config.master_id.clone(),
                 i.config.secret.clone(),
             )
@@ -2608,6 +2667,16 @@ impl RelayMaster {
                 }
                 let device = {
                     let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    // PLAN-ACCOUNT-DEVICES 15: with remote access off, paired computers and phones are refused (the
+                    // link is up only for the account's own devices).
+                    if !i.config.enabled {
+                        drop(i);
+                        let _ = tx.send(Msg::Reject {
+                            session,
+                            reason: "Remote access is turned off on that computer.".into(),
+                        });
+                        return Ok(());
+                    }
                     i.config
                         .devices
                         .iter()
@@ -3004,7 +3073,7 @@ impl RelayMaster {
         let slot = code.slot.clone();
         {
             let mut i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if !i.connected {
+            if !i.config.enabled || !i.connected {
                 return Err(
                     "Turn on remote access and wait until this computer is connected to the relay."
                         .into(),
@@ -3087,14 +3156,15 @@ impl RelayMaster {
         let trust = crate::device_trust::Trust::read(self.dir());
         let tokens: Vec<String> = {
             let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if !i.config.enabled || !i.connected {
+            if !i.connected {
                 return 0;
             }
+            // PLAN-ACCOUNT-DEVICES 15: paired phones only while remote access is on.
             let mut t: Vec<String> = i
                 .config
                 .devices
                 .iter()
-                .filter(|d| !d.push.is_empty())
+                .filter(|d| i.config.enabled && !d.push.is_empty())
                 .map(|d| d.push.clone())
                 .collect();
             // Account phones only while they are approved devices on the account's list.
@@ -3271,13 +3341,34 @@ impl RelayMaster {
 
     /// Ends every remote session now (the "Stop" button).
     pub fn stop_sessions(&self) {
+        self.stop_where(|_| true, "stopped from this computer");
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 15: remote access turned off: the sessions of paired computers and phones end; your own
+    /// devices' (account links) stay.
+    fn stop_paired_sessions(&self) {
+        self.stop_where(
+            |l| !l.pairing.starts_with(ACCOUNT),
+            "remote access turned off",
+        );
+    }
+
+    fn stop_where(&self, which: impl Fn(&LiveSession) -> bool, why: &str) {
         let ended: Vec<(u64, String)> = {
             let mut i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            i.sessions.drain().map(|(s, l)| (s, l.end())).collect()
+            let ids: Vec<u64> = i
+                .sessions
+                .iter()
+                .filter(|(_, l)| which(l))
+                .map(|(s, _)| *s)
+                .collect();
+            ids.into_iter()
+                .filter_map(|s| i.sessions.remove(&s).map(|l| (s, l.end())))
+                .collect()
         };
         for (s, device) in ended {
             let _ = self.send(Msg::Close { session: s });
-            self.log(&device, "stopped from this computer");
+            self.log(&device, why);
         }
     }
 }

@@ -495,3 +495,100 @@ fn a_device_signed_out_while_no_link_was_open_is_refused_at_once() {
             .unwrap();
     }
 }
+
+/// PLAN-ACCOUNT-DEVICES 15: signed in means connected. Zorin turns remote access off: the client computer it paired
+/// loses its session and cannot open a new one, no pairing code is made, yet the Mac still reaches Zorin, on the home
+/// network and (with that off) over the relay. Signed out with the switch off, Zorin's link ends and the Mac gets
+/// nothing. A computer never signed in with the switch off keeps no link at all.
+#[test]
+fn signed_in_devices_reach_each_other_with_remote_access_off_and_pairings_are_refused() {
+    let relay = crate::relay_server::start_local().unwrap();
+    let p = pair(&relay, |_| {});
+    wait_for("Zorin reached the relay", 10, || p.rm.status().connected);
+    let code = p.rm.pair_start().unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let client = crate::relay_client::pair(&relay, &code, "Client PC", "").unwrap();
+    let mut cs = crate::relay_client::open_session(&client).unwrap();
+
+    p.rm.configure(&relay, "Zorin", false, p.master.clone())
+        .unwrap();
+    assert!(!p.rm.status().enabled);
+    // The client's session ends; Zorin links again for the account alone.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match cs.poll_line() {
+            Err(_) => break,
+            Ok(_) => assert!(
+                Instant::now() < deadline,
+                "the client's session stayed open"
+            ),
+        }
+    }
+    wait_for("Zorin linked with remote access off", 10, || {
+        p.rm.status().connected
+    });
+    assert!(p.rm.is_linked());
+    let refused = crate::relay_client::open_session(&client)
+        .err()
+        .unwrap_or_default();
+    assert!(refused.contains("turned off"), "{refused}");
+    assert!(p.rm.pair_start().is_err());
+
+    // The Mac at home (a direct link proven by both device keys).
+    let project = tempfile::Builder::new()
+        .prefix("offmarker")
+        .tempdir()
+        .unwrap();
+    let mut c = open_account_device(p.mac_dir.path(), &relay, &p.mac, "s-1").unwrap();
+    assert!(c.is_home());
+    let v = ask(&mut c, 1, project.path());
+    assert!(v.to_string().contains("offmarker"), "{v}");
+    c.close();
+
+    // Another pair with no home answer and no direct road: the Mac's link stays on the relay, remote access off all along.
+    let q = pair(&relay, |rm| rm.relay_only());
+    q.rm.configure(&relay, "Zorin", false, q.master.clone())
+        .unwrap();
+    let mut r = {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match open_account_device(q.mac_dir.path(), &relay, &q.mac, "s-1") {
+                Ok(c) => break c,
+                Err(e) => {
+                    assert!(Instant::now() < deadline, "no relay link: {e}");
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        }
+    };
+    assert!(!r.is_home());
+    let v = ask(&mut r, 2, project.path());
+    assert!(v["ok"]["id"].is_string(), "{v}");
+    r.close();
+
+    // Zorin signed out: its link ends and the Mac reaches nothing.
+    crate::device_trust::forget_account(p.zorin_dir.path());
+    p.rm.follow_account(p.master.clone());
+    assert!(!p.rm.is_linked());
+    wait_for("Zorin's link ended", 10, || !p.rm.status().connected);
+    assert!(open_account_device(p.mac_dir.path(), &relay, &p.mac, "s-1").is_err());
+    // Signed in again: linked again at the next look.
+    trust_for(&p.zorin, &[("s-2", "Mac", &p.mac)])
+        .write(p.zorin_dir.path())
+        .unwrap();
+    p.rm.follow_account(p.master.clone());
+    wait_for("Zorin linked after signing in", 10, || {
+        p.rm.status().connected
+    });
+
+    // Never signed in, switch off: no link.
+    let none = tempfile::tempdir().unwrap();
+    let m = crate::master::Master::open(none.path()).unwrap().shared();
+    let rm = RelayMaster::open(none.path());
+    rm.use_device_keys(Arc::new(DeviceKeys::for_test()));
+    rm.configure(&relay, "Alone", false, m).unwrap();
+    assert!(!rm.is_linked());
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!rm.status().connected);
+    let _ = (&p.zorin, &q.zorin, &q.zorin_dir);
+}
