@@ -21,6 +21,9 @@ use x25519_dalek::{PublicKey, StaticSecret};
 pub const STORE_KEY: &str = "device-key";
 /// The server build's key file in its data folder.
 pub const FILE: &str = "device-key.json";
+/// The lock file in the data folder that the processes making this device's key take in turn.
+#[cfg(not(phone_core))]
+const LOCK_FILE: &str = "device-key.lock";
 
 /// What is kept: both private halves and the computer they belong to.
 #[derive(Serialize, Deserialize)]
@@ -171,9 +174,33 @@ pub fn computer_tag(machine_id: &str) -> String {
         .collect()
 }
 
+/// `load_or_make` under a lock on the file `lock` (made when missing), held across processes: the window and the
+/// master start together after an update, and without it both could find no key, both make one, and the one that read
+/// its own back before the other wrote kept using a pair the store no longer had (the Mac on 2026-12-23: approved under
+/// one key, back with another after a restart). No lock to be had (a folder that cannot be written): unlocked as before.
+pub fn load_or_make_locked(
+    lock: &std::path::Path,
+    keep: &dyn Keep,
+    computer: &str,
+) -> Result<DeviceKeys, String> {
+    if let Some(dir) = lock.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock)
+        .ok()
+        .filter(|f| f.lock().is_ok());
+    let out = load_or_make(keep, computer);
+    drop(file);
+    out
+}
+
 /// The device's keys from `keep`, made and kept the first time, and made again when the kept ones belong to another
-/// computer (a copied data folder) or are damaged. After a write the kept ones are read back, so two processes that
-/// make keys at the same moment end up using the same pair.
+/// computer (a copied data folder) or are damaged. After a write the kept ones are read back; two processes making keys
+/// at the same moment agree only under `load_or_make_locked`.
 pub fn load_or_make(keep: &dyn Keep, computer: &str) -> Result<DeviceKeys, String> {
     let read = |text: Option<String>| {
         text.and_then(|t| serde_json::from_str::<Kept>(&t).ok())
@@ -304,7 +331,11 @@ pub fn this_device() -> Result<Arc<DeviceKeys>, String> {
     let keys = Arc::new(if cfg!(test) {
         DeviceKeys::new()?
     } else {
-        load_or_make(&SystemKeep, &computer_tag(&system_machine_id()))?
+        load_or_make_locked(
+            &crate::paths::data_dir().join(LOCK_FILE),
+            &SystemKeep,
+            &computer_tag(&system_machine_id()),
+        )?
     });
     *held = Some(keys.clone());
     Ok(keys)
@@ -337,6 +368,49 @@ mod tests {
             *self.0.borrow_mut() = None;
             Ok(())
         }
+    }
+
+    /// A store shared by several makers, slow to read so that their reads and writes interleave.
+    struct Shared(std::sync::Mutex<Option<String>>);
+
+    impl Keep for Shared {
+        fn read(&self) -> Option<String> {
+            let v = self.0.lock().unwrap().clone();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            v
+        }
+        fn write(&self, text: &str) -> Result<(), String> {
+            *self.0.lock().unwrap() = Some(text.to_string());
+            Ok(())
+        }
+        fn delete(&self) -> Result<(), String> {
+            *self.0.lock().unwrap() = None;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn makers_starting_together_under_the_lock_all_get_the_kept_pair() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("device-key.lock");
+        let keep = std::sync::Arc::new(Shared(std::sync::Mutex::new(None)));
+        let here = computer_tag("mac-uuid-1");
+        let got: Vec<DevicePublic> = (0..6)
+            .map(|_| {
+                let (lock, keep, here) = (lock.clone(), keep.clone(), here.clone());
+                std::thread::spawn(move || {
+                    load_or_make_locked(&lock, keep.as_ref(), &here)
+                        .unwrap()
+                        .public()
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .collect();
+        // Each maker, and a later start, uses the one pair the store keeps.
+        let kept = load_or_make(keep.as_ref(), &here).unwrap().public();
+        assert!(got.iter().all(|p| *p == kept), "{got:?} vs {kept:?}");
     }
 
     #[test]
