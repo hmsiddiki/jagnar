@@ -51,7 +51,7 @@ pub struct SignInStart {
 }
 
 /// The site and app id signed in to: jagnar.com, or a test site the app set (`account_use_site`).
-fn site() -> (String, String) {
+pub(crate) fn site() -> (String, String) {
     SITE.lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone()
@@ -60,14 +60,15 @@ fn site() -> (String, String) {
 
 static SITE: Mutex<Option<(String, String)>> = Mutex::new(None);
 
-/// At start: the kept items the app read from its secret store (those named `account:…`), and the stream on which
+/// At start: the kept items the app read from its secret store (those named `account:…`, and `device:…` for the
+/// phone's device key and what it trusts, PLAN-ACCOUNT-DEVICES 8), and the stream on which
 /// every change comes back to be written there. Its first item has an empty name: the core is ready (the app waits
 /// for it before asking anything, so a renewed sign-in always has somewhere to go).
 pub fn account_keep(kept: Vec<KeptItem>, changes: StreamSink<KeptChange>) {
     let k = keep();
     *k.items.lock().unwrap_or_else(|e| e.into_inner()) = kept
         .into_iter()
-        .filter(|i| i.name.starts_with(KEPT_PREFIX))
+        .filter(|i| i.name.starts_with(KEPT_PREFIX) || i.name.starts_with(crate::devices::DEVICE_PREFIX))
         .map(|i| (i.name, i.value))
         .collect();
     let _ = changes.add(KeptChange {
@@ -130,18 +131,27 @@ pub fn account_is_kept() -> bool {
 /// Signs out: revoked at the site when it can be reached, forgotten here in any case.
 pub fn account_sign_out() -> Result<(), String> {
     let (site, client) = site();
-    accounts().sign_out(&site, &client)
+    let out = accounts().sign_out(&site, &client);
+    // What the phone trusted was for this sign-in; its device key stays (PLAN-ACCOUNT-DEVICES 8).
+    crate::devices::forget_account();
+    out
 }
 
 /// Tells jagnar.com who this phone is (after a sign-in and at start), so the account's device list names it and
 /// shows it as a phone. `phone_id` is the phone's lasting id (kept in the Keystore), the same it sends when it pairs:
 /// removing the phone on the site is how its masters learn to cut it off. Not signed in: nothing is sent.
+/// PLAN-ACCOUNT-DEVICES 8: the phone's public device keys go with it, so the account's computers can approve it.
 pub fn account_report(name: String, phone_id: String, version: String) -> Result<(), String> {
     let (site, client) = site();
     if accounts().kept_via(&site).is_empty() {
         return Ok(());
     }
-    let info = account::DeviceInfo::phone(&name, &phone_id, &version);
+    let mut info = account::DeviceInfo::phone(&name, &phone_id, &version);
+    if let Ok(k) = crate::devices::keys() {
+        let p = k.public();
+        info.sign_key = p.sign_key;
+        info.seal_key = p.seal_key;
+    }
     accounts().device_report(&site, &client, &info).map(|_| ())
 }
 

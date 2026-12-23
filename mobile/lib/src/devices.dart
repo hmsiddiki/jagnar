@@ -1,0 +1,130 @@
+// The account's devices on the phone (PLAN-ACCOUNT-DEVICES 8): your computers in one list with no pairing, this
+// phone's own code until one of them approves it, and the new devices waiting for a Yes from this phone. The core does
+// the work (keys, approvals, the sealed links); this side asks it after a sign-in, when the app comes to the front and
+// every few minutes while it is there, and shows what it says.
+
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+
+import 'rust/api/devices.dart' as core;
+import 'rust/api/machines.dart' show PairedMachine;
+
+/// One look at the account's devices (tests hand in their own).
+typedef LookDevices = Future<core.AccountDevices> Function();
+
+/// The owner's answer on a new device's card (tests hand in their own).
+typedef AnswerDevice = Future<core.AccountDevices> Function(String signKey, String sealKey, bool yes);
+
+Future<core.AccountDevices> lookWithCore() => core.accountDevices();
+
+Future<core.AccountDevices> answerWithCore(String signKey, String sealKey, bool yes) =>
+    core.accountDeviceAnswer(signKey: signKey, sealKey: sealKey, yes: yes);
+
+/// How often the list is looked at again while the app is in front (the computers look every five minutes too).
+const lookEvery = Duration(minutes: 5);
+
+class YourDevices extends ChangeNotifier {
+  YourDevices({LookDevices? look, AnswerDevice? answer})
+    : _look = look ?? lookWithCore,
+      _answer = answer ?? answerWithCore;
+
+  final LookDevices _look;
+  final AnswerDevice _answer;
+
+  /// The last answer (null: not signed in, or not looked at yet).
+  core.AccountDevices? _seen;
+  core.AccountDevices? get seen => _seen;
+
+  /// Why the last look failed (offline, signed out), if it did; the last list stays shown meanwhile.
+  String? why;
+
+  Timer? _timer;
+  bool _gone = false;
+  bool _looking = false;
+
+  /// This phone is signed in and approved: it reaches the account's computers.
+  bool get approved => _seen?.approved ?? false;
+
+  /// This phone's code while it waits for a computer's Yes (empty once approved).
+  String get waitingCode => _seen == null || approved ? '' : _seen!.code;
+
+  /// New devices waiting for a Yes here.
+  List<core.DeviceAsk> get asks => approved ? _seen!.ask : const [];
+
+  /// Your other computers that open over an account link, as machines the links and screens know.
+  List<PairedMachine> get machines => [
+    if (approved)
+      for (final d in _seen!.devices)
+        if (d.kept.isNotEmpty) PairedMachine(id: d.linkId, name: d.name, relay: '', keptName: '', kept: d.kept),
+  ];
+
+  /// One look now (a look already going is not started twice).
+  Future<void> refresh() async {
+    if (_looking || _gone) return;
+    _looking = true;
+    try {
+      _set(await _look(), null);
+    } catch (e) {
+      final text = _text(e);
+      // Signed out: nothing of the account is shown any more.
+      if (text.startsWith('Not signed in') || text.startsWith('Signed out by the site')) {
+        _set(null, null);
+      } else {
+        why = text;
+        if (!_gone) notifyListeners();
+      }
+    } finally {
+      _looking = false;
+    }
+  }
+
+  /// The owner said Yes or No on a new device's card; an error comes back to show.
+  Future<String?> answer(core.DeviceAsk ask, bool yes) async {
+    try {
+      _set(await _answer(ask.signKey, ask.sealKey, yes), null);
+      return null;
+    } catch (e) {
+      return _text(e);
+    }
+  }
+
+  /// Signed out: the list is emptied.
+  void clear() => _set(null, null);
+
+  /// Looks every few minutes from now on (the first look comes after the sign-in's report).
+  void keepLooking() {
+    _timer?.cancel();
+    _timer = Timer.periodic(lookEvery, (_) {
+      // Only once a look was made (signed in): a failed one (offline) is tried again too.
+      if (_seen != null || why != null) refresh();
+    });
+  }
+
+  /// Back in front: one look now, then every few minutes.
+  void toFront() {
+    keepLooking();
+    refresh();
+  }
+
+  void toBackground() {
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  void _set(core.AccountDevices? seen, String? why) {
+    if (_gone) return;
+    _seen = seen;
+    this.why = why;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _gone = true;
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  static String _text(Object e) => e is String ? e : e.toString();
+}

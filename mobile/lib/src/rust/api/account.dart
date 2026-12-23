@@ -10,7 +10,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 // These functions are ignored because they are not marked as `pub`: `signed_in`, `site`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`
 
-/// At start: the kept items the app read from its secret store (those named `account:…`), and the stream on which
+/// At start: the kept items the app read from its secret store (those named `account:…`, and `device:…` for the
+/// phone's device key and what it trusts, PLAN-ACCOUNT-DEVICES 8), and the stream on which
 /// every change comes back to be written there. Its first item has an empty name: the core is ready (the app waits
 /// for it before asking anything, so a renewed sign-in always has somewhere to go).
 Stream<KeptChange> accountKeep({required List<KeptItem> kept}) =>
@@ -50,6 +51,7 @@ Future<void> accountSignOut() =>
 /// Tells jagnar.com who this phone is (after a sign-in and at start), so the account's device list names it and
 /// shows it as a phone. `phone_id` is the phone's lasting id (kept in the Keystore), the same it sends when it pairs:
 /// removing the phone on the site is how its masters learn to cut it off. Not signed in: nothing is sent.
+/// PLAN-ACCOUNT-DEVICES 8: the phone's public device keys go with it, so the account's computers can approve it.
 Future<void> accountReport({
   required String name,
   required String phoneId,

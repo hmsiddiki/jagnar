@@ -4,10 +4,18 @@
 //!
 //! The connection code is not written again here: relay.rs, relay_wire.rs, relay_client.rs, direct.rs and account.rs
 //! (the jagnar.com sign-in) are compiled from src-tauri/src as they are (build.rs sets `phone_core`, which leaves out
-//! their master-only parts), so the desktop and the phone speak one protocol and a fix there is a fix here.
+//! their master-only parts), so the desktop and the phone speak one protocol and a fix there is a fix here. The
+//! account's devices (PLAN-ACCOUNT-DEVICES 8) come the same way: device_keys.rs (the phone's own keys),
+//! device_trust.rs (approvals and what is trusted) and account_list.rs (your devices in one list).
 
 #[path = "../../../src-tauri/src/account.rs"]
 pub mod account;
+#[path = "../../../src-tauri/src/account_list.rs"]
+pub mod account_list;
+#[path = "../../../src-tauri/src/device_keys.rs"]
+pub mod device_keys;
+#[path = "../../../src-tauri/src/device_trust.rs"]
+pub mod device_trust;
 #[path = "../../../src-tauri/src/direct.rs"]
 pub mod direct;
 #[path = "../../../src-tauri/src/relay.rs"]
@@ -18,6 +26,7 @@ pub mod relay_client;
 pub mod relay_wire;
 
 pub mod api;
+pub mod devices;
 mod frb_generated;
 mod kept;
 pub mod links;

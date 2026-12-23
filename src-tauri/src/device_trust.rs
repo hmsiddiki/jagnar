@@ -14,11 +14,17 @@
 //! - A new device has nothing to check its approver against yet: the first time it finds itself approved, it takes the
 //!   chain of approvals that led to it (approver, the approver's approver, down to the device that approved itself),
 //!   each signature checked. This is the one place it trusts on first sight; after that, only signatures count.
+//!
+//! The phone's core compiles this file too (phone_core, PLAN-ACCOUNT-DEVICES 8): the list reading, the codes, the
+//! approvals and `look` are the same there; the Inbox cards and the data-folder checks below are the computers' own.
 
 use crate::device_keys::{DeviceKeys, verify};
+#[cfg(not(phone_core))]
 use crate::store::Db;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(not(phone_core))]
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -158,7 +164,7 @@ impl Trust {
     }
 
     /// Starts over for another device key or another account.
-    fn for_(mut self, me: &str, uid: &str) -> Self {
+    pub fn for_(mut self, me: &str, uid: &str) -> Self {
         if self.me != me || self.uid != uid {
             self = Trust {
                 me: me.to_string(),
@@ -194,7 +200,8 @@ impl Trust {
             .find_map(|(s, _)| self.peer(s).map(|k| (s.clone(), k.clone())))
     }
 
-    fn take(&mut self, r: &Row) -> bool {
+    /// Trusts the device `r` (its keys as listed); false when it was trusted already.
+    pub fn take(&mut self, r: &Row) -> bool {
         if r.sign_key.is_empty() || self.trusts(&r.sign_key) {
             return false;
         }
@@ -324,6 +331,7 @@ pub fn sign_approval(keys: &DeviceKeys, uid: &str, r: &Row, at: i64) -> String {
 }
 
 /// What the account's device checks work with.
+#[cfg(not(phone_core))]
 pub struct Ctx<'a> {
     pub db: &'a Db,
     pub dir: &'a Path,
@@ -333,6 +341,7 @@ pub struct Ctx<'a> {
     pub tell: &'a dyn Fn(&Value),
 }
 
+#[cfg(not(phone_core))]
 fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -341,6 +350,7 @@ fn now() -> i64 {
 }
 
 /// This device's trust, read and set for its key and account.
+#[cfg(not(phone_core))]
 fn trust_for(ctx: &Ctx) -> Result<Trust, String> {
     let me = ctx.keys.public().sign_key;
     let kept = Trust::read(ctx.dir);
@@ -366,6 +376,7 @@ pub fn forget_account(dir: &Path) {
 
 /// One look at the account's devices: approves itself when it is the first, shows a card per device to approve, and
 /// its own waiting line until it is approved. Answers what it saw.
+#[cfg(not(phone_core))]
 pub fn check(ctx: &Ctx) -> Result<Look, String> {
     let mut list = rows(&ctx.site.devices()?);
     let mut trust = trust_for(ctx)?;
@@ -464,6 +475,7 @@ pub fn check(ctx: &Ctx) -> Result<Look, String> {
 
 /// The owner answered a card: Yes signs the device's keys and sends the approval, No is remembered. False when the
 /// item is not such a card.
+#[cfg(not(phone_core))]
 pub fn answered(ctx: &Ctx, item: &crate::inbox::InboxItem) -> bool {
     let Some(src) = item
         .source
@@ -515,6 +527,6 @@ pub fn answered(ctx: &Ctx, item: &crate::inbox::InboxItem) -> bool {
     true
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(phone_core)))]
 #[path = "device_trust_tests.rs"]
 mod tests;

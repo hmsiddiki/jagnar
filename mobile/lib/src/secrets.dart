@@ -1,7 +1,8 @@
 // The phone's secret store: the pairing keys and the jagnar.com sign-in, kept in the Android Keystore
 // (flutter_secure_storage) and nowhere else. Names: `machine:<master id>` for a pairing, `account:<site>` for the
-// sign-in, `lock:` for the app lock, `phone:` for this phone's id and name on the account. The Rust core gets them from
-// here when it needs them; it keeps nothing in files.
+// sign-in, `device:` for this phone's own device key and the account devices it trusts, `lock:` for the app lock,
+// `phone:` for this phone's id and name on the account. The Rust core gets them from here when it needs them; it keeps
+// nothing in files.
 
 import 'dart:math';
 
@@ -50,6 +51,9 @@ class MemoryBackend implements SecretBackend {
 const machinePrefix = 'machine:';
 const accountPrefix = 'account:';
 
+/// This phone's device key pair and what it trusts (`device:key`, `device:trust`): made and changed by the core only.
+const devicePrefix = 'device:';
+
 /// The app lock's settings: kept here, so they cannot be turned off by changing the app's files.
 const lockPrefix = 'lock:';
 
@@ -68,6 +72,7 @@ class Secrets {
     final ok =
         (name.startsWith(machinePrefix) && name.length > machinePrefix.length) ||
         (name.startsWith(accountPrefix) && name.length > accountPrefix.length) ||
+        (name.startsWith(devicePrefix) && name.length > devicePrefix.length) ||
         (name.startsWith(lockPrefix) && name.length > lockPrefix.length) ||
         (name.startsWith(phonePrefix) && name.length > phonePrefix.length) ||
         (name.startsWith(prefPrefix) && name.length > prefPrefix.length);

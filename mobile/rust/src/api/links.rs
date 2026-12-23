@@ -22,13 +22,14 @@ fn shown(r: Road) -> String {
 }
 
 /// Opens the link to the master in `kept` (an open one is closed first); its road comes on `changes`, first at once.
+/// `kept` is a kept pairing, or one of the account's devices as `account_devices` gives it (PLAN-ACCOUNT-DEVICES 8).
 /// An error says why it could not be opened (no network, the relay or the master not there, this phone removed).
 /// The error goes on the stream, and only there: the bridge runs a streaming function without awaiting it, so a
 /// returned error never reached the app (it stayed on "Connecting…" when this phone was removed) and only showed up
 /// as an uncaught error. The id given back is empty then.
 pub fn link_open(kept: String, changes: StreamSink<LinkChange>) -> Result<String, String> {
-    let id = match links::paired(&kept) {
-        Ok(p) => p.master_id,
+    let id = match links::link_id(&kept) {
+        Ok(id) => id,
         Err(e) => return Ok(told(&changes, e)),
     };
     let who = id.clone();

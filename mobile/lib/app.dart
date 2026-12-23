@@ -1,5 +1,6 @@
 // The app's shell: four tabs at the bottom (Machines, Runs, Inbox, Chat), the Account sheet (jagnar.com sign-in) and
-// the About sheet. Machines lists the kept pairings with how each is reached; picking one shows its projects, and the
+// the About sheet. Machines lists your devices on the Jagnar account (no pairing; PLAN-ACCOUNT-DEVICES 8) and then
+// the other people's machines this phone paired with, with how each is reached; picking one shows its projects, and the
 // project picked is what Runs works on: its plans and its run, live. Inbox gathers every paired computer's Inbox, with
 // the questions waiting counted on its tab. Chat lists the picked project's chats with the computer's agent and
 // opens one live, or a new one. A tapped push opens the Inbox at its item.
@@ -9,6 +10,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import 'src/chat.dart';
+import 'src/devices.dart';
 import 'src/inbox.dart';
 import 'src/inbox_screen.dart';
 import 'src/links.dart';
@@ -19,6 +21,7 @@ import 'src/projects.dart';
 import 'src/push.dart';
 import 'src/question_bubble.dart';
 import 'src/runs.dart';
+import 'src/rust/api/devices.dart' show DeviceAsk;
 import 'src/rust/api/machines.dart' show PairedMachine;
 import 'src/signin.dart';
 import 'theme.dart';
@@ -33,6 +36,7 @@ class JagnarApp extends StatelessWidget {
     this.scanner,
     this.lock,
     this.push,
+    this.devices,
   });
 
   /// The Rust core's answer to "which version are you" (the app's first proof the core is there).
@@ -52,6 +56,9 @@ class JagnarApp extends StatelessWidget {
   /// Push notifications (null: none).
   final Push? push;
 
+  /// The account's devices (null: none shown, only pairings).
+  final YourDevices? devices;
+
   @override
   Widget build(BuildContext context) {
     final lock = this.lock;
@@ -70,6 +77,7 @@ class JagnarApp extends StatelessWidget {
         scanner: scanner,
         lock: lock,
         push: push,
+        devices: devices,
       ),
     );
   }
@@ -126,6 +134,7 @@ class Shell extends StatefulWidget {
     this.scanner,
     this.lock,
     this.push,
+    this.devices,
   });
   final String coreVersion;
   final Account account;
@@ -134,6 +143,7 @@ class Shell extends StatefulWidget {
   final ScannerView? scanner;
   final AppLock? lock;
   final Push? push;
+  final YourDevices? devices;
 
   @override
   State<Shell> createState() => _ShellState();
@@ -156,6 +166,9 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     widget.machines.addListener(_machinesChanged);
     _links.onHost = widget.machines.nameFromHost;
     _machinesChanged();
+    widget.devices?.addListener(_devicesChanged);
+    widget.account.addListener(_accountChanged);
+    widget.devices?.keepLooking();
     final push = widget.push;
     if (push != null) {
       if (push.token.isNotEmpty) _links.setPushToken(push.token);
@@ -225,6 +238,9 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     }
     WidgetsBinding.instance.removeObserver(this);
     widget.machines.removeListener(_machinesChanged);
+    widget.devices?.removeListener(_devicesChanged);
+    widget.devices?.toBackground();
+    widget.account.removeListener(_accountChanged);
     _inbox.dispose();
     _questions.dispose();
     if (widget.links == null) _links.dispose();
@@ -239,15 +255,35 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     if (_picked != null && !list.any((m) => m.id == _picked!.machine.id)) setState(() => _picked = null);
   }
 
+  /// The account's devices changed (a look, a Yes): the computers that open with no pairing join the list.
+  void _devicesChanged() {
+    final d = widget.devices;
+    if (d != null) widget.machines.setYours(d.machines);
+  }
+
+  /// Signed out: the account's devices leave the list.
+  void _accountChanged() {
+    if (widget.account.value is SignedOut) widget.devices?.clear();
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     switch (state) {
       case AppLifecycleState.resumed:
         _links.toFront(widget.machines.value);
+        if (widget.account.value is SignedInAs) widget.devices?.toFront();
       case AppLifecycleState.paused || AppLifecycleState.hidden:
         _links.toBackground();
+        widget.devices?.toBackground();
       default:
     }
+  }
+
+  /// The owner answered a new device's card on the phone.
+  Future<void> _answerDevice(DeviceAsk ask, bool yes) async {
+    final why = await widget.devices?.answer(ask, yes);
+    if (why == null || !mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(why)));
   }
 
   Future<void> _pair() async {
@@ -353,6 +389,8 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
           MachineList(
             machines: widget.machines,
             links: _links,
+            devices: widget.devices,
+            onAnswer: _answerDevice,
             onOpen: _open,
             empty: EmptyState(title: _tabs[0].emptyTitle, text: _tabs[0].emptyText),
           ),
@@ -388,7 +426,9 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   }
 }
 
-/// The paired machines kept on this phone, with how each is reached now; tapping one opens its projects.
+/// Your devices on the account first, then the machines this phone paired with (other people's), with how each is
+/// reached now; tapping one opens its projects. Above them: this phone's code while it waits for a computer's Yes,
+/// and a card for each new device waiting for a Yes here.
 class MachineList extends StatelessWidget {
   const MachineList({
     super.key,
@@ -396,47 +436,136 @@ class MachineList extends StatelessWidget {
     required this.links,
     required this.onOpen,
     required this.empty,
+    this.devices,
+    this.onAnswer,
   });
   final Machines machines;
   final Links links;
   final void Function(PairedMachine) onOpen;
   final Widget empty;
+  final YourDevices? devices;
+  final void Function(DeviceAsk ask, bool yes)? onAnswer;
 
   @override
   Widget build(BuildContext context) {
+    final devices = this.devices;
     return ListenableBuilder(
-      listenable: Listenable.merge([machines, links]),
+      listenable: Listenable.merge([machines, links, ?devices]),
       builder: (context, _) {
         final list = machines.value;
-        if (list.isEmpty) return empty;
-        return ListView(
-          children: [
-            for (final m in list)
-              ListTile(
-                key: Key('machine-${m.id}'),
-                leading: const Icon(Icons.computer),
-                title: Text(m.name.isEmpty ? 'Unnamed computer' : m.name),
-                subtitle: Row(
+        final t = Theme.of(context).textTheme;
+        final top = <Widget>[
+          if (devices != null && devices.waitingCode.isNotEmpty)
+            Card(
+              key: const Key('device-waiting'),
+              margin: const EdgeInsets.all(Space.s3),
+              child: Padding(
+                padding: const EdgeInsets.all(Space.s4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    RoadDot(links.stateOf(m.id)),
-                    const SizedBox(width: Space.s2),
-                    Expanded(
-                      child: Text(
-                        roadText(links.stateOf(m.id)),
-                        key: Key('road-${m.id}'),
-                        style: Theme.of(context).textTheme.bodySmall,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
+                    Text('Approve this phone from one of your computers', style: t.titleMedium),
+                    const SizedBox(height: Space.s2),
+                    Text(
+                      'This phone is signed in to your Jagnar account but cannot reach your computers yet. One of them '
+                      'shows a card for it: say Yes there if it shows the code ${devices.waitingCode}.',
+                      style: t.bodyMedium,
                     ),
                   ],
                 ),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => onOpen(m),
               ),
+            ),
+          if (devices != null)
+            for (final a in devices.asks)
+              Card(
+                key: Key('device-ask-${a.id}'),
+                margin: const EdgeInsets.all(Space.s3),
+                child: Padding(
+                  padding: const EdgeInsets.all(Space.s4),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${a.name.isEmpty ? 'A new device' : a.name} signed in. Let it reach your other machines?',
+                        style: t.titleMedium,
+                      ),
+                      const SizedBox(height: Space.s2),
+                      Text(
+                        'Say Yes only if it shows the code ${a.code}. No leaves it out (it stays signed in until you '
+                        'sign it out on jagnar.com).',
+                        style: t.bodyMedium,
+                      ),
+                      const SizedBox(height: Space.s3),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          TextButton(
+                            key: Key('device-no-${a.id}'),
+                            onPressed: () => onAnswer?.call(a, false),
+                            child: const Text('No'),
+                          ),
+                          const SizedBox(width: Space.s2),
+                          FilledButton(
+                            key: Key('device-yes-${a.id}'),
+                            onPressed: () => onAnswer?.call(a, true),
+                            child: const Text('Yes, let it in'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+        ];
+        if (list.isEmpty && top.isEmpty) return empty;
+        final mine = [
+          for (final m in list)
+            if (machines.isYours(m.id)) m,
+        ];
+        final others = [
+          for (final m in list)
+            if (!machines.isYours(m.id)) m,
+        ];
+        Widget header(String text, String key) => Padding(
+          key: Key(key),
+          padding: const EdgeInsets.fromLTRB(Space.edge, Space.s4, Space.edge, Space.s1),
+          child: Text(text, style: t.labelLarge),
+        );
+        return ListView(
+          children: [
+            ...top,
+            if (mine.isNotEmpty) header('Your devices', 'your-devices'),
+            for (final m in mine) _tile(context, m),
+            if (mine.isNotEmpty && others.isNotEmpty) header("Other people's machines", 'other-machines'),
+            for (final m in others) _tile(context, m),
           ],
         );
       },
+    );
+  }
+
+  Widget _tile(BuildContext context, PairedMachine m) {
+    return ListTile(
+      key: Key('machine-${m.id}'),
+      leading: const Icon(Icons.computer),
+      title: Text(m.name.isEmpty ? 'Unnamed computer' : m.name),
+      subtitle: Row(
+        children: [
+          RoadDot(links.stateOf(m.id)),
+          const SizedBox(width: Space.s2),
+          Expanded(
+            child: Text(
+              roadText(links.stateOf(m.id)),
+              key: Key('road-${m.id}'),
+              style: Theme.of(context).textTheme.bodySmall,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ],
+      ),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () => onOpen(m),
     );
   }
 }

@@ -1081,18 +1081,14 @@ impl Conversation {
 /// The `pairing` of a Connect from a device of the same account: this, then its signing key.
 pub const ACCOUNT: &str = "account:";
 /// The first sealed line each way on an account link: the proof, then the signature (base64).
-#[cfg(not(phone_core))]
 const PROOF: &str = "\u{2}proof ";
 /// The master's line once the other device's proof checked out: the link is open from here on.
-#[cfg(not(phone_core))]
 const PROVEN: &str = "\u{2}proven";
 /// What the account link's key is made for (link_key's context).
-#[cfg(not(phone_core))]
 const LINK_CONTEXT: &[u8] = b"jagnar account link v1";
 
 /// What a side signs to prove it holds its signing key on this session: its role, both random values (as sent) and
 /// both signing keys, so a proof is good for one session, one direction and one pair of devices only.
-#[cfg(not(phone_core))]
 fn proof_message(
     role: &str,
     handler_nonce: &str,
@@ -1104,7 +1100,6 @@ fn proof_message(
 }
 
 /// Whether `line` is `signer`'s proof for this session.
-#[cfg(not(phone_core))]
 fn proof_checks(line: &[u8], role: &str, hn: &str, mn: &str, signer: &str, peer: &str) -> bool {
     line.strip_prefix(PROOF.as_bytes())
         .and_then(|sig| std::str::from_utf8(sig).ok())
@@ -1119,8 +1114,8 @@ fn proof_checks(line: &[u8], role: &str, hn: &str, mn: &str, signer: &str, peer:
 
 /// Opens a sealed session with another device of this account through `relay`: `peer_sign` and `peer_seal` are its
 /// public keys as this device trusts them (device_trust.rs `Trust::peer`). Answers once the other device proved its
-/// signing key; the conversation then carries the same lines as a paired session.
-#[cfg(not(phone_core))]
+/// signing key; the conversation then carries the same lines as a paired session. The phone's core opens its account
+/// links with this too (PLAN-ACCOUNT-DEVICES 8).
 pub fn open_account_session(
     relay: &str,
     keys: &crate::device_keys::DeviceKeys,
@@ -1131,7 +1126,6 @@ pub fn open_account_session(
 }
 
 /// The same, naming itself as `me` (tests: a device that names a key it does not hold).
-#[cfg(not(phone_core))]
 fn open_account_as(
     relay: &str,
     keys: &crate::device_keys::DeviceKeys,
@@ -1273,6 +1267,11 @@ pub struct Config {
     pub name: String,
     #[serde(default)]
     pub devices: Vec<Device>,
+    /// PLAN-ACCOUNT-DEVICES 8: push tokens of the account's phones that reach this computer over account links (no
+    /// pairing), by the phone's signing key. A phone that is no longer one of this account's approved devices gets no
+    /// push (checked at each push).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub account_push: std::collections::BTreeMap<String, String>,
 }
 
 #[cfg(not(phone_core))]
@@ -1640,8 +1639,7 @@ impl RelayMaster {
         })
     }
 
-    /// Tests: this master is the device with `keys`.
-    #[cfg(test)]
+    /// Tests (here and the phone core's, which run a real master): this master is the device with `keys`.
     pub fn use_device_keys(&self, keys: Arc<crate::device_keys::DeviceKeys>) {
         *self.keys.lock().unwrap_or_else(|e| e.into_inner()) = Some(keys);
     }
@@ -2306,6 +2304,9 @@ impl RelayMaster {
                         changed = true;
                     }
                 }
+                let before = i.config.account_push.len();
+                i.config.account_push.retain(|_, t| !tokens.contains(t));
+                changed |= i.config.account_push.len() != before;
                 if changed {
                     let c = i.config.clone();
                     drop(i);
@@ -2520,6 +2521,27 @@ impl RelayMaster {
         };
         let mut i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let mut changed = false;
+        // PLAN-ACCOUNT-DEVICES 8: a phone on an account link (it proved its key before any line passed) is kept by
+        // its signing key.
+        let account = pairing.strip_prefix(ACCOUNT).filter(|k| !k.is_empty());
+        if !token.is_empty() {
+            let before = i.config.account_push.len();
+            i.config
+                .account_push
+                .retain(|k, t| *t != token || Some(k.as_str()) == account);
+            changed |= i.config.account_push.len() != before;
+        }
+        if let Some(key) = account {
+            let had = i.config.account_push.get(key).cloned().unwrap_or_default();
+            if had != token {
+                if token.is_empty() {
+                    i.config.account_push.remove(key);
+                } else {
+                    i.config.account_push.insert(key.to_string(), token.clone());
+                }
+                changed = true;
+            }
+        }
         for d in i.config.devices.iter_mut() {
             let want = if d.pairing == pairing {
                 token.clone()
@@ -2545,17 +2567,26 @@ impl RelayMaster {
     /// which sends a push with no text). Answers how many phones were asked for; 0 when none gave a token or this
     /// computer is not connected to the relay.
     pub fn push(&self, item: &str) -> usize {
+        let trust = crate::device_trust::Trust::read(self.dir());
         let tokens: Vec<String> = {
             let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if !i.config.enabled || !i.connected {
                 return 0;
             }
-            i.config
+            let mut t: Vec<String> = i
+                .config
                 .devices
                 .iter()
                 .filter(|d| !d.push.is_empty())
                 .map(|d| d.push.clone())
-                .collect()
+                .collect();
+            // Account phones only while they are approved devices on the account's list.
+            for (key, token) in &i.config.account_push {
+                if trust.peer(key).is_some() && !t.contains(token) {
+                    t.push(token.clone());
+                }
+            }
+            t
         };
         let n = tokens.len();
         if n == 0
@@ -2579,6 +2610,17 @@ impl RelayMaster {
             .devices
             .iter()
             .map(|d| (d.pairing.clone(), d.push.clone()))
+            .collect()
+    }
+
+    /// The account phones' push tokens kept (tests).
+    #[cfg(test)]
+    fn account_push_tokens(&self) -> Vec<(String, String)> {
+        let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        i.config
+            .account_push
+            .iter()
+            .map(|(k, t)| (k.clone(), t.clone()))
             .collect()
     }
 
@@ -4092,5 +4134,124 @@ mod tests {
             );
         }
         rm.configure(&relay, "Zorin", false, master).unwrap();
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 8: a phone of the account that reaches this computer over an account link (no pairing)
+    /// gives its push token there; the computer keeps it by the phone's signing key, wakes it like a paired phone, and
+    /// stops the moment the phone is no longer on the account's list. A token Firebase calls gone is forgotten.
+    #[test]
+    fn an_account_phone_gets_pushes_while_it_is_one_of_the_accounts_devices() {
+        use crate::device_keys::DeviceKeys;
+        use crate::device_trust::{By, Row, Trust, look, sign_approval};
+        type Sent = Arc<Mutex<Vec<String>>>;
+        struct Fake(Sent);
+        impl crate::fcm::Pusher for Fake {
+            fn send(&mut self, token: &str, _master: &str, _item: &str) -> crate::fcm::Sent {
+                self.0.lock().unwrap().push(token.into());
+                if token == "gone-token" {
+                    crate::fcm::Sent::Gone
+                } else {
+                    crate::fcm::Sent::Ok
+                }
+            }
+        }
+        let (relay, server) = crate::relay_server::start_local_relay(
+            crate::relay_wire::PING_EVERY,
+            crate::relay_wire::SILENT,
+        )
+        .unwrap();
+        let sent: Sent = Arc::default();
+        server.set_pusher(Box::new(Fake(sent.clone())));
+        let uid = "7";
+        let (mac, phone) = (Arc::new(DeviceKeys::for_test()), DeviceKeys::for_test());
+        let row = |id: &str, k: &DeviceKeys, by: &DeviceKeys, this: bool| {
+            let p = k.public();
+            let mut r = Row {
+                id: id.into(),
+                name: id.into(),
+                sign_key: p.sign_key,
+                seal_key: p.seal_key,
+                approved_by: None,
+                approved_at: 100,
+                this,
+            };
+            r.approved_by = Some(By {
+                device: String::new(),
+                key: by.public().sign_key,
+                signature: sign_approval(by, uid, &r, 100),
+            });
+            r
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut trust = Trust {
+            me: mac.public().sign_key,
+            uid: uid.into(),
+            ..Default::default()
+        };
+        look(
+            &mut trust,
+            &[
+                row("s-1", &mac, &mac, true),
+                row("p-2", &phone, &mac, false),
+            ],
+        );
+        trust.write(dir.path()).unwrap();
+        let master = crate::master::Master::open(dir.path()).unwrap().shared();
+        let rm = RelayMaster::open(dir.path());
+        rm.use_device_keys(mac.clone());
+        rm.configure(&relay, "Mac", true, master.clone()).unwrap();
+        let (msign, mseal) = (mac.public().sign_key, mac.public().seal_key);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut c = loop {
+            match open_account_session(&relay, &phone, &msign, &mseal) {
+                Ok(c) => break c,
+                Err(e) => {
+                    assert!(Instant::now() < deadline, "no account link: {e}");
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        };
+        let until = |what: &str, mut ok: Box<dyn FnMut() -> bool + '_>| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !ok() {
+                assert!(Instant::now() < deadline, "{what}");
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        };
+        let psign = phone.public().sign_key;
+        c.send_line(&format!("{PUSH_LINE}tok-a")).unwrap();
+        until(
+            "the phone's token kept by its key",
+            Box::new(|| rm.account_push_tokens() == vec![(psign.clone(), "tok-a".to_string())]),
+        );
+        assert_eq!(rm.push("item-1"), 1);
+        until(
+            "the push sent",
+            Box::new(|| sent.lock().unwrap().as_slice() == ["tok-a"]),
+        );
+        // Gone at Firebase: forgotten.
+        c.send_line(&format!("{PUSH_LINE}gone-token")).unwrap();
+        until(
+            "the new token kept",
+            Box::new(|| rm.account_push_tokens() == vec![(psign.clone(), "gone-token".into())]),
+        );
+        assert_eq!(rm.push("item-2"), 1);
+        until(
+            "the gone token forgotten",
+            Box::new(|| rm.account_push_tokens().is_empty()),
+        );
+        // The phone left the account's list (signed out): no more pushes, though its token is still kept.
+        c.send_line(&format!("{PUSH_LINE}tok-b")).unwrap();
+        until(
+            "tok-b kept",
+            Box::new(|| !rm.account_push_tokens().is_empty()),
+        );
+        assert_eq!(rm.push("item-3"), 1);
+        let mut t = Trust::read(dir.path());
+        look(&mut t, &[row("s-1", &mac, &mac, true)]);
+        t.write(dir.path()).unwrap();
+        assert_eq!(rm.push("item-4"), 0, "a signed-out phone is not woken");
+        c.close();
+        rm.configure(&relay, "Mac", false, master).unwrap();
     }
 }

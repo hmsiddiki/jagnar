@@ -1,5 +1,9 @@
 // The paired machines this phone keeps: each pairing (key included) in the secret store under `machine:<id>`,
 // read back through the core at start, so a pairing lasts across restarts and never sits in a plain file.
+//
+// PLAN-ACCOUNT-DEVICES 8: the account's own computers join the list with no pairing (devices.dart hands them in). They
+// come first ("Your devices"); a computer of the account that this phone also paired with keeps using its pairing
+// (matched by name) until pairings move over; the other pairings are "Other people's machines".
 
 import 'dart:convert';
 
@@ -15,8 +19,7 @@ core.PairedMachine readKept(String kept) => core.readKeptMachine(kept: kept);
 
 /// Pairs with a master through a relay by the code it shows, telling it this phone's account id; tests hand in their
 /// own.
-typedef PairWith =
-    Future<core.PairedMachine> Function(String relay, String code, String phoneName, String phoneId);
+typedef PairWith = Future<core.PairedMachine> Function(String relay, String code, String phoneName, String phoneId);
 
 Future<core.PairedMachine> pairWithCore(String relay, String code, String phoneName, String phoneId) =>
     core.pairMachine(relay: relay, code: code, phoneName: phoneName, phoneId: phoneId);
@@ -36,12 +39,51 @@ class Machines extends ValueNotifier<List<core.PairedMachine>> {
   }) : _read = read ?? readKept,
        _pair = pair ?? pairWithCore,
        readLink = readLink ?? readLinkWithCore,
+       _paired = List.unmodifiable(initial),
        super(List.unmodifiable(initial));
 
   final Secrets _secrets;
   final ReadKept _read;
   final PairWith _pair;
   final ReadLink readLink;
+
+  /// The kept pairings, by name.
+  List<core.PairedMachine> _paired;
+
+  /// The account's computers that open with no pairing (devices.dart).
+  List<core.PairedMachine> _yours = const [];
+
+  /// The ids in [value] that are your own devices (the rest are other people's machines).
+  Set<String> _mine = const {};
+
+  /// Whether the machine `id` is one of your own devices (on the account), not only paired.
+  bool isYours(String id) => _mine.contains(id);
+
+  /// The account's computers as devices.dart sees them now (empty: signed out or not approved).
+  void setYours(List<core.PairedMachine> devices) {
+    _yours = List.unmodifiable(devices);
+    _compose();
+  }
+
+  /// Your devices first (a paired one by its pairing), then the other pairings; each group by name.
+  void _compose() {
+    String key(core.PairedMachine m) => m.name.trim().toLowerCase();
+    final used = <String>{};
+    final mine = <core.PairedMachine>[];
+    for (final d in _yours) {
+      final p = _paired.where((p) => key(p).isNotEmpty && key(p) == key(d) && !used.contains(p.id)).firstOrNull;
+      if (p != null) used.add(p.id);
+      mine.add(p ?? d);
+    }
+    int byName(core.PairedMachine a, core.PairedMachine b) => a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    mine.sort(byName);
+    final others = [
+      for (final p in _paired)
+        if (!used.contains(p.id)) p,
+    ];
+    _mine = {for (final m in mine) m.id};
+    value = List.unmodifiable([...mine, ...others]);
+  }
 
   /// Pairs this phone with a computer and keeps the pairing; gives the machine paired with. The computer is told this
   /// phone's account id, so removing the phone on jagnar.com removes it there too.
@@ -62,7 +104,8 @@ class Machines extends ValueNotifier<List<core.PairedMachine>> {
       } catch (_) {}
     }
     out.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-    value = List.unmodifiable(out);
+    _paired = List.unmodifiable(out);
+    _compose();
   }
 
   /// Keeps a new pairing (a machine paired again replaces the one before).
@@ -73,7 +116,7 @@ class Machines extends ValueNotifier<List<core.PairedMachine>> {
 
   /// A pairing kept without a name gets the computer's own name (its `hello` host), so every screen shows it.
   Future<void> nameFromHost(String id, String host) async {
-    final m = value.where((m) => m.id == id).firstOrNull;
+    final m = _paired.where((m) => m.id == id).firstOrNull;
     if (m == null || m.name.isNotEmpty || host.trim().isEmpty) return;
     final kept = jsonDecode(m.kept) as Map<String, dynamic>;
     kept['master_name'] = host.trim();
@@ -82,8 +125,9 @@ class Machines extends ValueNotifier<List<core.PairedMachine>> {
     await load();
   }
 
-  /// Forgets a pairing on this phone.
+  /// Forgets a pairing on this phone (an account device has none to forget).
   Future<void> forget(core.PairedMachine m) async {
+    if (m.keptName.isEmpty) return;
     await _secrets.delete(m.keptName);
     await load();
   }

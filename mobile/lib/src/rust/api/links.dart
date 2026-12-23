@@ -11,6 +11,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `eq`, `fmt`
 
 /// Opens the link to the master in `kept` (an open one is closed first); its road comes on `changes`, first at once.
+/// `kept` is a kept pairing, or one of the account's devices as `account_devices` gives it (PLAN-ACCOUNT-DEVICES 8).
 /// An error says why it could not be opened (no network, the relay or the master not there, this phone removed).
 /// The error goes on the stream, and only there: the bridge runs a streaming function without awaiting it, so a
 /// returned error never reached the app (it stayed on "Connecting…" when this phone was removed) and only showed up

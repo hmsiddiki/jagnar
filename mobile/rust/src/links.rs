@@ -1,9 +1,14 @@
 //! The phone's open links to its paired masters (docs/PLAN-MOBILE.md step 6), one per master, kept here by the
 //! master's id so the app only passes plain text: it opens a link with the kept pairing, calls commands by the
 //! master's id, and hears each link's road (direct or relay) and its end on a callback.
+//!
+//! PLAN-ACCOUNT-DEVICES 8: one of the account's own computers opens the same way, with no pairing: its "kept" text
+//! names only the device (`{"account": {"device": "s-…"}}`), its link id is `account:` and that id, and the core
+//! takes its keys from what the phone trusts (devices.rs), never from the app.
 
 use crate::master::{Change, Master};
 use crate::relay_client::Paired;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -46,12 +51,55 @@ pub fn paired(kept: &str) -> Result<Paired, String> {
     Ok(p)
 }
 
-/// Opens the link to a paired master (a link already open to it is closed first) and gives its id. `on_change`
-/// hears the road (Relay at once, Direct when the home network is taken, Relay again when it drops) and Closed
-/// when the link ends by itself; never after `close` or a newer `open` for the same master.
+/// The link id of one of the account's devices starts with this.
+pub const ACCOUNT_ID: &str = "account:";
+
+/// One of the account's devices as the app passes it: the device's id on the account, and the relay to reach it
+/// through (empty: Jagnar's own).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountKept {
+    pub device: String,
+    #[serde(default)]
+    pub relay: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct AccountText {
+    account: AccountKept,
+}
+
+/// The text the app passes to open the account's device `device` (its id on the account).
+pub fn account_kept(device: &str, relay: &str) -> String {
+    serde_json::to_string(&AccountText {
+        account: AccountKept {
+            device: device.to_string(),
+            relay: relay.to_string(),
+        },
+    })
+    .unwrap_or_default()
+}
+
+/// The account's device a kept text names, if it is one.
+pub fn account(kept: &str) -> Option<AccountKept> {
+    serde_json::from_str::<AccountText>(kept)
+        .ok()
+        .map(|t| t.account)
+        .filter(|a| !a.device.trim().is_empty())
+}
+
+/// The id a kept text's link goes by: the master's id for a pairing, `account:<device id>` for an account device.
+pub fn link_id(kept: &str) -> Result<String, String> {
+    match account(kept) {
+        Some(a) => Ok(format!("{ACCOUNT_ID}{}", a.device)),
+        None => paired(kept).map(|p| p.master_id),
+    }
+}
+
+/// Opens the link to a paired master or one of the account's devices (a link already open to it is closed first)
+/// and gives its id. `on_change` hears the road (Relay at once, Direct when the home network is taken, Relay again
+/// when it drops) and Closed when the link ends by itself; never after `close` or a newer `open` for the same master.
 pub fn open(kept: &str, on_change: impl Fn(Road) + Send + Sync + 'static) -> Result<String, String> {
-    let p = paired(kept)?;
-    let id = p.master_id.clone();
+    let id = link_id(kept)?;
     close(&id);
     let round = {
         static ROUND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -59,7 +107,7 @@ pub fn open(kept: &str, on_change: impl Fn(Road) + Send + Sync + 'static) -> Res
     };
     let on_change = Arc::new(on_change);
     let (tell, who) = (on_change.clone(), id.clone());
-    let master = Master::connect(&p, move |c| {
+    let changed = move |c| {
         // Only the current link of this master speaks.
         if lock().get(&who).is_none_or(|l| l.round != round) {
             return;
@@ -71,7 +119,14 @@ pub fn open(kept: &str, on_change: impl Fn(Road) + Send + Sync + 'static) -> Res
                 tell(Road::Closed)
             }
         }
-    })?;
+    };
+    let master = match account(kept) {
+        Some(a) => {
+            let relay = crate::relay_client::check_relay_url(&a.relay)?;
+            Master::connect_account(crate::devices::open_link_now(&relay, &a.device)?, changed)
+        }
+        None => Master::connect(&paired(kept)?, changed)?,
+    };
     let master = Arc::new(master);
     let road = if master.is_direct() { Road::Direct } else { Road::Relay };
     lock().insert(id.clone(), OpenLink { master, round });
@@ -160,5 +215,16 @@ mod tests {
         close("nobody");
         assert!(open("not json", |_| {}).is_err());
         assert!(open(r#"{"relay":"","master_id":"","master_name":"","pairing":"","key":""}"#, |_| {}).is_err());
+    }
+
+    #[test]
+    fn an_account_device_goes_by_its_own_id_and_needs_no_pairing() {
+        let kept = account_kept("s-12", "");
+        assert_eq!(link_id(&kept).unwrap(), "account:s-12");
+        assert_eq!(account(&kept).unwrap().device, "s-12");
+        assert!(account(r#"{"account":{"device":" "}}"#).is_none());
+        // Not signed in (no keys handed in): refused plainly, nothing kept open.
+        assert!(open(&kept, |_| {}).is_err());
+        assert_eq!(road("account:s-12"), Road::Closed);
     }
 }

@@ -68,10 +68,14 @@ class Account extends ValueNotifier<SignInState> {
   StreamSubscription<core.KeptChange>? _changes;
   Future<void> _writing = Future.value();
 
-  /// Hands the kept sign-in to the core and writes back every change it makes; then asks the site who is signed in
-  /// (a kept sign-in shows at once, before the site answers).
+  /// After this phone told the site who it is (its device keys with it): the account's devices are looked at then
+  /// (PLAN-ACCOUNT-DEVICES 8), so a new phone shows up on the computers' cards at once.
+  Future<void> Function()? afterReport;
+
+  /// Hands the kept sign-in (and this phone's device key and trust) to the core and writes back every change it
+  /// makes; then asks the site who is signed in (a kept sign-in shows at once, before the site answers).
   Future<void> start() async {
-    final kept = await _secrets.withPrefix(accountPrefix);
+    final kept = {...await _secrets.withPrefix(accountPrefix), ...await _secrets.withPrefix(devicePrefix)};
     final ready = Completer<void>();
     _changes = core
         .accountKeep(
@@ -129,6 +133,9 @@ class Account extends ValueNotifier<SignInState> {
     try {
       final name = await _secrets.phoneName() ?? 'Android phone';
       await _report(name, await _secrets.phoneId(), version);
+    } catch (_) {}
+    try {
+      await afterReport?.call();
     } catch (_) {}
   }
 

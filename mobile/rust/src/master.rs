@@ -68,7 +68,25 @@ impl Master {
         paired: &Paired,
         on_change: impl Fn(Change) + Send + Sync + 'static,
     ) -> Result<Self, String> {
-        let mut conversation = crate::relay_client::open_session(paired)?;
+        let conversation = crate::relay_client::open_session(paired)?;
+        Ok(Self::start(conversation, Some(paired.clone()), on_change))
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 8: a computer of this phone's Jagnar account, over a sealed account link that is already
+    /// open (devices.rs `open_link`). The same lines as with a paired master; it stays on the relay (the direct road
+    /// is sealed with a pairing key, which an account link has none of).
+    pub fn connect_account(
+        conversation: Conversation,
+        on_change: impl Fn(Change) + Send + Sync + 'static,
+    ) -> Self {
+        Self::start(conversation, None, on_change)
+    }
+
+    fn start(
+        mut conversation: Conversation,
+        paired: Option<Paired>,
+        on_change: impl Fn(Change) + Send + Sync + 'static,
+    ) -> Self {
         let (tx, rx) = mpsc::channel::<String>();
         let inner = Arc::new(Inner {
             out: Mutex::new(Some(tx)),
@@ -82,7 +100,9 @@ impl Master {
             on_change: Arc::new(on_change),
         });
         // An older master leaves the ask, and everything stays on the relay.
-        let _ = conversation.send_line(crate::direct::ASK);
+        if paired.is_some() {
+            let _ = conversation.send_line(crate::direct::ASK);
+        }
         {
             let (out, ended, direct) = (
                 conversation.sender(),
@@ -109,7 +129,7 @@ impl Master {
                 }
             });
         }
-        let (c, paired) = (inner.clone(), paired.clone());
+        let c = inner.clone();
         std::thread::spawn(move || {
             loop {
                 if c.closed.load(Ordering::SeqCst) {
@@ -120,9 +140,10 @@ impl Master {
                     break;
                 }
                 match conversation.poll_line() {
-                    Ok(Some(line)) => match line.strip_prefix(crate::direct::OFFER) {
-                        Some(offer) => go_direct(&c, &conversation, &paired, offer),
-                        None => c.on_line(&line),
+                    Ok(Some(line)) => match (line.strip_prefix(crate::direct::OFFER), &paired) {
+                        (Some(offer), Some(paired)) => go_direct(&c, &conversation, paired, offer),
+                        (Some(_), None) => {}
+                        (None, _) => c.on_line(&line),
                     },
                     Ok(None) => {}
                     Err(_) => break,
@@ -131,7 +152,7 @@ impl Master {
             c.ended.store(true, Ordering::SeqCst);
             c.finish();
         });
-        Ok(Self { inner })
+        Self { inner }
     }
 
     /// Calls a master command and waits for its answer (as long as it takes: a run can be long; it ends with an

@@ -13,6 +13,7 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use hkdf::Hkdf;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+#[cfg(not(phone_core))]
 use std::sync::{Arc, Mutex};
 use x25519_dalek::{PublicKey, StaticSecret};
 
@@ -190,12 +191,14 @@ pub fn load_or_make(keep: &dyn Keep, computer: &str) -> Result<DeviceKeys, Strin
 }
 
 /// The system's own id for this computer (not in Jagnar's data folder, so a copy of that folder does not carry it).
+/// The phone's core (phone_core) keeps its key in the phone's keystore instead, which no copy carries.
+#[cfg(not(phone_core))]
 pub fn system_machine_id() -> String {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     ID.get_or_init(read_system_machine_id).clone()
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(phone_core)))]
 fn read_system_machine_id() -> String {
     let out = std::process::Command::new("/usr/sbin/ioreg")
         .args(["-rd1", "-c", "IOPlatformExpertDevice"])
@@ -209,7 +212,7 @@ fn read_system_machine_id() -> String {
         .to_string()
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(target_os = "macos"), not(phone_core)))]
 fn read_system_machine_id() -> String {
     ["/etc/machine-id", "/var/lib/dbus/machine-id"]
         .iter()
@@ -219,7 +222,7 @@ fn read_system_machine_id() -> String {
         .unwrap_or_default()
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(phone_core)))]
 fn read_system_machine_id() -> String {
     let mut cmd = std::process::Command::new("reg");
     cmd.args([
@@ -241,8 +244,10 @@ fn read_system_machine_id() -> String {
 }
 
 /// The credential store (desktop) or the data folder's key file (server build).
+#[cfg(not(phone_core))]
 struct SystemKeep;
 
+#[cfg(not(phone_core))]
 impl Keep for SystemKeep {
     fn read(&self) -> Option<String> {
         #[cfg(feature = "desktop")]
@@ -281,14 +286,16 @@ impl Keep for SystemKeep {
     }
 }
 
-#[cfg(not(feature = "desktop"))]
+#[cfg(not(any(feature = "desktop", phone_core)))]
 fn file() -> std::path::PathBuf {
     crate::paths::data_dir().join(FILE)
 }
 
+#[cfg(not(phone_core))]
 static THIS: Mutex<Option<Arc<DeviceKeys>>> = Mutex::new(None);
 
 /// This device's keys (made the first time). Tests never touch the real store: they get a pair of their own.
+#[cfg(not(phone_core))]
 pub fn this_device() -> Result<Arc<DeviceKeys>, String> {
     let mut held = THIS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(k) = held.as_ref() {
@@ -305,6 +312,7 @@ pub fn this_device() -> Result<Arc<DeviceKeys>, String> {
 
 /// This device's public halves, None when no key could be had (the store refused): the device then reports without
 /// a key and cannot be approved until it has one.
+#[cfg(not(phone_core))]
 pub fn this_public() -> Option<DevicePublic> {
     this_device().ok().map(|k| k.public())
 }
@@ -410,6 +418,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(phone_core))]
     fn this_computer_has_a_system_id() {
         // Every system Jagnar runs on gives one; the tag never shows the id itself.
         let id = system_machine_id();

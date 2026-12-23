@@ -8,6 +8,7 @@
 
 import 'api/account.dart';
 import 'api/core.dart';
+import 'api/devices.dart';
 import 'api/links.dart';
 import 'api/machines.dart';
 
@@ -42,7 +43,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String dco_decode_String(dynamic raw);
 
   @protected
+  AccountDevice dco_decode_account_device(dynamic raw);
+
+  @protected
+  AccountDevices dco_decode_account_devices(dynamic raw);
+
+  @protected
   bool dco_decode_bool(dynamic raw);
+
+  @protected
+  DeviceAsk dco_decode_device_ask(dynamic raw);
+
+  @protected
+  PlatformInt64 dco_decode_i_64(dynamic raw);
 
   @protected
   KeptChange dco_decode_kept_change(dynamic raw);
@@ -52,6 +65,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   LinkChange dco_decode_link_change(dynamic raw);
+
+  @protected
+  List<AccountDevice> dco_decode_list_account_device(dynamic raw);
+
+  @protected
+  List<DeviceAsk> dco_decode_list_device_ask(dynamic raw);
 
   @protected
   List<KeptItem> dco_decode_list_kept_item(dynamic raw);
@@ -102,7 +121,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String sse_decode_String(SseDeserializer deserializer);
 
   @protected
+  AccountDevice sse_decode_account_device(SseDeserializer deserializer);
+
+  @protected
+  AccountDevices sse_decode_account_devices(SseDeserializer deserializer);
+
+  @protected
   bool sse_decode_bool(SseDeserializer deserializer);
+
+  @protected
+  DeviceAsk sse_decode_device_ask(SseDeserializer deserializer);
+
+  @protected
+  PlatformInt64 sse_decode_i_64(SseDeserializer deserializer);
 
   @protected
   KeptChange sse_decode_kept_change(SseDeserializer deserializer);
@@ -112,6 +143,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   LinkChange sse_decode_link_change(SseDeserializer deserializer);
+
+  @protected
+  List<AccountDevice> sse_decode_list_account_device(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<DeviceAsk> sse_decode_list_device_ask(SseDeserializer deserializer);
 
   @protected
   List<KeptItem> sse_decode_list_kept_item(SseDeserializer deserializer);
@@ -171,7 +210,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_String(String self, SseSerializer serializer);
 
   @protected
+  void sse_encode_account_device(AccountDevice self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_account_devices(
+    AccountDevices self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bool(bool self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_device_ask(DeviceAsk self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_i_64(PlatformInt64 self, SseSerializer serializer);
 
   @protected
   void sse_encode_kept_change(KeptChange self, SseSerializer serializer);
@@ -181,6 +235,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_link_change(LinkChange self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_account_device(
+    List<AccountDevice> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_device_ask(
+    List<DeviceAsk> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_kept_item(List<KeptItem> self, SseSerializer serializer);

@@ -104,7 +104,10 @@ class FakeCore {
   Links links() => Links(
     giveToken: (id, token) async => tokens.add((id, token)),
     open: (kept) {
-      final id = (jsonDecode(kept) as Map<String, dynamic>)['master_id'] as String;
+      final j = jsonDecode(kept) as Map<String, dynamic>;
+      // One of the account's devices (PLAN-ACCOUNT-DEVICES 8) goes by `account:<its id>`, as in the core.
+      final account = j['account'] as Map<String, dynamic>?;
+      final id = account != null ? 'account:${account['device']}' : j['master_id'] as String;
       opened.add(id);
       final c = StreamController<String>(sync: true);
       roads[id] = c;
