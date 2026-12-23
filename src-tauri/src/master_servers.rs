@@ -659,6 +659,7 @@ mod tests {
                 approved_by: None,
                 approved_at: 100,
                 this: false,
+                two_step: false,
             };
             r.approved_by = Some(By {
                 device: String::new(),
@@ -1058,6 +1059,7 @@ mod tests {
                 approved_by: None,
                 approved_at: 100,
                 this: false,
+                two_step: false,
             };
             r.approved_by = Some(By {
                 device: String::new(),

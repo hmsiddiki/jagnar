@@ -85,6 +85,24 @@ pub fn refresh(
         seen = look(&mut trust, &list);
         seen.changed = true;
     }
+    // PLAN-ACCOUNT-DEVICES 16: a device whose sign-in passed the two-step code is approved here with no card; one that
+    // fails is tried again at the next look.
+    let mut let_in = false;
+    for r in std::mem::take(&mut seen.let_in) {
+        if let Ok(after) = site.approve(&r.id, at, &sign_approval(keys, &trust.uid, &r, at)) {
+            v = after;
+            trust.take(&Row {
+                approved_at: at,
+                ..r
+            });
+            let_in = true;
+        }
+    }
+    if let_in {
+        list = rows(&v);
+        seen = look(&mut trust, &list);
+        seen.changed = true;
+    }
     if seen.changed {
         keep.write(&trust)?;
     }
@@ -370,6 +388,7 @@ mod tests {
                 approved_by: None,
                 approved_at: 100,
                 this: false,
+                two_step: false,
             };
             let sig = sign_approval(by, "7", &row, 100);
             r["approvedAt"] = json!(100);
@@ -516,6 +535,57 @@ mod tests {
         let seen = answer(&site, &phone, &keep, &f.sign_key, &f.seal_key, false, 300).unwrap();
         assert!(seen.ask.is_empty());
         assert!(keep.read().declined.contains(&f.sign_key));
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 16: a sign-in that passed the two-step code: no card on the approved phone, no "was that
+    /// you" on a new phone.
+    #[test]
+    fn a_two_step_sign_in_is_let_in_with_no_card_on_the_phone() {
+        let (mac, phone, zorin, win) = (fresh(), fresh(), fresh(), fresh());
+        let mut z = device("s-3", "Zorin", "desktop", &zorin, None);
+        z["twoStep"] = json!(true);
+        let site = FakeSite {
+            rows: RefCell::new(vec![
+                device("s-1", "Mac", "desktop", &mac, Some(&mac)),
+                device("s-2", "Phone", "phone", &phone, Some(&mac)),
+                z,
+                device("s-4", "Windows", "desktop", &win, None),
+            ]),
+            me: "s-2".into(),
+            approved: RefCell::default(),
+        };
+        let keep = MemTrust::default();
+        keep.write(&Trust {
+            me: phone.public().sign_key,
+            uid: "7".into(),
+            confirmed: mac.public().sign_key,
+            ..Default::default()
+        })
+        .unwrap();
+        let seen = refresh(&site, &phone, &keep, 200).unwrap();
+        assert_eq!(
+            *site.approved.borrow(),
+            vec!["s-3".to_string()],
+            "approved with no card"
+        );
+        let asked: Vec<&str> = seen.ask.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(asked, ["s-4"], "a sign-in without the code still asks");
+        assert!(seen.devices.iter().any(|d| d.id == "s-3"));
+        assert!(keep.read().keys.contains_key(&zorin.public().sign_key));
+
+        // A new phone whose own sign-in passed the code takes the Mac's approval with no "was that you".
+        let phone2 = fresh();
+        let mut p2 = device("s-5", "Phone", "phone", &phone2, Some(&mac));
+        p2["twoStep"] = json!(true);
+        let site = FakeSite {
+            rows: RefCell::new(vec![device("s-1", "Mac", "desktop", &mac, Some(&mac)), p2]),
+            me: "s-5".into(),
+            approved: RefCell::default(),
+        };
+        let keep = MemTrust::default();
+        let seen = refresh(&site, &phone2, &keep, 300).unwrap();
+        assert!(seen.approved && seen.ask.is_empty());
+        assert!(keep.read().keys.contains_key(&mac.public().sign_key));
     }
 
     #[test]

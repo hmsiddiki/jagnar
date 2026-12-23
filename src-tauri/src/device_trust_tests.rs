@@ -12,6 +12,8 @@ struct Kept {
     seal: String,
     by: Option<By>,
     at: i64,
+    /// PLAN-ACCOUNT-DEVICES 16: the sign-in passed the two-step code (the site's mark).
+    two_step: bool,
 }
 
 #[derive(Default)]
@@ -28,7 +30,7 @@ impl Account {
                     json!({
                         "id": id, "name": k.name, "this": id == me, "signKey": k.sign, "sealKey": k.seal,
                         "approvedBy": k.by.as_ref().map(|b| json!({"device": b.device, "key": b.key, "signature": b.signature})),
-                        "approvedAt": if k.by.is_some() { k.at } else { 0 },
+                        "approvedAt": if k.by.is_some() { k.at } else { 0 }, "twoStep": k.two_step,
                     })
                 })
                 .collect(),
@@ -275,6 +277,7 @@ fn the_site_alone_cannot_add_a_device() {
                     signature: self_sig,
                 }),
                 at,
+                two_step: false,
             },
         ));
         let sig = bad.sign(approval_message(UID, &op.sign_key, &op.seal_key, at).as_bytes());
@@ -290,6 +293,7 @@ fn the_site_alone_cannot_add_a_device() {
                     signature: sig,
                 }),
                 at,
+                two_step: false,
             },
         ));
         // And claims the Mac approved a third, with a signature the Mac never made.
@@ -306,6 +310,7 @@ fn the_site_alone_cannot_add_a_device() {
                     signature: other.sign(b"forged"),
                 }),
                 at,
+                two_step: false,
             },
         ));
     }
@@ -368,6 +373,7 @@ fn an_approval_for_another_account_does_not_count() {
         approved_by: by,
         approved_at: 5,
         this,
+        two_step: false,
     };
     let self_by = By {
         device: "s-1".into(),
@@ -491,6 +497,7 @@ fn a_device_stays_approved_when_its_approver_signs_out() {
             approved_by: None,
             approved_at: 200,
             this: false,
+            two_step: false,
         };
         k.by = Some(By {
             device: "s-000000000001".into(),
@@ -622,6 +629,7 @@ fn an_old_approval_shown_again_does_not_bring_a_signed_out_device_back() {
             approved_by: None,
             approved_at: at,
             this: false,
+            two_step: false,
         };
         laptop_row.by = Some(By {
             device: "s-000000000004".into(),
@@ -635,4 +643,91 @@ fn an_old_approval_shown_again_does_not_bring_a_signed_out_device_back() {
         mac.trust().peer(&laptop.sign()).is_some(),
         "a newer approval counts"
     );
+}
+
+/// PLAN-ACCOUNT-DEVICES 16: a sign-in that passed the two-step code is let in with no card on either side.
+#[test]
+fn a_device_signed_in_with_the_two_step_code_is_let_in_without_cards() {
+    let acct = Arc::new(Mutex::new(Account::default()));
+    let mac = Machine::new(&acct, "s-000000000001", "Mac");
+    assert!(mac.check().approved);
+
+    let zorin = Machine::new(&acct, "s-000000000002", "Zorin");
+    acct.lock().unwrap().row("s-000000000002").unwrap().two_step = true;
+    let z = zorin.check();
+    assert!(!z.approved && zorin.confirm_card().is_none());
+    let wait = zorin.waiting().expect("it says it is waiting");
+    assert!(
+        wait.title.contains("let this device in") && !wait.text.contains("card for it"),
+        "a two-step device is not told to look for a card: {}",
+        wait.text
+    );
+
+    let m = mac.check();
+    assert!(
+        m.ask.is_empty() && mac.open_cards().is_empty(),
+        "no card on the approved device"
+    );
+    assert!(m.let_in.is_empty(), "it was let in during the look");
+    assert!(mac.trust().keys.contains_key(&zorin.sign()));
+    let by = acct
+        .lock()
+        .unwrap()
+        .row("s-000000000002")
+        .unwrap()
+        .by
+        .clone();
+    assert_eq!(
+        by.map(|b| b.key),
+        Some(mac.sign()),
+        "the approval is the Mac's signature, as with a card"
+    );
+
+    let z = zorin.check();
+    assert!(z.approved, "the new device finds itself approved");
+    assert!(zorin.confirm_card().is_none(), "no \"was that you\" either");
+    assert!(zorin.trust().keys.contains_key(&mac.sign()));
+    assert!(zorin.waiting().is_none() && zorin.open_cards().is_empty());
+
+    // A device signed in without the code still gets the card, on both approved devices.
+    let win = Machine::new(&acct, "s-000000000003", "Windows");
+    win.check();
+    assert!(win.waiting().unwrap().text.contains("card for it"));
+    mac.check();
+    zorin.check();
+    assert_eq!(mac.open_cards().len(), 1);
+    assert_eq!(zorin.open_cards().len(), 1);
+    assert!(
+        acct.lock()
+            .unwrap()
+            .row("s-000000000003")
+            .unwrap()
+            .by
+            .is_none()
+    );
+}
+
+/// PLAN-ACCOUNT-DEVICES 16: the owner's No stands even when that device later signs in with the code.
+#[test]
+fn a_declined_device_is_not_let_in_by_the_two_step_mark() {
+    let acct = Arc::new(Mutex::new(Account::default()));
+    let mac = Machine::new(&acct, "s-000000000001", "Mac");
+    mac.check();
+    let win = Machine::new(&acct, "s-000000000003", "Windows");
+    win.check();
+    mac.check();
+    let card = mac.open_cards().pop().unwrap();
+    mac.answer(&card, "no");
+    acct.lock().unwrap().row("s-000000000003").unwrap().two_step = true;
+    let m = mac.check();
+    assert!(m.let_in.is_empty() && m.ask.is_empty() && mac.open_cards().is_empty());
+    assert!(
+        acct.lock()
+            .unwrap()
+            .row("s-000000000003")
+            .unwrap()
+            .by
+            .is_none()
+    );
+    assert!(!mac.trust().keys.contains_key(&win.sign()));
 }

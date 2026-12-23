@@ -70,11 +70,7 @@ fn a_phone_pairs_calls_hears_events_goes_direct_and_is_shut_out_when_removed() {
     events
         .recv_timeout(Duration::from_secs(10))
         .expect("the change came as an event");
-    assert!(
-        phone
-            .call("no_such_command", json!({}), None)
-            .is_err()
-    );
+    assert!(phone.call("no_such_command", json!({}), None).is_err());
 
     // The master offers its address on this network; the phone takes the direct road and calls still work on it.
     assert_eq!(

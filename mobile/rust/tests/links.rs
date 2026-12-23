@@ -66,16 +66,27 @@ fn a_kept_pairing_opens_a_link_that_calls_tells_its_road_and_ends_when_removed()
 
     // A watched list: the answer at once, then an event when it changes.
     let (ev_tx, events) = mpsc::channel();
-    let now = links::watch(&id, "projects_watch", json!({}), move |e| ev_tx.send(e).is_ok()).unwrap();
+    let now = links::watch(&id, "projects_watch", json!({}), move |e| {
+        ev_tx.send(e).is_ok()
+    })
+    .unwrap();
     assert_eq!(now.as_array().map(Vec::len), Some(1), "{now}");
     let second = tempfile::tempdir().unwrap();
-    links::call(&id, "projects_add", json!({"path": second.path().to_string_lossy()})).unwrap();
+    links::call(
+        &id,
+        "projects_add",
+        json!({"path": second.path().to_string_lossy()}),
+    )
+    .unwrap();
     events
         .recv_timeout(Duration::from_secs(10))
         .expect("the change came as an event");
 
     // The home network is taken when the master offers it.
-    assert_eq!(roads.recv_timeout(Duration::from_secs(15)), Ok(Road::Direct));
+    assert_eq!(
+        roads.recv_timeout(Duration::from_secs(15)),
+        Ok(Road::Direct)
+    );
     assert_eq!(links::road(&id), Road::Direct);
     assert!(old.try_recv().is_err(), "the replaced link stayed quiet");
 
@@ -95,7 +106,10 @@ fn a_kept_pairing_opens_a_link_that_calls_tells_its_road_and_ends_when_removed()
         links::call(&id, "projects_list", json!({})).unwrap_err(),
         links::NOT_OPEN
     );
-    assert!(links::open(&kept, |_| {}).is_err(), "a removed phone cannot open a link");
+    assert!(
+        links::open(&kept, |_| {}).is_err(),
+        "a removed phone cannot open a link"
+    );
 
     rm.configure(&relay, "Home PC", false, master).unwrap();
 }

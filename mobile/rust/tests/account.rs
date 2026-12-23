@@ -80,14 +80,21 @@ fn the_phone_and_the_desktop_give_the_same_keys_signatures_and_codes() {
     let on_phone = phone.link_key(&mp.seal_key, context).unwrap();
     let on_mac = mac.link_key(&pp.seal_key, context).unwrap();
     assert_eq!(on_phone, on_mac);
-    assert_eq!(hex(&on_phone), "568a05f265a9d041ac2b04078c97b1c91eff665cd21b81edf45a2076ec3a338b");
+    assert_eq!(
+        hex(&on_phone),
+        "568a05f265a9d041ac2b04078c97b1c91eff665cd21b81edf45a2076ec3a338b"
+    );
 
     // Signatures (Ed25519 gives one answer for one key and message) and their checks, both ways.
     let msg = b"jagnar-account-link-v1\nhandler\nAAAA\nBBBB\nme\npeer";
     let sig = phone.sign(msg);
     assert_eq!(sig, phone_on_desk.sign(msg));
     assert!(desk::verify(&pp.sign_key, msg, &sig));
-    assert!(jagnar_phone::device_keys::verify(&mp.sign_key, msg, &mac.sign(msg)));
+    assert!(jagnar_phone::device_keys::verify(
+        &mp.sign_key,
+        msg,
+        &mac.sign(msg)
+    ));
 
     // The six-digit code and the approval text are the same on both screens.
     assert_eq!(
@@ -110,11 +117,13 @@ fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
 
 /// The account's list as jagnar.com gives it: the Mac approved itself and approved the phone; `stranger` signed in
 /// with nobody's approval.
-fn site_list(mac: &jagnar_lib::device_keys::DeviceKeys, phone: &DeviceKeys, stranger: &DeviceKeys) -> Value {
+fn site_list(
+    mac: &jagnar_lib::device_keys::DeviceKeys,
+    phone: &DeviceKeys,
+    stranger: &DeviceKeys,
+) -> Value {
     use jagnar_lib::device_trust::{Row, sign_approval};
-    let row = |id: &str, name: &str, kind: &str, sign: String, seal: String| {
-        json!({"id": id, "name": name, "kind": kind, "system": "", "signKey": sign, "sealKey": seal, "seen": 0})
-    };
+    let row = |id: &str, name: &str, kind: &str, sign: String, seal: String| json!({"id": id, "name": name, "kind": kind, "system": "", "signKey": sign, "sealKey": seal, "seen": 0});
     let approve = |r: &mut Value| {
         let row = Row {
             id: r["id"].as_str().unwrap().into(),
@@ -124,17 +133,21 @@ fn site_list(mac: &jagnar_lib::device_keys::DeviceKeys, phone: &DeviceKeys, stra
             approved_by: None,
             approved_at: 100,
             this: false,
+            two_step: false,
         };
         r["approvedAt"] = json!(100);
-        r["approvedBy"] =
-            json!({"device": "s-1", "key": mac.public().sign_key, "signature": sign_approval(mac, "7", &row, 100)});
+        r["approvedBy"] = json!({"device": "s-1", "key": mac.public().sign_key, "signature": sign_approval(mac, "7", &row, 100)});
     };
     let (m, p, s) = (mac.public(), phone.public(), stranger.public());
     let mut mac_row = row("s-1", "Mac", "desktop", m.sign_key, m.seal_key);
     let mut phone_row = row("s-2", "Test Phone", "phone", p.sign_key, p.seal_key);
     approve(&mut mac_row);
     approve(&mut phone_row);
-    json!([mac_row, phone_row, row("s-3", "Stranger", "phone", s.sign_key, s.seal_key)])
+    json!([
+        mac_row,
+        phone_row,
+        row("s-3", "Stranger", "phone", s.sign_key, s.seal_key)
+    ])
 }
 
 fn this(v: &Value, id: &str) -> Value {
@@ -157,14 +170,21 @@ fn an_approved_phone_reaches_the_mac_over_an_account_link_and_a_stranger_is_refu
     use jagnar_phone::device_trust as phone_trust;
     let relay = jagnar_lib::relay_server::start_local().unwrap();
     let data = tempfile::tempdir().unwrap();
-    let project = tempfile::Builder::new().prefix("phonemarker").tempdir().unwrap();
+    let project = tempfile::Builder::new()
+        .prefix("phonemarker")
+        .tempdir()
+        .unwrap();
     let mac = Arc::new(jagnar_lib::device_keys::load_or_make(&Mem::new(), "").unwrap());
     let phone = load_or_make(&Mem::new(), "").unwrap();
     let stranger = load_or_make(&Mem::new(), "").unwrap();
     let list = site_list(&mac, &phone, &stranger);
 
     // The Mac's trust, as its five-minute look keeps it in its data folder.
-    let mut mt = desk_trust::Trust { me: mac.public().sign_key, uid: "7".into(), ..Default::default() };
+    let mut mt = desk_trust::Trust {
+        me: mac.public().sign_key,
+        uid: "7".into(),
+        ..Default::default()
+    };
     let seen = desk_trust::look(&mut mt, &desk_trust::rows(&this(&list, "s-1")));
     assert!(seen.approved);
     mt.write(data.path()).unwrap();
@@ -179,9 +199,14 @@ fn an_approved_phone_reaches_the_mac_over_an_account_link_and_a_stranger_is_refu
     let seen = phone_trust::look(&mut pt, &phone_trust::rows(&this(&list, "s-2")));
     assert!(seen.approved, "the phone takes the chain that approved it");
     let mine = jagnar_phone::account_list::build(&this(&list, "s-2"), &pt, &[], 1000);
-    assert_eq!(mine.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), ["s-2", "s-1"]);
+    assert_eq!(
+        mine.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
+        ["s-2", "s-1"]
+    );
 
-    let master = jagnar_lib::master::Master::open(data.path()).unwrap().shared();
+    let master = jagnar_lib::master::Master::open(data.path())
+        .unwrap()
+        .shared();
     let rm = jagnar_lib::relay_client::RelayMaster::open(data.path());
     rm.use_device_keys(mac.clone());
     rm.configure(&relay, "Mac", true, master.clone()).unwrap();
@@ -203,23 +228,40 @@ fn an_approved_phone_reaches_the_mac_over_an_account_link_and_a_stranger_is_refu
         let _ = tx.send(c);
     });
     let added = m
-        .call("projects_add", json!({"path": project.path().to_string_lossy()}), None)
+        .call(
+            "projects_add",
+            json!({"path": project.path().to_string_lossy()}),
+            None,
+        )
         .unwrap();
     assert!(added["id"].is_string(), "{added}");
     let list_now = m.call("projects_list", json!({}), None).unwrap();
     assert!(list_now.to_string().contains("phonemarker"));
-    assert!(rm.activity().iter().any(|a| a.device == "Test Phone" && a.what == "projects_add"));
+    assert!(
+        rm.activity()
+            .iter()
+            .any(|a| a.device == "Test Phone" && a.what == "projects_add")
+    );
     // The push token line goes over the account link too (the Mac keeps it by the phone's key).
     m.push_token("tok-phone").unwrap();
     m.close();
-    assert!(changes.try_recv().is_err(), "closing on purpose tells nothing");
+    assert!(
+        changes.try_recv().is_err(),
+        "closing on purpose tells nothing"
+    );
 
     // A phone signed in but approved by nobody: the phone side has no trust for the Mac, and the Mac refuses it
     // when it asks anyway.
-    let st = phone_trust::Trust { me: stranger.public().sign_key, uid: "7".into(), ..Default::default() };
+    let st = phone_trust::Trust {
+        me: stranger.public().sign_key,
+        uid: "7".into(),
+        ..Default::default()
+    };
     assert!(devices::open_link(&relay, &stranger, &st, "s-1").is_err());
     let (ms, mseal) = (mac.public().sign_key, mac.public().seal_key);
-    assert!(jagnar_phone::relay_client::open_account_session(&relay, &stranger, &ms, &mseal).is_err());
+    assert!(
+        jagnar_phone::relay_client::open_account_session(&relay, &stranger, &ms, &mseal).is_err()
+    );
     // Another device's id, or this phone's own: nothing to open.
     assert!(devices::open_link(&relay, &phone, &pt, "s-3").is_err());
     assert!(devices::open_link(&relay, &phone, &pt, "s-2").is_err());

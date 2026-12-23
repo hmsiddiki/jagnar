@@ -21,6 +21,10 @@
 //!   list, and with it its approval here: every device forgets its key at the next look (signing in again needs a new
 //!   approval) and cuts the links it has with it. So the site can take a device out (a cut-off is the safe way), but it
 //!   still cannot add one. The look runs every five minutes, and every 45 seconds while an account link is open.
+//! - PLAN-ACCOUNT-DEVICES 16: a device whose sign-in passed the account's two-step code (`twoStep: true` on its row,
+//!   which only the site sets) gets no card: an approved device signs its keys by itself at its next look, and the new
+//!   device takes its approval chain with no "was that you". The approval is a signature as before, so every other
+//!   device trusts it the usual way. A device signed in without the code gets the card as before.
 //! - PLAN-ACCOUNT-DEVICES 13: a key dropped that way is remembered with the time of the approval it had, so the same
 //!   approval shown again later (a broken-into site replaying it for a stolen laptop) does not bring it back; only a
 //!   newer approval, a new Yes on one of the devices, does.
@@ -76,6 +80,8 @@ pub struct Row {
     pub approved_by: Option<By>,
     pub approved_at: i64,
     pub this: bool,
+    /// PLAN-ACCOUNT-DEVICES 16: the site says this sign-in passed the account's two-step code (only the site sets it).
+    pub two_step: bool,
 }
 
 /// The site's device list, read.
@@ -96,6 +102,7 @@ pub fn rows(v: &Value) -> Vec<Row> {
                     }),
                     approved_at: r["approvedAt"].as_i64().unwrap_or(0),
                     this: r["this"].as_bool().unwrap_or(false),
+                    two_step: r["twoStep"].as_bool().unwrap_or(false),
                 })
                 .filter(|r| !r.id.is_empty())
                 .collect()
@@ -266,6 +273,9 @@ pub struct Look {
     pub approved: bool,
     /// Devices to ask the owner about (keys not trusted, not declined).
     pub ask: Vec<Row>,
+    /// PLAN-ACCOUNT-DEVICES 16: devices whose sign-in passed the account's two-step code: this device approves them
+    /// itself, with no card (keys not trusted, not declined).
+    pub let_in: Vec<Row>,
     /// PLAN-ACCOUNT-DEVICES 13: a new device found itself approved by this device (its row, or only its key when it
     /// left the list): the owner confirms here that it was them before the approval chain is taken.
     pub confirm: Option<Row>,
@@ -306,7 +316,9 @@ pub fn look(trust: &mut Trust, rows: &[Row]) -> Look {
         .as_ref()
         .filter(|b| b.key != me.sign_key)
         .map(|b| (b.key.clone(), b.device.clone()));
+    // Step 16: a sign-in that passed the two-step code needs no "was that you": the code was the owner's word.
     if first_sight
+        && !me.two_step
         && let Some((key, device)) = by_other.as_ref()
         && trust.confirmed != *key
     {
@@ -324,6 +336,7 @@ pub fn look(trust: &mut Trust, rows: &[Row]) -> Look {
                         approved_by: None,
                         approved_at: 0,
                         this: false,
+                        two_step: false,
                     }),
             );
         }
@@ -349,6 +362,7 @@ pub fn look(trust: &mut Trust, rows: &[Row]) -> Look {
                     approved_by: None,
                     approved_at: 0,
                     this: false,
+                    two_step: false,
                 });
                 break;
             };
@@ -417,7 +431,7 @@ pub fn look(trust: &mut Trust, rows: &[Row]) -> Look {
             trust.trusts(&b.key) || (!trust.approver.is_empty() && b.key == trust.approver)
         });
     if out.approved {
-        out.ask = rows
+        let (two_step, ask): (Vec<Row>, Vec<Row>) = rows
             .iter()
             .filter(|r| {
                 !r.this
@@ -427,7 +441,9 @@ pub fn look(trust: &mut Trust, rows: &[Row]) -> Look {
                     && !trust.declined.contains(&r.sign_key)
             })
             .cloned()
-            .collect();
+            .partition(|r| r.two_step);
+        out.ask = ask;
+        out.let_in = two_step;
     }
     out
 }
@@ -505,6 +521,24 @@ pub fn check(ctx: &Ctx) -> Result<Look, String> {
         )?);
         seen = look(&mut trust, &list);
         seen.changed = true;
+    }
+    // Step 16: devices whose sign-in passed the two-step code are approved here with no card. One that fails (the
+    // site down, the device gone) is tried again at the next look.
+    for r in std::mem::take(&mut seen.let_in) {
+        let at = now();
+        if ctx
+            .site
+            .approve(&r.id, at, &sign_approval(ctx.keys, &trust.uid, &r, at))
+            .is_ok()
+        {
+            trust.take(&Row {
+                approved_at: at,
+                ..r
+            });
+            seen.changed = true;
+        } else {
+            seen.let_in.push(r);
+        }
     }
     if seen.changed {
         trust.write(ctx.dir)?;
@@ -606,14 +640,26 @@ pub fn check(ctx: &Ctx) -> Result<Look, String> {
             (ctx.tell)(&json!({"change": "remove", "item": null}));
         }
     } else if let Some(me) = me.filter(|m| !m.sign_key.is_empty()) {
+        // Step 16: a sign-in that passed the two-step code is let in by the others themselves: no card to look for.
+        let (title, text) = if me.two_step {
+            (
+                "Your other devices let this device in".to_string(),
+                "This device signed in with your two-step code, so your approved devices let it reach your other machines by themselves, with no card, the next time one of them looks (within a few minutes while one is on).".to_string(),
+            )
+        } else {
+            (
+                "Approve this device from one of your others".to_string(),
+                format!(
+                    "This device is signed in to your Jagnar account but cannot reach your other machines yet. One of them shows a card for it: say Yes there if it shows the code {}.",
+                    code(&me.sign_key, &me.seal_key)
+                ),
+            )
+        };
         let item = crate::inbox::NewItem {
             kind_of: "info".into(),
             kind: "sign-in".into(),
-            title: "Approve this device from one of your others".into(),
-            text: format!(
-                "This device is signed in to your Jagnar account but cannot reach your other machines yet. One of them shows a card for it: say Yes there if it shows the code {}.",
-                code(&me.sign_key, &me.seal_key)
-            ),
+            title,
+            text,
             key: Some(WAIT_KEY.into()),
             open: None,
             form: None,

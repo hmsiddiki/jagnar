@@ -4616,6 +4616,7 @@ mod tests {
                 approved_by: None,
                 approved_at: 0,
                 this: false,
+                two_step: false,
             };
             if let Some(by) = by {
                 r.approved_at = 100;
@@ -4824,6 +4825,7 @@ mod tests {
                 approved_by: None,
                 approved_at: 100,
                 this: false,
+                two_step: false,
             };
             r.approved_by = Some(By {
                 device: "s-1".into(),
@@ -5020,6 +5022,7 @@ mod tests {
                 approved_by: None,
                 approved_at: 100,
                 this,
+                two_step: false,
             };
             r.approved_by = Some(By {
                 device: String::new(),
