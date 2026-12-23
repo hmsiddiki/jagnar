@@ -157,7 +157,7 @@ fn main() {
             Some("logout") => {
                 jagnar_lib::account::cli_logout(&jagnar_lib::master::accounts_at(&data), site)
             }
-            Some(c @ ("servers" | "pair" | "projects" | "inbox" | "plan" | "task" | "tasks" | "skill" | "service")) => {
+            Some(c @ ("servers" | "pair" | "projects" | "inbox" | "plan" | "task" | "tasks" | "skill" | "service" | "guard")) => {
                 let rest: Vec<String> = args
                     .iter()
                     .skip_while(|a| a.as_str() != c)
@@ -172,12 +172,13 @@ fn main() {
                     "task" | "tasks" => jagnar_lib::master::tasks_cli(&data, &rest),
                     "skill" => jagnar_lib::master::skills_cli(&data, &rest),
                     "service" => jagnar_lib::master::service::service_cli(&data, &rest),
+                    "guard" => jagnar_lib::master::guard_cli(&data, &rest),
                     _ => jagnar_lib::master::pair_cli(&data, &rest),
                 }
             }
             _ => {
                 eprintln!(
-                    "Usage: jagnar-master serve | core | --stdio | start | status | see | screen-admin | stop | service | update | version | login | logout | servers | pair | projects | inbox | plan | task | skill  [--data <folder>] [--site <address>]"
+                    "Usage: jagnar-master serve | core | --stdio | start | status | see | screen-admin | stop | service | update | version | login | logout | servers | pair | projects | inbox | plan | task | skill | guard  [--data <folder>] [--site <address>]"
                 );
                 std::process::exit(2);
             }

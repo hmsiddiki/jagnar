@@ -916,7 +916,7 @@ impl Accounts {
 
     /// O1-D: one call to the site's devices API (`/api/jagnar/v1/<path>`) as this machine's sign-in. A refused sign-in
     /// (signed out on the website or from another device) is forgotten here and answered as "Signed out by the site".
-    fn call_site(
+    pub(crate) fn call_site(
         &self,
         site: &str,
         client_id: &str,

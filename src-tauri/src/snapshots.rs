@@ -108,7 +108,7 @@ fn load(id: &str) -> Result<Snapshot, String> {
     serde_json::from_str(&text).map_err(|e| e.to_string())
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(p) = path.parent() {
         std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
     }

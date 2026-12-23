@@ -369,9 +369,78 @@ fn offer_code(dir: &Path, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+const GUARD_USAGE: &str =
+    "Usage: jagnar-master guard on | off | every | session | hours <n> | status";
+
+/// What `jagnar-master guard …` changes (`guard_set` arguments); None = only show the setting.
+fn guard_args(w: &[&str]) -> Result<Option<Value>, String> {
+    Ok(Some(match w {
+        [] | ["status"] => return Ok(None),
+        ["on"] => json!({"on": true}),
+        ["off"] => json!({"on": false}),
+        ["every"] => json!({"mode": "every"}),
+        ["session"] => json!({"mode": "session"}),
+        ["hours", n] => {
+            let n: u64 = n.parse().map_err(|_| GUARD_USAGE.to_string())?;
+            json!({"mode": "hours", "hours": n})
+        }
+        _ => return Err(GUARD_USAGE.into()),
+    }))
+}
+
+/// The guard as one line.
+fn guard_line(s: &Value) -> String {
+    if s["on"] != true {
+        return "Guard: off (your other devices connect without a code).".into();
+    }
+    let how = match s["mode"].as_str() {
+        Some("every") => "every connection".to_string(),
+        Some("session") => "for a device's session".to_string(),
+        _ => format!("for {} hours", s["hours"].as_u64().unwrap_or(8)),
+    };
+    format!("Guard: on (your other devices give the authenticator code; a code counts {how}).")
+}
+
+/// PLAN-ACCOUNT-DEVICES 17: `jagnar-master guard on|off|every|session|hours N|status`, on the machine itself (no code).
+/// Through the running service; with no service running, `off` and `status` read and write the setting directly, so
+/// the way back in works with jagnar.com unreachable or the service down.
+pub fn guard_cli(dir: &Path, args: &[String]) -> Result<(), String> {
+    let change = guard_args(&words(args))?;
+    let offline = super::connect(dir).is_none();
+    let now = match change {
+        None if offline => crate::guard::Setting::read(dir).to_json(),
+        None => call(dir, crate::guard::STATUS_CMD, json!({}))?,
+        Some(a) if offline && a["on"] == false => {
+            let mut s = crate::guard::Setting::read(dir);
+            s.on = false;
+            s.write(dir)?;
+            s.to_json()
+        }
+        Some(a) => call(dir, crate::guard::SET_CMD, a)?,
+    };
+    println!("{}", guard_line(&now));
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guard_words_become_the_setting_change() {
+        assert_eq!(guard_args(&[]).unwrap(), None);
+        assert_eq!(guard_args(&["status"]).unwrap(), None);
+        assert_eq!(guard_args(&["on"]).unwrap(), Some(json!({"on": true})));
+        assert_eq!(guard_args(&["off"]).unwrap(), Some(json!({"on": false})));
+        assert_eq!(
+            guard_args(&["hours", "12"]).unwrap(),
+            Some(json!({"mode": "hours", "hours": 12}))
+        );
+        assert!(guard_args(&["hours", "x"]).is_err());
+        assert!(guard_args(&["maybe"]).is_err());
+        assert!(guard_line(&json!({"on": false})).contains("off"));
+        assert!(guard_line(&json!({"on": true, "mode": "hours", "hours": 8})).contains("8 hours"));
+    }
 
     #[test]
     fn names_follow_the_windows_rules() {

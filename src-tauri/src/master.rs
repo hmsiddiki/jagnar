@@ -57,7 +57,7 @@ mod v2_answer;
 pub mod watch;
 #[path = "master_window_state.rs"]
 mod window_state_cmds;
-pub use cli::{call as service_call, pair_cli, servers_cli};
+pub use cli::{call as service_call, guard_cli, pair_cli, servers_cli};
 pub use cli_inbox::inbox_cli;
 pub use cli_plan::plan_cli;
 pub use cli_skills::skills_cli;
@@ -134,6 +134,8 @@ pub struct Master {
     held_off: Mutex<std::collections::HashSet<String>>,
     /// Servers whose connection ended by itself and are being tried again quickly (nb3), one series each.
     retrying: Mutex<std::collections::HashSet<String>>,
+    /// PLAN-ACCOUNT-DEVICES 17: asks the account's devices for the authenticator code (off by default).
+    pub guard: crate::guard::Guard,
     /// Remote access through a relay (Milestone 20).
     pub relay: Arc<crate::relay_client::RelayMaster>,
     /// This master itself, for the relay link (set once it is shared).
@@ -317,6 +319,7 @@ impl Master {
         }
         Ok(Self {
             dir: dir.to_path_buf(),
+            guard: crate::guard::Guard::new(dir),
             accounts,
             machine_id,
             app_data,
@@ -457,6 +460,13 @@ impl Master {
             }
             // t1: the tray's Quit question, read by the app's question window and answered by the app's dialog.
             "app_quit_question" => Ok(self.quit_question_now()),
+            // PLAN-ACCOUNT-DEVICES 17: this machine's own guard (its window, its command line, SSH): no code needed.
+            "guard_status" => Ok(self.guard.setting().to_json()),
+            "guard_set" => self.guard.with_site(
+                || self.guard_site(),
+                |s| self.guard.set(crate::guard::Who::Here, args, s),
+            ),
+            "guard_code" => Ok(json!({"open": true})),
             "app_quit_answer" => Ok(self.quit_question_answer(args)),
             // "Start Jagnar when Windows starts" (M4c, renamed in M5b): only This PC's master starts at sign-in.
             "sign_in_start" => to(if self.app_data {
@@ -1952,12 +1962,22 @@ pub fn handle_connection_as(
 ) {
     let terminals: Arc<Mutex<HashSet<String>>> = Arc::default();
     let mut running = Vec::new();
+    // PLAN-ACCOUNT-DEVICES 17: whether this connection's device gave the guard its code, and its open connections.
+    let guard_conn = Arc::new(crate::guard::Conn::default());
+    if let Peer::Account(key) = &peer {
+        master.guard.connected(key);
+    }
     for line in input.lines().map_while(Result::ok) {
         let Ok(msg) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
-        let (master, out, terminals, peer) =
-            (master.clone(), out.clone(), terminals.clone(), peer.clone());
+        let (master, out, terminals, peer, guard_conn) = (
+            master.clone(),
+            out.clone(),
+            terminals.clone(),
+            peer.clone(),
+            guard_conn.clone(),
+        );
         running.push(std::thread::spawn(move || {
             let id = msg["id"].clone();
             let cmd = msg["cmd"].as_str().unwrap_or("");
@@ -1993,7 +2013,11 @@ pub fn handle_connection_as(
                 None => Ok(()),
             });
             let reply = match done.and_then(|_| {
-                if cmd == FORGET_PAIRING {
+                // PLAN-ACCOUNT-DEVICES 17: on a guarded machine a device's commands wait for the code; the guard's
+                // own commands from a device or a paired computer are answered here, never as this machine's own.
+                if let Some(answer) = master.guard_step(&peer, &guard_conn, cmd, &msg["args"]) {
+                    answer
+                } else if cmd == FORGET_PAIRING {
                     master.forget_pairing_for(&peer, &msg["args"])
                 } else {
                     master.dispatch(cmd, &msg["args"], &stream, &terminals)
@@ -2014,6 +2038,9 @@ pub fn handle_connection_as(
     // Commands still running finish first (agent sessions themselves go on in the background).
     for t in running {
         let _ = t.join();
+    }
+    if let Peer::Account(key) = &peer {
+        master.guard.disconnected(key);
     }
     // The other side is gone: what this connection followed (the app's link, an Inbox, a run) hears so at once. A
     // socket whose peer closed can still take a first write on Windows, so a follower would seem to listen (M4c: the
@@ -3111,6 +3138,45 @@ impl Master {
                 tell(&value);
             }
         })
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 17: the guard's part in a command from `peer`. Some(answer) when the guard answers it (its
+    /// own commands from another device or a paired computer, or "code needed" before a device's code); None lets the
+    /// command run. The machine's own connections are never held.
+    pub(crate) fn guard_step(
+        &self,
+        peer: &Peer,
+        conn: &crate::guard::Conn,
+        cmd: &str,
+        args: &Value,
+    ) -> Option<Result<Value, String>> {
+        use crate::guard::{CODE_CMD, SET_CMD, STATUS_CMD, Who};
+        let key = match peer {
+            Peer::Own => return None,
+            Peer::Account(k) => Some(k.as_str()),
+            Peer::Paired(..) => None,
+        };
+        let g = &self.guard;
+        let site = || self.guard_site();
+        match (cmd, key) {
+            (STATUS_CMD, _) => Some(Ok(g.setting().to_json())),
+            (SET_CMD, Some(_)) => Some(g.with_site(site, |s| g.set(Who::Device, args, s))),
+            (SET_CMD, None) => Some(g.with_site(site, |s| g.set(Who::Paired, args, s))),
+            (CODE_CMD, Some(k)) => Some(g.with_site(site, |s| g.submit(k, conn, args, s))),
+            (CODE_CMD, None) => Some(Ok(json!({"open": true}))),
+            (_, Some(k)) => g.admit(k, conn).err().map(Err),
+            (_, None) => None,
+        }
+    }
+
+    /// The guard's jagnar.com: this machine's own sign-in there.
+    fn guard_site(&self) -> crate::guard::SiteChecker<'_> {
+        let (site, client) = crate::account::home();
+        crate::guard::SiteChecker {
+            accounts: &self.accounts,
+            site,
+            client,
+        }
     }
 
     /// O1-D: tells the account site who this machine is (name, system, version). Signed in elsewhere or not at all:

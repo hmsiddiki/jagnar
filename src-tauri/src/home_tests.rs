@@ -592,3 +592,131 @@ fn signed_in_devices_reach_each_other_with_remote_access_off_and_pairings_are_re
     assert!(!rm.status().connected);
     let _ = (&p.zorin, &q.zorin, &q.zorin_dir);
 }
+
+/// A pretend jagnar.com for the guard: each listed code is taken once.
+struct GuardSite(std::sync::Mutex<Vec<&'static str>>);
+
+impl crate::guard::Checker for GuardSite {
+    fn two_step_on(&self) -> Result<bool, String> {
+        Ok(true)
+    }
+
+    fn verify(&self, code: &str) -> Result<(), String> {
+        let mut left = self.0.lock().unwrap();
+        match left.iter().position(|c| *c == code) {
+            Some(i) => {
+                left.remove(i);
+                Ok(())
+            }
+            None => Err("The code is not right (or was used already).".into()),
+        }
+    }
+}
+
+fn send(
+    c: &mut crate::relay_client::Conversation,
+    id: u64,
+    cmd: &str,
+    args: serde_json::Value,
+) -> serde_json::Value {
+    c.send_line(&serde_json::json!({"id": id, "cmd": cmd, "args": args}).to_string())
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(Instant::now() < deadline, "no answer to {cmd}");
+        if let Some(line) = c.poll_line().unwrap() {
+            let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+            if v["id"] == id {
+                return v;
+            }
+        }
+    }
+}
+
+fn open_home(p: &Pair, relay: &str) -> crate::relay_client::Conversation {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match open_account_device(p.mac_dir.path(), relay, &p.mac, "s-1") {
+            Ok(c) => return c,
+            Err(e) => {
+                assert!(Instant::now() < deadline, "no home link: {e}");
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+}
+
+/// PLAN-ACCOUNT-DEVICES 17: Zorin guarded ("every connection"): the Mac's commands get "code needed" until it sends a
+/// right code over the sealed link; the status is answered before the code; a wrong or reused code is refused; a
+/// change from the Mac needs its own right code; a paired computer never changes the guard; with the guard off the
+/// Mac comes in with no code.
+#[test]
+fn a_guarded_machine_asks_the_account_device_for_the_code() {
+    use crate::guard::{NEEDED, Who};
+    let dead_relay = "ws://127.0.0.1:9";
+    let p = pair(dead_relay, |_| {});
+    let site = Arc::new(GuardSite(std::sync::Mutex::new(vec!["111111", "222222"])));
+    p.master.guard.use_site(site.clone());
+    p.master
+        .guard
+        .set(
+            Who::Here,
+            &serde_json::json!({"on": true, "mode": "every"}),
+            &*site,
+        )
+        .unwrap();
+    let project = tempfile::tempdir().unwrap();
+
+    let mut c = open_home(&p, dead_relay);
+    let v = ask(&mut c, 1, project.path());
+    assert!(v["err"].as_str().unwrap_or("").starts_with(NEEDED), "{v}");
+    let v = send(&mut c, 2, "guard_status", serde_json::json!({}));
+    assert_eq!(v["ok"]["on"], true, "{v}");
+    let v = send(
+        &mut c,
+        3,
+        "guard_code",
+        serde_json::json!({"code": "999999"}),
+    );
+    assert!(v["err"].is_string(), "{v}");
+    assert!(ask(&mut c, 4, project.path())["err"].is_string());
+    let v = send(
+        &mut c,
+        5,
+        "guard_code",
+        serde_json::json!({"code": "111111"}),
+    );
+    assert_eq!(v["ok"]["open"], true, "{v}");
+    let v = ask(&mut c, 6, project.path());
+    assert!(v["ok"]["id"].is_string(), "{v}");
+    // Turning it off from the Mac without a code: refused, even after its connection passed.
+    let v = send(&mut c, 7, "guard_set", serde_json::json!({"on": false}));
+    assert!(v["err"].is_string(), "{v}");
+    assert!(p.master.guard.setting().on);
+    drop(c);
+
+    // "every": the next connection asks again, and the used code is not taken twice.
+    let mut c = open_home(&p, dead_relay);
+    let v = send(
+        &mut c,
+        1,
+        "guard_code",
+        serde_json::json!({"code": "111111"}),
+    );
+    assert!(v["err"].is_string(), "{v}");
+    assert!(ask(&mut c, 2, project.path())["err"].is_string());
+
+    // A paired computer (someone else's) cannot change it, with a right code or not.
+    let paired = crate::master::Peer::Paired("pair-1".into(), std::sync::Weak::new());
+    let conn = crate::guard::Conn::default();
+    let off = serde_json::json!({"on": false, "code": "222222"});
+    let r = p.master.guard_step(&paired, &conn, "guard_set", &off);
+    assert!(matches!(r, Some(Err(_))), "{r:?}");
+    assert!(p.master.guard.setting().on);
+
+    // From the Mac with a right code: off, and the Mac comes in without one.
+    let v = send(&mut c, 3, "guard_set", off);
+    assert_eq!(v["ok"]["on"], false, "{v}");
+    let v = ask(&mut c, 4, project.path());
+    assert!(v["ok"]["id"].is_string(), "{v}");
+}
