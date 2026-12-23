@@ -3,7 +3,8 @@
 //
 // PLAN-ACCOUNT-DEVICES 8: the account's own computers join the list with no pairing (devices.dart hands them in). They
 // come first ("Your devices"); a computer of the account that this phone also paired with keeps using its pairing
-// (matched by name) until pairings move over; the other pairings are "Other people's machines".
+// (matched by its machine id, which the pairing's `hello` tells; never by name) until pairings move over; the other
+// pairings are "Other people's machines".
 
 import 'dart:convert';
 
@@ -53,25 +54,42 @@ class Machines extends ValueNotifier<List<core.PairedMachine>> {
   /// The account's computers that open with no pairing (devices.dart).
   List<core.PairedMachine> _yours = const [];
 
+  /// The account's computers' machine ids, by their link id.
+  Map<String, String> _yourMachineIds = const {};
+
+  /// The paired machines' machine ids as their `hello` told them, by pairing id.
+  final _pairedMachineIds = <String, String>{};
+
+  /// A paired machine told its machine id (links.dart `onMachineId`).
+  void noteMachineId(String id, String machineId) {
+    if (_pairedMachineIds[id] == machineId) return;
+    _pairedMachineIds[id] = machineId;
+    _compose();
+  }
+
   /// The ids in [value] that are your own devices (the rest are other people's machines).
   Set<String> _mine = const {};
 
   /// Whether the machine `id` is one of your own devices (on the account), not only paired.
   bool isYours(String id) => _mine.contains(id);
 
-  /// The account's computers as devices.dart sees them now (empty: signed out or not approved).
-  void setYours(List<core.PairedMachine> devices) {
+  /// The account's computers as devices.dart sees them now (empty: signed out or not approved), with their machine
+  /// ids by link id.
+  void setYours(List<core.PairedMachine> devices, [Map<String, String> machineIds = const {}]) {
     _yours = List.unmodifiable(devices);
+    _yourMachineIds = Map.unmodifiable(machineIds);
     _compose();
   }
 
   /// Your devices first (a paired one by its pairing), then the other pairings; each group by name.
   void _compose() {
-    String key(core.PairedMachine m) => m.name.trim().toLowerCase();
     final used = <String>{};
     final mine = <core.PairedMachine>[];
     for (final d in _yours) {
-      final p = _paired.where((p) => key(p).isNotEmpty && key(p) == key(d) && !used.contains(p.id)).firstOrNull;
+      final machine = _yourMachineIds[d.id] ?? '';
+      final p = machine.isEmpty
+          ? null
+          : _paired.where((p) => _pairedMachineIds[p.id] == machine && !used.contains(p.id)).firstOrNull;
       if (p != null) used.add(p.id);
       mine.add(p ?? d);
     }

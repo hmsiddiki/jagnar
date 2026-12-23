@@ -584,6 +584,12 @@ impl Link {
     /// The next message, or None after a short wait. rl1: the relay is pinged now and then, and a relay that has said
     /// nothing at all (not even a pong) for too long counts as gone, so the caller connects again.
     pub fn poll(&mut self) -> Result<Option<Msg>, String> {
+        self.poll_with(true)
+    }
+
+    /// The same; without `wait` only what is in hand already is read (PLAN-ACCOUNT-DEVICES 7: a home link's reader
+    /// waits on that link instead).
+    fn poll_with(&mut self, wait: bool) -> Result<Option<Msg>, String> {
         use crate::relay_wire::{Frame, Gone};
         const ENDED: &str = "The connection to the relay ended.";
         // d2: this computer moved to another network (Wi-Fi changed): the link is dead, so it ends now and the caller
@@ -605,7 +611,7 @@ impl Link {
                 .map_err(|_| ENDED.to_string())?;
         }
         let frame = match self.read_once(false) {
-            Ok(Frame::Nothing) if self.sock.is_some() => self.read_once(true),
+            Ok(Frame::Nothing) if wait && self.sock.is_some() => self.read_once(true),
             other => other,
         };
         match frame {
@@ -939,38 +945,62 @@ impl Joiner {
 
 /// An encrypted session with a paired master, carrying the same lines as over SSH.
 pub struct Conversation {
-    link: Link,
+    /// The relay session's link (None for a session on the home network alone, PLAN-ACCOUNT-DEVICES 7).
+    link: Option<Link>,
     session: u64,
     crypto: Arc<Mutex<Session>>,
     joiner: Joiner,
     /// S4: the master said it unpacks long lines (it answered the probe).
     packing: Arc<AtomicBool>,
+    /// PLAN-ACCOUNT-DEVICES 7: a direct link on the home network under this conversation (empty when none): lines go
+    /// out on it while it is up, and its lines come in on `home`.
+    direct: crate::direct::Slot,
+    home: Option<std::sync::mpsc::Receiver<Vec<u8>>>,
+    /// Lines that came while the conversation was being opened (read before anything else).
+    early: std::collections::VecDeque<String>,
+    /// PLAN-ACCOUNT-DEVICES 11: set when the other device (or this one) was signed out of the account: the session
+    /// reads as ended from then on.
+    cut: Arc<AtomicBool>,
 }
+
+/// PLAN-ACCOUNT-DEVICES 11: what a session cut off by a sign-out answers.
+pub const CUT_OFF: &str = "The other device was signed out of your Jagnar account.";
 
 /// Sends a conversation's lines from another thread, at once (sl1): the reader's wait never holds them.
 #[derive(Clone)]
 pub struct ConversationSender {
-    link: LinkSender,
+    link: Option<LinkSender>,
     session: u64,
     crypto: Arc<Mutex<Session>>,
     packing: Arc<AtomicBool>,
+    direct: crate::direct::Slot,
 }
 
 impl ConversationSender {
     pub fn send_line(&self, line: &str) -> Result<(), String> {
+        // PLAN-ACCOUNT-DEVICES 7: straight to the other device while a home link is up.
+        if crate::direct::try_send(&self.direct, line.as_bytes()) {
+            return Ok(());
+        }
+        let Some(link) = &self.link else {
+            return Err("The link on the home network ended.".into());
+        };
         // Held while the parts go out, so their order matches the order they were sealed in.
         let mut crypto = self.crypto.lock().unwrap_or_else(|e| e.into_inner());
         let packing = self.packing.load(Ordering::SeqCst);
         for m in seal_line(&mut crypto, self.session, line.as_bytes(), packing)? {
-            self.link.send(&m)?;
+            link.send(&m)?;
         }
         Ok(())
     }
 
     pub fn close(&self) {
-        let _ = self.link.send(&Msg::Close {
-            session: self.session,
-        });
+        crate::direct::close_slot(&self.direct);
+        if let Some(link) = &self.link {
+            let _ = link.send(&Msg::Close {
+                session: self.session,
+            });
+        }
     }
 }
 
@@ -994,14 +1024,7 @@ pub fn open_session(p: &Paired) -> Result<Conversation, String> {
             ..
         } => {
             let crypto = Session::new(&key, &nonce, &unb64(&theirs)?, false)?;
-            Ok(Conversation {
-                link,
-                session,
-                crypto: Arc::new(Mutex::new(crypto)),
-                joiner: Joiner::default(),
-                packing: Arc::default(),
-            })
-            .and_then(|mut c| {
+            Ok(Conversation::over_relay(link, session, crypto)).and_then(|mut c| {
                 // S4: asks whether the master unpacks long lines (an older one leaves the line).
                 c.send_line(PACK_PROBE)?;
                 Ok(c)
@@ -1013,7 +1036,63 @@ pub fn open_session(p: &Paired) -> Result<Conversation, String> {
 }
 
 impl Conversation {
+    fn over_relay(link: Link, session: u64, crypto: Session) -> Self {
+        Self {
+            link: Some(link),
+            session,
+            crypto: Arc::new(Mutex::new(crypto)),
+            joiner: Joiner::default(),
+            packing: Arc::default(),
+            direct: crate::direct::Slot::default(),
+            home: None,
+            early: Default::default(),
+            cut: Arc::default(),
+        }
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 7: a session on the home network alone (no relay under it): `direct` holds its link and
+    /// its lines come in on `home`; `session` is the id the other device gave it.
+    #[cfg(not(phone_core))]
+    fn at_home(
+        direct: crate::direct::Slot,
+        home: std::sync::mpsc::Receiver<Vec<u8>>,
+        session: u64,
+    ) -> Result<Self, String> {
+        // Never used to seal (there is no relay road), but the sender's type wants one.
+        let unused = Session::new(&random_bytes::<32>()?, &[0; 16], &[0; 16], false)?;
+        Ok(Self {
+            link: None,
+            session,
+            crypto: Arc::new(Mutex::new(unused)),
+            joiner: Joiner::default(),
+            packing: Arc::default(),
+            direct,
+            home: Some(home),
+            early: Default::default(),
+            cut: Arc::default(),
+        })
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 7: whether the conversation's lines take a direct link on the home network now.
+    pub fn is_home(&self) -> bool {
+        crate::direct::is_up(&self.direct)
+    }
+
+    /// The conversation's home-network link (empty when none), for a connection that shows and closes it.
+    pub fn direct_slot(&self) -> crate::direct::Slot {
+        self.direct.clone()
+    }
+
+    /// Tests: the home link ends (as when the network between the two drops), the relay road stays.
+    #[cfg(test)]
+    pub fn end_home_link(&self) {
+        crate::direct::close_slot(&self.direct);
+    }
+
     pub fn send_line(&mut self, line: &str) -> Result<(), String> {
+        if self.cut.load(Ordering::SeqCst) {
+            return Err(CUT_OFF.into());
+        }
         self.sender().send_line(line)
     }
 
@@ -1024,17 +1103,63 @@ impl Conversation {
 
     pub fn sender(&self) -> ConversationSender {
         ConversationSender {
-            link: self.link.sender(),
+            link: self.link.as_ref().map(|l| l.sender()),
             session: self.session,
             crypto: self.crypto.clone(),
             packing: self.packing.clone(),
+            direct: self.direct.clone(),
         }
     }
 
     /// The next line from the master, None after a short wait (or while a long line's parts still come); Err when
-    /// the session ended.
+    /// the session ended. PLAN-ACCOUNT-DEVICES 7: lines from a home link come first; while it is up the wait is on it
+    /// and the relay is only looked at, so its lines are not held up. A relay that ends under an up home link leaves
+    /// the conversation on the home link alone; a home link that ends leaves it on the relay (none: it ended).
     pub fn poll_line(&mut self) -> Result<Option<String>, String> {
-        match self.link.poll()? {
+        if self.cut.load(Ordering::SeqCst) {
+            return Err(CUT_OFF.into());
+        }
+        use std::sync::mpsc::RecvTimeoutError as Wait;
+        if let Some(line) = self.early.pop_front() {
+            return Ok(Some(line));
+        }
+        if let Some(home) = &self.home {
+            let up = crate::direct::is_up(&self.direct);
+            let wait = if self.link.is_none() || up {
+                READ_TICK
+            } else {
+                Duration::ZERO
+            };
+            match home.recv_timeout(wait) {
+                Ok(line) => return Ok(Some(String::from_utf8_lossy(&line).to_string())),
+                Err(Wait::Disconnected) => {
+                    self.home = None;
+                    if self.link.is_none() {
+                        return Err("The other device ended the connection.".into());
+                    }
+                }
+                Err(Wait::Timeout) if self.link.is_none() => return Ok(None),
+                Err(Wait::Timeout) => {}
+            }
+            if up {
+                return match self.poll_relay(false) {
+                    Err(_) if crate::direct::is_up(&self.direct) => {
+                        self.link = None;
+                        Ok(None)
+                    }
+                    other => other,
+                };
+            }
+        }
+        self.poll_relay(true)
+    }
+
+    /// The next line over the relay; `wait`: a short wait for one (else only what is in hand already).
+    fn poll_relay(&mut self, wait: bool) -> Result<Option<String>, String> {
+        let Some(link) = self.link.as_mut() else {
+            return Err("The other device ended the connection.".into());
+        };
+        match link.poll_with(wait)? {
             Some(Msg::Data {
                 session,
                 body,
@@ -1081,15 +1206,15 @@ impl Conversation {
 /// The `pairing` of a Connect from a device of the same account: this, then its signing key.
 pub const ACCOUNT: &str = "account:";
 /// The first sealed line each way on an account link: the proof, then the signature (base64).
-const PROOF: &str = "\u{2}proof ";
+pub(crate) const PROOF: &str = "\u{2}proof ";
 /// The master's line once the other device's proof checked out: the link is open from here on.
-const PROVEN: &str = "\u{2}proven";
+pub(crate) const PROVEN: &str = "\u{2}proven";
 /// What the account link's key is made for (link_key's context).
-const LINK_CONTEXT: &[u8] = b"jagnar account link v1";
+pub(crate) const LINK_CONTEXT: &[u8] = b"jagnar account link v1";
 
 /// What a side signs to prove it holds its signing key on this session: its role, both random values (as sent) and
 /// both signing keys, so a proof is good for one session, one direction and one pair of devices only.
-fn proof_message(
+pub(crate) fn proof_message(
     role: &str,
     handler_nonce: &str,
     master_nonce: &str,
@@ -1100,7 +1225,14 @@ fn proof_message(
 }
 
 /// Whether `line` is `signer`'s proof for this session.
-fn proof_checks(line: &[u8], role: &str, hn: &str, mn: &str, signer: &str, peer: &str) -> bool {
+pub(crate) fn proof_checks(
+    line: &[u8],
+    role: &str,
+    hn: &str,
+    mn: &str,
+    signer: &str,
+    peer: &str,
+) -> bool {
     line.strip_prefix(PROOF.as_bytes())
         .and_then(|sig| std::str::from_utf8(sig).ok())
         .is_some_and(|sig| {
@@ -1154,13 +1286,7 @@ fn open_account_as(
             _ => unreachable!(),
         };
     let crypto = Session::new(&key, &nonce, &unb64(&mn)?, false)?;
-    let mut c = Conversation {
-        link,
-        session,
-        crypto: Arc::new(Mutex::new(crypto)),
-        joiner: Joiner::default(),
-        packing: Arc::default(),
-    };
+    let mut c = Conversation::over_relay(link, session, crypto);
     let sig = keys.sign(proof_message("handler", &hn, &mn, me, peer_sign).as_bytes());
     c.send_line(&format!("{PROOF}{sig}"))?;
     // The other device's proof comes first, then its word that this device's proof checked out; nothing else is
@@ -1197,9 +1323,11 @@ fn open_account_as(
 }
 
 /// PLAN-ACCOUNT-DEVICES 6, for the window's list of account devices (step 5): opens a sealed session with the device
-/// `device` of this account (its id on the account, `s-…`, or its signing key) through `relay`. Refused unless this
-/// device is signed in to the account (its trust in `dir` is for `keys`) and `device` is trusted and on the account's
-/// list.
+/// `device` of this account (its id on the account, `s-…`, or its signing key). Refused unless this device is signed
+/// in to the account (its trust in `dir` is for `keys`) and `device` is trusted and on the account's list.
+/// PLAN-ACCOUNT-DEVICES 7: the home network first: when the device answers on the local network (home.rs) the session
+/// runs on a direct link there with no relay at all (so it works while the relay is down or blocked); only otherwise
+/// does it go through `relay`, and a relay session then still takes a direct link when the device offers one.
 #[cfg(not(phone_core))]
 pub fn open_account_device(
     dir: &Path,
@@ -1214,7 +1342,59 @@ pub fn open_account_device(
     let (sign, known) = trust
         .peer_named(device)
         .ok_or("That device is not one of your approved devices on this account.")?;
-    open_account_session(relay, keys, &sign, &known.seal)
+    if let Some(addr) = crate::home::find(keys, &sign, crate::home::FIND_WAIT) {
+        let slot = crate::direct::Slot::default();
+        if let Ok((lines, session)) = crate::home::link(keys, &sign, &known.seal, addr, 0, &slot) {
+            return Conversation::at_home(slot, lines, session);
+        }
+    }
+    let mut c = open_account_session(relay, keys, &sign, &known.seal)?;
+    c.take_home_road(keys, &sign, &known.seal);
+    Ok(c)
+}
+
+#[cfg(not(phone_core))]
+impl Conversation {
+    /// PLAN-ACCOUNT-DEVICES 7: an account session that opened on the relay asks the other device for a direct road
+    /// (as a paired app does, sealed inside the session) and joins it, proven by both device keys again (home.rs);
+    /// lines then go straight there while it is up and over the relay when it drops. The device answers at once
+    /// (an empty offer when it has no road), so this waits OFFER_WAIT at most; nothing changes when no road works.
+    fn take_home_road(&mut self, keys: &crate::device_keys::DeviceKeys, sign: &str, seal: &str) {
+        const OFFER_WAIT: Duration = Duration::from_millis(1500);
+        if self.send_line(crate::direct::ASK).is_err() {
+            return;
+        }
+        let deadline = Instant::now() + OFFER_WAIT;
+        let offer = loop {
+            if Instant::now() > deadline {
+                return;
+            }
+            match self.poll_relay(true) {
+                Ok(Some(line)) => match line.strip_prefix(crate::direct::OFFER) {
+                    Some(o) => break serde_json::from_str::<crate::direct::Offer>(o).ok(),
+                    None => self.early.push_back(line),
+                },
+                Ok(None) => {}
+                Err(_) => return,
+            }
+        };
+        let Some(offer) = offer else { return };
+        for a in &offer.addrs {
+            let Ok(ip) = a.parse::<std::net::IpAddr>() else {
+                continue;
+            };
+            if !crate::direct::private(ip) {
+                continue;
+            }
+            let addr = std::net::SocketAddr::new(ip, offer.port);
+            if let Ok((lines, _)) =
+                crate::home::link(keys, sign, seal, addr, self.session, &self.direct)
+            {
+                self.home = Some(lines);
+                return;
+            }
+        }
+    }
 }
 
 /// The master's wait for an account device's proof: who it must be and the session's random values.
@@ -1249,6 +1429,10 @@ pub struct Device {
     /// Mobile step 11: the phone's push token (Firebase), when it gave one; empty = no pushes.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub push: String,
+    /// PLAN-ACCOUNT-DEVICES 10: the projects this paired computer may reach (their ids, pair_limits.rs); none kept =
+    /// every project, as for every pairing made before limits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projects: Option<Vec<String>>,
 }
 
 #[cfg(not(phone_core))]
@@ -1310,6 +1494,9 @@ pub struct Status {
     pub road: String,
     /// 24rl F3: today's use of the relay as it last told it (None before it said; older relays never do).
     pub usage: Option<Usage>,
+    /// PLAN-ACCOUNT-DEVICES 10: the paired devices limited to chosen projects (pairing id to project ids); a device
+    /// not named here reaches every project.
+    pub limits: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 #[cfg(not(phone_core))]
@@ -1433,27 +1620,79 @@ pub struct RelayMaster {
     keys: Mutex<Option<Arc<crate::device_keys::DeviceKeys>>>,
     /// The device key the relay was told on the current link (DeviceHello), empty before.
     told_key: Mutex<String>,
+    /// PLAN-ACCOUNT-DEVICES 7: the port this master answers the account's devices on the home network on (once
+    /// listening; None before, or when the port was taken), and the master its home sessions are served by.
+    home_port: Mutex<Option<Option<u16>>>,
+    master: Mutex<std::sync::Weak<crate::master::Master>>,
+    /// Tests: no answer on the home network, and no direct road for account sessions (the relay alone).
+    #[cfg(test)]
+    no_home: AtomicBool,
+    #[cfg(test)]
+    no_account_direct: AtomicBool,
+    /// PLAN-ACCOUNT-DEVICES 11: the sessions this device opened with its account's other devices (so a sign-out can
+    /// cut them).
+    opened: Mutex<Vec<Opened>>,
+}
+
+/// PLAN-ACCOUNT-DEVICES 11: a session this device opened with another device of its account: the other device's
+/// signing key, the session's cut flag and a way to tell the relay it ended.
+#[cfg(not(phone_core))]
+struct Opened {
+    peer: String,
+    cut: Arc<AtomicBool>,
+    sender: ConversationSender,
 }
 
 #[cfg(not(phone_core))]
 impl crate::direct::Sessions for RelayMaster {
     fn attach(&self, session: u64, pairing: &str) -> Option<crate::direct::Attach> {
         let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        // PLAN-ACCOUNT-DEVICES 7: an account session's direct link is proven by both device keys (`account`), never
+        // by its sealing key alone.
+        if pairing.starts_with(ACCOUNT) {
+            return None;
+        }
         let live = i
             .sessions
             .get(&session)
             .filter(|s| s.pairing == pairing && s.proof.is_none())?;
-        let (me, slot) = (self.me.clone(), live.direct.clone());
-        Some(crate::direct::Attach {
-            key: live.key,
-            input: live.input.clone(),
-            slot: live.direct.clone(),
-            ended: Box::new(move || {
-                if let Some(r) = me.upgrade() {
-                    r.direct_ended(&slot);
-                }
-            }),
-        })
+        Some(self.attach_live(live))
+    }
+
+    fn account(&self, stream: TcpStream, hello: crate::direct::Hello) -> Result<(), String> {
+        let keys = self
+            .device_keys()
+            .ok_or("this computer is not signed in to a Jagnar account")?;
+        let trust = crate::device_trust::Trust::read(self.dir());
+        let me = self.me.clone();
+        let log = move |device: &str, line: &[u8]| {
+            if let Some(r) = me.upgrade() {
+                r.log_command(device, line);
+            }
+        };
+        crate::home::accept(
+            stream,
+            &hello,
+            &keys,
+            &trust,
+            |peer, name, session| self.home_attach(peer, name, session),
+            log,
+        )
+    }
+}
+
+#[cfg(not(phone_core))]
+impl crate::home::Home for RelayMaster {
+    fn home_keys(&self) -> Option<Arc<crate::device_keys::DeviceKeys>> {
+        self.device_keys()
+    }
+
+    fn home_trust(&self) -> crate::device_trust::Trust {
+        crate::device_trust::Trust::read(self.dir())
+    }
+
+    fn link_port(&self) -> Option<u16> {
+        (*self.direct_port.lock().unwrap_or_else(|e| e.into_inner())).flatten()
     }
 }
 
@@ -1590,6 +1829,73 @@ fn resume(i: &mut Inner, new: u64, old: u64) -> Option<(String, Option<u64>)> {
 
 #[cfg(not(phone_core))]
 impl RelayMaster {
+    /// What a direct link joining the live session `live` is handed.
+    fn attach_live(&self, live: &LiveSession) -> crate::direct::Attach {
+        let (me, slot) = (self.me.clone(), live.direct.clone());
+        crate::direct::Attach {
+            key: live.key,
+            input: live.input.clone(),
+            slot: live.direct.clone(),
+            ended: Box::new(move || {
+                if let Some(r) = me.upgrade() {
+                    r.direct_ended(&slot);
+                }
+            }),
+        }
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 7: the account device `peer` (named `name` here) proved its key on a direct link. It joins
+    /// its relay session `session` (only a proven one of the same device), or, for 0, gets a session of its own on
+    /// the home network with no relay road under it (it ends with its direct link). Answers the session's id.
+    fn home_attach(
+        &self,
+        peer: &str,
+        name: &str,
+        session: u64,
+    ) -> Option<(u64, crate::direct::Attach)> {
+        let pairing = format!("{ACCOUNT}{peer}");
+        if session != 0 {
+            let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let live = i
+                .sessions
+                .get(&session)
+                .filter(|s| s.pairing == pairing && s.proof.is_none())?;
+            return Some((session, self.attach_live(live)));
+        }
+        let master = self
+            .master
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upgrade()?;
+        // Relay sessions are numbered from 1 up; a home session's id has the top bit set, so the two never meet.
+        let id = random_bytes::<8>().ok().map(u64::from_le_bytes)? | (1 << 63);
+        let (outbox, _) = channel::<Msg>();
+        let route = RelayRoute {
+            session: id,
+            crypto: Arc::new(Mutex::new(
+                Session::new(&random_bytes::<32>().ok()?, &[0; 16], &[0; 16], true).ok()?,
+            )),
+            outbox,
+            packing: Arc::default(),
+            up: false,
+        };
+        self.add_session(id, (name, &pairing), [0; 32], route, None, &master);
+        self.note(&format!("{name}: linked on the home network"));
+        let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        Some((id, self.attach_live(i.sessions.get(&id)?)))
+    }
+
+    /// A line that came in from `device`: the activity log keeps which command it was, not its contents.
+    fn log_command(&self, device: &str, line: &[u8]) {
+        let cmd = serde_json::from_slice::<serde_json::Value>(line)
+            .ok()
+            .and_then(|v| v["cmd"].as_str().map(String::from))
+            .unwrap_or_default();
+        if !cmd.is_empty() && !QUIET.contains(&cmd.as_str()) {
+            self.log(device, &cmd);
+        }
+    }
+
     /// PLAN-ACCOUNT-DEVICES 1: a session's direct link ended. When the relay had already forgotten that session, it
     /// ends now (nothing carries it any more).
     fn direct_ended(&self, slot: &crate::direct::Slot) {
@@ -1636,7 +1942,28 @@ impl RelayMaster {
             me: me.clone(),
             keys: Mutex::default(),
             told_key: Mutex::default(),
+            home_port: Mutex::new(None),
+            master: Mutex::default(),
+            #[cfg(test)]
+            no_home: AtomicBool::new(false),
+            #[cfg(test)]
+            no_account_direct: AtomicBool::new(false),
+            opened: Mutex::default(),
         })
+    }
+
+    /// Tests: this master does not answer on the home network, and gives account sessions no direct road, so they
+    /// stay on the relay.
+    #[cfg(test)]
+    pub fn relay_only(&self) {
+        self.no_home.store(true, Ordering::SeqCst);
+        self.no_account_direct.store(true, Ordering::SeqCst);
+    }
+
+    /// Tests: this master does not answer on the home network (a direct road inside a relay session still works).
+    #[cfg(test)]
+    pub fn not_on_home_network(&self) {
+        self.no_home.store(true, Ordering::SeqCst);
     }
 
     /// Tests (here and the phone core's, which run a real master): this master is the device with `keys`.
@@ -1695,15 +2022,83 @@ impl RelayMaster {
 
     /// PLAN-ACCOUNT-DEVICES 6, for the window's list (step 5): opens a sealed session with the account device `device`
     /// (its id on the account or its signing key) through this computer's relay. See `open_account_device`.
+    /// PLAN-ACCOUNT-DEVICES 7: the home network is tried first, so a relay address that does not work holds nothing up.
     pub fn open_account_device(&self, device: &str) -> Result<Conversation, String> {
         let keys = self
             .device_keys()
             .ok_or("This device is not signed in to a Jagnar account yet.")?;
         let relay = {
             let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            check_relay_url(&i.config.relay)?
+            check_relay_url(&i.config.relay).unwrap_or_else(|_| i.config.relay.clone())
         };
-        open_account_device(self.dir(), &relay, &keys, device)
+        let c = open_account_device(self.dir(), &relay, &keys, device)?;
+        // PLAN-ACCOUNT-DEVICES 11: kept, so the other device signing out cuts it.
+        if let Some((peer, _)) = crate::device_trust::Trust::read(self.dir()).peer_named(device) {
+            let mut opened = self.opened.lock().unwrap_or_else(|e| e.into_inner());
+            opened.retain(|o| Arc::strong_count(&o.cut) > 1);
+            opened.push(Opened {
+                peer,
+                cut: c.cut.clone(),
+                sender: c.sender(),
+            });
+        }
+        Ok(c)
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 11: ends every link with a device of this account whose signing key `keep` refuses (it
+    /// was signed out of the account, or this device was): the sessions it opened here end at once (over the relay
+    /// and a direct link alike), and the sessions this device opened with it read as ended. Gives the names (or
+    /// keys) of the devices cut off.
+    pub fn cut_account_links(&self, keep: &dyn Fn(&str) -> bool) -> Vec<String> {
+        let mut i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let open: Vec<u64> = i
+            .sessions
+            .iter()
+            .filter(|(_, l)| {
+                l.pairing
+                    .strip_prefix(ACCOUNT)
+                    .is_some_and(|peer| !keep(peer))
+            })
+            .map(|(s, _)| *s)
+            .collect();
+        let ended: Vec<(u64, String)> = open
+            .into_iter()
+            .filter_map(|s| i.sessions.remove(&s).map(|l| (s, l.end())))
+            .collect();
+        drop(i);
+        let mut names = Vec::new();
+        for (s, device) in ended {
+            let _ = self.send(Msg::Close { session: s });
+            self.log(&device, "signed out of the account, link closed");
+            names.push(device);
+        }
+        let mut opened = self.opened.lock().unwrap_or_else(|e| e.into_inner());
+        opened.retain(|o| {
+            if Arc::strong_count(&o.cut) <= 1 {
+                return false;
+            }
+            if keep(&o.peer) {
+                return true;
+            }
+            o.cut.store(true, Ordering::SeqCst);
+            o.sender.close();
+            names.push(o.peer.clone());
+            false
+        });
+        names
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 11: whether a link with another device of this account is open (either way), so the
+    /// quick sign-out check is worth a call to the site.
+    pub fn has_account_links(&self) -> bool {
+        let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if i.sessions.values().any(|l| l.pairing.starts_with(ACCOUNT)) {
+            return true;
+        }
+        drop(i);
+        let mut opened = self.opened.lock().unwrap_or_else(|e| e.into_inner());
+        opened.retain(|o| Arc::strong_count(&o.cut) > 1);
+        !opened.is_empty()
     }
 
     /// S3: listens for direct links the first time remote access is on (tests take any free port).
@@ -1712,6 +2107,21 @@ impl RelayMaster {
         if port.is_none() {
             let from = if cfg!(test) { 0 } else { crate::direct::PORT };
             *port = Some(crate::direct::serve(self.clone(), from));
+        }
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 7: answers the account's devices that look for this one on the home network (tests take
+    /// any free port on this computer).
+    fn listen_home(self: &Arc<Self>) {
+        #[cfg(test)]
+        if self.no_home.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut port = self.home_port.lock().unwrap_or_else(|e| e.into_inner());
+        if port.is_none() {
+            let from = if cfg!(test) { 0 } else { crate::home::PORT };
+            let me: Arc<dyn crate::home::Home> = self.clone();
+            *port = Some(crate::home::serve(Arc::downgrade(&me), from));
         }
     }
 
@@ -1793,6 +2203,12 @@ impl RelayMaster {
             usage: i
                 .usage
                 .filter(|u| u.slowed_until == 0 || u.slowed_until > now_secs()),
+            limits: i
+                .config
+                .devices
+                .iter()
+                .filter_map(|d| Some((d.pairing.clone(), d.projects.clone()?)))
+                .collect(),
         }
     }
 
@@ -1852,7 +2268,9 @@ impl RelayMaster {
         if !enabled {
             return;
         }
+        *self.master.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&master);
         self.listen_direct();
+        self.listen_home();
         self.beat();
         self.watch(&master);
         let me = self.clone();
@@ -1913,6 +2331,17 @@ impl RelayMaster {
                 }
             }
         });
+    }
+
+    /// Tests: account sessions get no direct road (relay_only).
+    fn account_direct_off(&self, account: bool) -> bool {
+        #[cfg(test)]
+        return account && self.no_account_direct.load(Ordering::SeqCst);
+        #[cfg(not(test))]
+        {
+            let _ = account;
+            false
+        }
     }
 
     fn current(&self, generation: u64) -> bool {
@@ -2118,6 +2547,7 @@ impl RelayMaster {
                         key: b64(&key),
                         machine: account_machine(&c.machine),
                         push: String::new(),
+                        projects: None,
                     });
                     let cfg = i.config.clone();
                     i.pending = None;
@@ -2224,8 +2654,20 @@ impl RelayMaster {
                     // S3: the app asks for a direct road; answered (sealed, over the relay) when this master has one.
                     Ok(Some(line)) if line == crate::direct::ASK.as_bytes() => {
                         let out = live.out.clone();
+                        let account = live.pairing.starts_with(ACCOUNT);
                         drop(i);
-                        if let Some(offer) = self.direct_offer() {
+                        // PLAN-ACCOUNT-DEVICES 7: an account device opening a session waits for this answer, so it
+                        // is told at once when there is no road (an empty offer); a paired app is answered as before.
+                        let offer = self
+                            .direct_offer()
+                            .filter(|_| !self.account_direct_off(account));
+                        let offer = offer.or_else(|| {
+                            account.then(|| crate::direct::Offer {
+                                port: 0,
+                                addrs: Vec::new(),
+                            })
+                        });
+                        if let Some(offer) = offer {
                             let text = serde_json::to_string(&offer).unwrap_or_default();
                             let _ = out.lock().unwrap_or_else(|e| e.into_inner()).write_all(
                                 format!(
@@ -2274,17 +2716,11 @@ impl RelayMaster {
                     Ok(None) => {}
                     Ok(Some(mut line)) => {
                         let device = live.device.clone();
-                        // The activity log keeps which commands came in, not their contents.
-                        let cmd = serde_json::from_slice::<serde_json::Value>(&line)
-                            .ok()
-                            .and_then(|v| v["cmd"].as_str().map(String::from))
-                            .unwrap_or_default();
-                        line.push(b'\n');
-                        let _ = live.input.send(line);
+                        let input = live.input.clone();
                         drop(i);
-                        if !cmd.is_empty() && !QUIET.contains(&cmd.as_str()) {
-                            self.log(&device, &cmd);
-                        }
+                        self.log_command(&device, &line);
+                        line.push(b'\n');
+                        let _ = input.send(line);
                     }
                     Err(_) => {
                         // A message that does not open: end the session.
@@ -2341,15 +2777,44 @@ impl RelayMaster {
         tx: &Sender<Msg>,
         master: &Arc<crate::master::Master>,
     ) {
-        let (name, pairing) = who;
-        let (input, rx) = channel::<Vec<u8>>();
-        let route = Arc::new(Mutex::new(RelayRoute {
+        let route = RelayRoute {
             session,
             crypto: Arc::new(Mutex::new(crypto)),
             outbox: tx.clone(),
             packing: Arc::new(AtomicBool::new(false)),
             up: true,
-        }));
+        };
+        let (proof, first) = match proof {
+            Some((p, line)) => (Some(p), Some(line)),
+            None => (None, None),
+        };
+        let out = self.add_session(session, who, key, route, proof, master);
+        let _ = tx.send(Msg::Accept {
+            session,
+            nonce: b64(mine),
+            direct: None,
+        });
+        if let Some(line) = first {
+            let _ = out
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .write_all(format!("{line}\n").as_bytes());
+        }
+    }
+
+    /// Keeps a new live session (over `route`, and over its direct link once one is up) and serves its commands on a
+    /// thread of its own. Answers where its answers are written.
+    fn add_session(
+        &self,
+        session: u64,
+        (name, pairing): (&str, &str),
+        key: [u8; 32],
+        route: RelayRoute,
+        proof: Option<Proof>,
+        master: &Arc<crate::master::Master>,
+    ) -> Arc<Mutex<Box<dyn Write + Send>>> {
+        let (input, rx) = channel::<Vec<u8>>();
+        let route = Arc::new(Mutex::new(route));
         let direct = crate::direct::Slot::default();
         let out: Arc<Mutex<Box<dyn Write + Send>>> =
             Arc::new(Mutex::new(Box::new(SealingWriter {
@@ -2357,10 +2822,6 @@ impl RelayMaster {
                 pending: Vec::new(),
                 direct: direct.clone(),
             })));
-        let (proof, first) = match proof {
-            Some((p, line)) => (Some(p), Some(line)),
-            None => (None, None),
-        };
         let before = self
             .inner
             .lock()
@@ -2386,20 +2847,14 @@ impl RelayMaster {
             old.end();
         }
         self.log(name, "connected");
-        let _ = tx.send(Msg::Accept {
-            session,
-            nonce: b64(mine),
-            direct: None,
-        });
-        if let Some(line) = first {
-            let _ = out
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .write_all(format!("{line}\n").as_bytes());
-        }
         let master = master.clone();
         let pairing = pairing.to_string();
+        let peer = match pairing.strip_prefix(ACCOUNT) {
+            Some(key) => crate::master::Peer::Account(key.to_string()),
+            None => crate::master::Peer::Paired(pairing.clone(), self.me.clone()),
+        };
         let relay = self.me.clone();
+        let answers = out.clone();
         std::thread::spawn(move || {
             let reader = std::io::BufReader::new(ChannelReader {
                 rx,
@@ -2411,8 +2866,9 @@ impl RelayMaster {
                     }
                 }),
             });
-            crate::master::handle_connection(master, reader, out);
+            crate::master::handle_connection_as(master, reader, answers, false, peer);
         });
+        out
     }
 
     /// PLAN-ACCOUNT-DEVICES 6: a device of this account asks for a session (`peer` its signing key, `asked` the key it
@@ -2646,6 +3102,55 @@ impl RelayMaster {
             let _ = self.send(Msg::Close { session: s });
             self.log(&device, "removed from this computer");
         }
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 9: one of your devices linked with this computer by the account's device keys and asked
+    /// it to forget the pairing it had: removed like `remove_device` (its open sessions end). Answers whether it was
+    /// still paired.
+    pub fn forget_pairing(&self, pairing: &str) -> bool {
+        let name = {
+            let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            i.config
+                .devices
+                .iter()
+                .find(|d| d.pairing == pairing)
+                .map(|d| d.name.clone())
+        };
+        let Some(name) = name else { return false };
+        self.remove_device(pairing);
+        self.log(
+            &name,
+            "is one of your devices on the Jagnar account now, so its pairing was removed",
+        );
+        true
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 10: the projects a paired computer may reach: None for every project, else their ids (none
+    /// at all once it is no longer paired).
+    pub fn device_projects(&self, pairing: &str) -> Option<Vec<String>> {
+        let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        match i.config.devices.iter().find(|d| d.pairing == pairing) {
+            Some(d) => d.projects.clone(),
+            None => Some(Vec::new()),
+        }
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 10: limits a paired computer to the projects `projects` (None: every project again). It
+    /// holds at once, for its open sessions too.
+    pub fn limit_device(&self, pairing: &str, projects: Option<Vec<String>>) -> Result<(), String> {
+        let mut i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let d = i
+            .config
+            .devices
+            .iter_mut()
+            .find(|d| d.pairing == pairing)
+            .ok_or("That device is not paired any more.")?;
+        d.projects = projects;
+        let (name, c) = (d.name.clone(), i.config.clone());
+        drop(i);
+        self.save(&c);
+        self.log(&name, "its projects were changed");
+        Ok(())
     }
 
     /// Whether a paired device carries an account id (only then is the account's removed list worth asking for).
@@ -4017,6 +4522,9 @@ mod tests {
             .shared();
         let rm = RelayMaster::open(zorin_dir.path());
         rm.use_device_keys(zorin.clone());
+        // PLAN-ACCOUNT-DEVICES 7: no home network answer and no direct road here, so this is the relay's road alone
+        // (and opening falls back to it when nothing answers at home).
+        rm.relay_only();
         rm.configure(&relay, "Zorin", true, master.clone()).unwrap();
         let (zsign, zseal) = (zorin.public().sign_key, zorin.public().seal_key);
 
@@ -4031,6 +4539,7 @@ mod tests {
                 }
             }
         };
+        assert!(!c.is_home());
         c.send_line(&serde_json::json!({"id": 1, "cmd": "projects_add", "args": {"path": project.path().to_string_lossy()}}).to_string())
             .unwrap();
         let mut answer = None;
@@ -4083,13 +4592,7 @@ mod tests {
                 unreachable!()
             };
             let crypto = Session::new(&key, &nonce, &unb64(&mn).unwrap(), false).unwrap();
-            let mut bare = Conversation {
-                link,
-                session,
-                crypto: Arc::new(Mutex::new(crypto)),
-                joiner: Joiner::default(),
-                packing: Arc::default(),
-            };
+            let mut bare = Conversation::over_relay(link, session, crypto);
             bare.send_line(r#"{"id":2,"cmd":"projects_list"}"#).unwrap();
             let deadline = Instant::now() + Duration::from_secs(10);
             let ended = loop {
@@ -4134,6 +4637,183 @@ mod tests {
             );
         }
         rm.configure(&relay, "Zorin", false, master).unwrap();
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 11: the Mac is signed out of the account: at Zorin's next look both the session the Mac
+    /// opened and the one Zorin opened with the Mac end, while the laptop (still on the list) keeps its link; Zorin
+    /// signed out itself drops every account link.
+    #[test]
+    fn a_signed_out_device_is_cut_off_both_ways_and_the_others_stay() {
+        use crate::device_keys::DeviceKeys;
+        use crate::device_trust::{By, Row, Trust, look, sign_approval};
+        let (relay, _server) = crate::relay_server::start_local_relay(
+            crate::relay_wire::PING_EVERY,
+            crate::relay_wire::SILENT,
+        )
+        .unwrap();
+        let uid = "7";
+        let zorin = Arc::new(DeviceKeys::for_test());
+        let mac = Arc::new(DeviceKeys::for_test());
+        let laptop = Arc::new(DeviceKeys::for_test());
+        let row = |id: &str, name: &str, k: &DeviceKeys| {
+            let p = k.public();
+            let mut r = Row {
+                id: id.into(),
+                name: name.into(),
+                sign_key: p.sign_key,
+                seal_key: p.seal_key,
+                approved_by: None,
+                approved_at: 100,
+                this: false,
+            };
+            r.approved_by = Some(By {
+                device: "s-1".into(),
+                key: zorin.public().sign_key,
+                signature: sign_approval(&zorin, uid, &r, 100),
+            });
+            r
+        };
+        let all = vec![
+            row("s-1", "Zorin", &zorin),
+            row("s-2", "Mac", &mac),
+            row("s-3", "Laptop", &laptop),
+        ];
+        let set_trust = |dir: &Path, k: &DeviceKeys, rows: &[Row]| {
+            let me = k.public().sign_key;
+            let rows: Vec<Row> = rows
+                .iter()
+                .cloned()
+                .map(|mut r| {
+                    r.this = r.sign_key == me;
+                    r
+                })
+                .collect();
+            let mut t = Trust::read(dir);
+            if t.me.is_empty() {
+                t.me = me;
+                t.uid = uid.into();
+            }
+            look(&mut t, &rows);
+            t.write(dir).unwrap();
+        };
+        let zorin_dir = tempfile::tempdir().unwrap();
+        let mac_dir = tempfile::tempdir().unwrap();
+        let laptop_dir = tempfile::tempdir().unwrap();
+        set_trust(zorin_dir.path(), &zorin, &all);
+        set_trust(mac_dir.path(), &mac, &all);
+        set_trust(laptop_dir.path(), &laptop, &all);
+        let zm = crate::master::Master::open(zorin_dir.path())
+            .unwrap()
+            .shared();
+        zm.relay.use_device_keys(zorin.clone());
+        // The relay's road here; home_tests.rs cuts a link on the home network.
+        zm.relay.relay_only();
+        zm.relay
+            .configure(&relay, "Zorin", true, zm.clone())
+            .unwrap();
+        let mm = crate::master::Master::open(mac_dir.path())
+            .unwrap()
+            .shared();
+        mm.relay.use_device_keys(mac.clone());
+        mm.relay.relay_only();
+        mm.relay.configure(&relay, "Mac", true, mm.clone()).unwrap();
+        let open = |dir: &Path, k: &DeviceKeys, device: &str| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                match open_account_device(dir, &relay, k, device) {
+                    Ok(c) => break c,
+                    Err(e) => {
+                        assert!(Instant::now() < deadline, "no account link: {e}");
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
+            }
+        };
+        let ask = |c: &mut Conversation, id: u64| -> Result<String, String> {
+            c.send_line(&format!(r#"{{"id":{id},"cmd":"projects_list"}}"#))?;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if let Some(l) = c.poll_line()? {
+                    return Ok(l);
+                }
+                if Instant::now() > deadline {
+                    return Err("no answer".into());
+                }
+            }
+        };
+        // The Mac and the laptop open Zorin; Zorin opens the Mac.
+        let mut from_mac = open(mac_dir.path(), &mac, "s-1");
+        let mut from_laptop = open(laptop_dir.path(), &laptop, "s-1");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut to_mac = loop {
+            match zm.relay.open_account_device("s-2") {
+                Ok(c) => break c,
+                Err(e) => {
+                    assert!(Instant::now() < deadline, "no account link: {e}");
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        };
+        assert!(ask(&mut from_mac, 1).is_ok());
+        assert!(ask(&mut from_laptop, 2).is_ok());
+        assert!(ask(&mut to_mac, 3).is_ok());
+        assert_eq!(zm.relay.status().sessions.len(), 2);
+        assert!(zm.relay.has_account_links());
+
+        // An unchanged look cuts nothing.
+        zm.cut_account_links(true);
+        assert_eq!(zm.relay.status().sessions.len(), 2);
+        assert!(ask(&mut to_mac, 4).is_ok());
+
+        // The Mac is signed out on the website: Zorin's next look no longer lists it.
+        set_trust(zorin_dir.path(), &zorin, &[all[0].clone(), all[2].clone()]);
+        zm.cut_account_links(true);
+        assert_eq!(
+            zm.relay.status().sessions.len(),
+            1,
+            "the Mac's session ended"
+        );
+        assert_eq!(ask(&mut to_mac, 5).unwrap_err(), CUT_OFF);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let ended = loop {
+            match from_mac.poll_line() {
+                Err(_) => break true,
+                Ok(_) if Instant::now() > deadline => break false,
+                Ok(_) => {}
+            }
+        };
+        assert!(ended, "the Mac's own session stayed open");
+        assert!(
+            zm.relay
+                .activity()
+                .iter()
+                .any(|a| a.device == "Mac" && a.what == "signed out of the account, link closed")
+        );
+        // The Mac cannot come back, and the laptop keeps working.
+        assert!(
+            open_account_session(
+                &relay,
+                &mac,
+                &zorin.public().sign_key,
+                &zorin.public().seal_key
+            )
+            .is_err()
+        );
+        assert!(zm.relay.open_account_device("s-2").is_err());
+        assert!(ask(&mut from_laptop, 6).is_ok());
+
+        // Zorin itself is signed out: every account link goes.
+        let mut to_laptop_side = open(laptop_dir.path(), &laptop, "s-1");
+        assert!(ask(&mut to_laptop_side, 7).is_ok());
+        zm.cut_account_links(false);
+        assert!(zm.relay.status().sessions.is_empty());
+        assert!(!zm.relay.has_account_links());
+        zm.relay
+            .configure(&relay, "Zorin", false, zm.clone())
+            .unwrap();
+        mm.relay
+            .configure(&relay, "Mac", false, mm.clone())
+            .unwrap();
     }
 
     /// PLAN-ACCOUNT-DEVICES 8: a phone of the account that reaches this computer over an account link (no pairing)

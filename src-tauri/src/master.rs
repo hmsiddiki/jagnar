@@ -124,6 +124,8 @@ pub struct Master {
     remote_errors: Mutex<std::collections::HashMap<String, String>>,
     /// PLAN-ACCOUNT-DEVICES 5: the account's devices that are yours (account_list.rs), as the last trust check saw them.
     account_list: Mutex<crate::account_list::Kept>,
+    /// PLAN-ACCOUNT-DEVICES 9: held while pairings with your devices move over (one look at a time does it).
+    moving: Mutex<()>,
     /// Servers disconnected on purpose (finding z2): not connected again every minute until a connect asks for them
     /// (their "connect by itself" setting stays as it is; the next start of the master tries them again).
     held_off: Mutex<std::collections::HashSet<String>>,
@@ -340,6 +342,7 @@ impl Master {
             quit_question: Default::default(),
             remote_errors: Mutex::default(),
             account_list: Mutex::default(),
+            moving: Mutex::default(),
             held_off: Mutex::default(),
             retrying: Mutex::default(),
             relay: {
@@ -390,6 +393,18 @@ impl Master {
             Some(f) if !self.signed_in() => Err(crate::gate::refusal(f)),
             _ => Ok(()),
         }
+    }
+
+    /// The project of an agent session (PLAN-ACCOUNT-DEVICES 10: a limited pairing reaches its projects' only).
+    fn session_project(&self, session: &str) -> Option<String> {
+        self.db
+            .conn()
+            .query_row(
+                "SELECT project_id FROM sessions WHERE id = ?1",
+                [session],
+                |r| r.get(0),
+            )
+            .ok()
     }
 
     fn root(&self, args: &Value) -> Result<PathBuf, String> {
@@ -474,6 +489,14 @@ impl Master {
                 self.relay.remove_device(&s(args, "pairing"));
                 Ok(Value::Null)
             }
+            // PLAN-ACCOUNT-DEVICES 10: a paired computer (someone else's) limited to chosen projects, or to all again.
+            "relay_device_limit" => self
+                .relay
+                .limit_device(
+                    &s(args, "pairing"),
+                    crate::pair_limits::read_limit(&args["projects"])?,
+                )
+                .map(|_| Value::Null),
             "relay_device_rename" => self
                 .relay
                 .rename_device(&s(args, "pairing"), &s(args, "name"))
@@ -686,9 +709,18 @@ impl Master {
             }
             "account_device_sign_out" => {
                 let (site, client) = crate::account::home();
-                to(self
+                let out = self
                     .accounts
-                    .device_sign_out(&site, &client, &s(args, "id")))
+                    .device_sign_out(&site, &client, &s(args, "id"));
+                // PLAN-ACCOUNT-DEVICES 11: the device signed out from here is cut off here at once.
+                if out.is_ok()
+                    && let Some(me) = self.me.get().and_then(|w| w.upgrade())
+                {
+                    std::thread::spawn(move || {
+                        let _ = me.check_account_devices();
+                    });
+                }
+                to(out)
             }
             "account_me" => {
                 let (site, client) = crate::account::home();
@@ -705,6 +737,9 @@ impl Master {
                 self.signed_changed();
                 // PLAN-ACCOUNT-DEVICES 5: signed out, no devices are yours here.
                 self.keep_account_list(Vec::new());
+                // PLAN-ACCOUNT-DEVICES 11: and no link with them stays open; signing in again needs a new approval.
+                crate::device_trust::forget_account(&self.dir);
+                self.cut_account_links(false);
                 to(out)
             }
             "secrets_store" => Ok(json!(crate::secrets::kind())),
@@ -1878,17 +1913,47 @@ pub fn handle_connection(master: Arc<Master>, input: impl BufRead, out: Out) {
     handle_connection_from(master, input, out, false)
 }
 
+/// Who is at the other end of a connection to this master.
+#[derive(Debug, Clone)]
+pub enum Peer {
+    /// The window, the command line, an SSH link or a local link: everything this master offers.
+    Own,
+    /// PLAN-ACCOUNT-DEVICES 6: another device of this machine's Jagnar account, over a session sealed by the two
+    /// devices' keys (its signing key).
+    Account(String),
+    /// A computer paired through the relay: its pairing id, and the relay side that keeps the pairing (with its
+    /// project limit, PLAN-ACCOUNT-DEVICES 10).
+    Paired(String, std::sync::Weak<crate::relay_client::RelayMaster>),
+}
+
+/// PLAN-ACCOUNT-DEVICES 9: what one of your devices asks after its first good link by device keys with this machine:
+/// to forget the relay pairing it had with this machine (`{"pairing": id}`), now that the account links the two.
+/// Answered only on an account session; forgetting a pairing that is gone already is no error.
+pub const FORGET_PAIRING: &str = "relay_forget_pairing";
+
 /// O1 (f): as handle_connection; `gated` for the window's and the command line's own connections (their hello says
 /// "from"), whose calls beyond the editor need this machine signed in. Links from other masters are not gated here:
 /// the master that sent the call checked its own window.
 pub fn handle_connection_from(master: Arc<Master>, input: impl BufRead, out: Out, gated: bool) {
+    handle_connection_as(master, input, out, gated, Peer::Own)
+}
+
+/// As handle_connection_from, for a connection from `peer` (a relay session says whose it is).
+pub fn handle_connection_as(
+    master: Arc<Master>,
+    input: impl BufRead,
+    out: Out,
+    gated: bool,
+    peer: Peer,
+) {
     let terminals: Arc<Mutex<HashSet<String>>> = Arc::default();
     let mut running = Vec::new();
     for line in input.lines().map_while(Result::ok) {
         let Ok(msg) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
-        let (master, out, terminals) = (master.clone(), out.clone(), terminals.clone());
+        let (master, out, terminals, peer) =
+            (master.clone(), out.clone(), terminals.clone(), peer.clone());
         running.push(std::thread::spawn(move || {
             let id = msg["id"].clone();
             let cmd = msg["cmd"].as_str().unwrap_or("");
@@ -1904,11 +1969,40 @@ pub fn handle_connection_from(master: Arc<Master>, input: impl BufRead, out: Out
             } else {
                 Ok(())
             };
-            let reply =
-                match done.and_then(|_| master.dispatch(cmd, &msg["args"], &stream, &terminals)) {
-                    Ok(v) => json!({"id": id, "ok": v}),
-                    Err(e) => json!({"id": id, "err": e}),
-                };
+            // PLAN-ACCOUNT-DEVICES 10: a paired computer limited to chosen projects reaches only those.
+            let limit = match &peer {
+                // A pairing whose relay side is gone reaches nothing.
+                Peer::Paired(pairing, relay) => match relay.upgrade() {
+                    Some(r) => r.device_projects(pairing),
+                    None => Some(Vec::new()),
+                },
+                Peer::Own | Peer::Account(_) => None,
+            };
+            let done = done.and_then(|_| match &limit {
+                Some(allowed) => crate::pair_limits::allows(
+                    cmd,
+                    &msg["args"],
+                    allowed,
+                    &terminals.lock().unwrap_or_else(|e| e.into_inner()),
+                    &|id| master.session_project(id),
+                ),
+                None => Ok(()),
+            });
+            let reply = match done.and_then(|_| {
+                if cmd == FORGET_PAIRING {
+                    master.forget_pairing_for(&peer, &msg["args"])
+                } else {
+                    master.dispatch(cmd, &msg["args"], &stream, &terminals)
+                }
+            }) {
+                Ok(v) if limit.is_some() => json!({"id": id, "ok": crate::pair_limits::filter(
+                    cmd,
+                    limit.as_deref().unwrap_or_default(),
+                    v,
+                )}),
+                Ok(v) => json!({"id": id, "ok": v}),
+                Err(e) => json!({"id": id, "err": e}),
+            };
             send_line(&out, &reply);
         }));
         running.retain(|t| !t.is_finished());
@@ -3135,29 +3229,62 @@ impl Master {
         if let Some(v) = live.last.take() {
             let trust = crate::device_trust::Trust::read(&self.dir);
             let servers = crate::servers::list(&self.db).unwrap_or_default();
-            self.keep_account_list(crate::account_list::build(
-                &v,
-                &trust,
-                &servers,
-                crate::store::now(),
-            ));
+            let list = crate::account_list::build(&v, &trust, &servers, crate::store::now());
+            // PLAN-ACCOUNT-DEVICES 9: device-key entries of devices no longer yours leave the server list.
+            self.drop_leftover_account_entries(&list);
+            self.keep_account_list(list);
         }
         Some(out)
     }
 
     /// PLAN-ACCOUNT-DEVICES 4: one look at the account's devices (approve itself when first, cards for new ones).
     /// Not signed in (or no device key): your devices' list is empty.
+    /// PLAN-ACCOUNT-DEVICES 11: a device that left the account's list (signed out) is cut off here; signed out itself
+    /// (the site refused this device's sign-in), this device says so, forgets the account's trust and drops all its
+    /// account links.
     pub fn check_account_devices(&self) -> Result<(), String> {
         let done = match self.with_device_trust(|c| crate::device_trust::check(c).map(|_| ())) {
-            Some(r) => r,
-            None => {
+            Some(Ok(())) => {
+                self.cut_account_links(true);
+                // PLAN-ACCOUNT-DEVICES 9: pairings with devices that are yours now move over to device-key links.
+                self.move_pairings_over();
+                Ok(())
+            }
+            Some(Err(e)) if crate::account::is_signed_out_by_site(&e) => {
+                crate::device_trust::forget_account(&self.dir);
+                self.cut_account_links(false);
                 self.keep_account_list(Vec::new());
+                self.drop_leftover_account_entries(&[]);
+                self.tell_signed_out(&crate::account::home().0);
+                Err(e)
+            }
+            Some(Err(e)) => Err(e),
+            None => {
+                self.cut_account_links(false);
+                self.keep_account_list(Vec::new());
+                // Signed out (not a device key that could not be read just now): no device-key entry can open.
+                if self.accounts.kept_via(&crate::account::home().0).is_empty() {
+                    self.drop_leftover_account_entries(&[]);
+                }
                 Ok(())
             }
         };
         // PLAN-ACCOUNT-DEVICES 6: once signed in, the relay learns this device's key (the account's devices find it).
         self.relay.announce_device();
         done
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 11: ends the links with this account's devices that may no longer be open: every one when
+    /// this device is not signed in (or not on the account's list), else those whose device left the list.
+    pub(crate) fn cut_account_links(&self, signed_in: bool) {
+        let trust = crate::device_trust::Trust::read(&self.dir);
+        let on_list = signed_in && !trust.uid.is_empty() && trust.listed.contains(&trust.me);
+        let cut = self
+            .relay
+            .cut_account_links(&|k| on_list && trust.peer(k).is_some());
+        if !cut.is_empty() {
+            eprintln!("Account links closed (signed out): {}", cut.len());
+        }
     }
 
     /// PLAN-ACCOUNT-DEVICES 5: keeps your devices' list; a change is told to the windows on `remote_watch`.
@@ -3188,11 +3315,20 @@ impl Master {
     }
 
     /// PLAN-ACCOUNT-DEVICES 5: opens one of your devices: answers the id of the server entry that reaches it.
-    /// For now that is an existing pairing with it; step 6 fills in the link by device keys (no pairing needed).
+    /// An existing pairing with it is used as it is; otherwise an entry that reaches it by its device keys through the
+    /// relay (step 6) is kept first, and the windows hear the list again with that entry as the device's server.
     pub fn open_account_device(&self, id: &str) -> Result<String, String> {
         let list = self.account_list();
         let servers = crate::servers::list(&self.db)?;
-        crate::account_list::open(&list, &servers, id)
+        match crate::account_list::open(&list, &servers, id)? {
+            crate::account_list::Opened::Server(server) => Ok(server),
+            crate::account_list::Opened::New(entry) => {
+                crate::servers::save(&self.db, &entry)?;
+                let servers = crate::servers::list(&self.db)?;
+                self.keep_account_list(crate::account_list::with_servers(list, &servers));
+                Ok(entry["id"].as_str().unwrap_or_default().to_string())
+            }
+        }
     }
 
     /// O1-M: runs `f` with this machine's account, memory key store and Inbox.
@@ -4052,6 +4188,9 @@ pub fn accounts_at(dir: &Path) -> crate::account::Accounts {
 
 /// How often a master asks the account site for phones removed there.
 const LOST_CHECK_EVERY: Duration = Duration::from_secs(5 * 60);
+/// PLAN-ACCOUNT-DEVICES 11: how often the account's list is looked at while a link with one of its devices is open, so
+/// a device signed out is cut off within a minute (one call to the site; none while no such link is open).
+const ACCOUNT_LINK_CHECK_EVERY: Duration = Duration::from_secs(45);
 
 /// O1-D, after `jagnar-master login`: the server shows on the account's devices list at once. Quiet on failure (the
 /// running master reports again within the hour).
@@ -4256,6 +4395,17 @@ pub fn serve_core(dir: &Path) -> Result<(), String> {
             let _ = m.check_account_devices();
             drop(m);
             std::thread::sleep(LOST_CHECK_EVERY);
+        }
+    });
+    // PLAN-ACCOUNT-DEVICES 11: while an account link is open, a device signed out is cut off within a minute.
+    let me = Arc::downgrade(&master);
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(ACCOUNT_LINK_CHECK_EVERY);
+            let Some(m) = me.upgrade() else { return };
+            if m.relay.has_account_links() {
+                let _ = m.check_account_devices();
+            }
         }
     });
     // The daily backup (24z3 D3), as in the desktop app: checked 2 minutes after start, then every hour. On the app's
@@ -5064,8 +5214,20 @@ mod tests {
         assert_eq!(heard[1], json!({"values": {"notifyEmail": "a@b.test"}}));
     }
 
+    /// PLAN-ACCOUNT-DEVICES 11: while an account link is open, the account's list is looked at often enough that a
+    /// device signed out is cut off within a minute; the five-minute full check stays as it was.
+    #[test]
+    fn a_signed_out_device_is_looked_for_within_a_minute() {
+        assert!(ACCOUNT_LINK_CHECK_EVERY < Duration::from_secs(60));
+        assert!(
+            ACCOUNT_LINK_CHECK_EVERY >= Duration::from_secs(30),
+            "one site call, not a stream of them"
+        );
+        assert_eq!(LOST_CHECK_EVERY, Duration::from_secs(5 * 60));
+    }
+
     /// PLAN-ACCOUNT-DEVICES 5: your devices' list reaches the windows on `remote_watch` when it changes, `account_list`
-    /// answers it, and opening one of your devices goes through its pairing or says it is not reachable yet.
+    /// answers it, and opening one of your devices goes through its pairing when it has one.
     #[test]
     fn your_devices_reach_the_windows_and_open_through_a_pairing() {
         let data = tempfile::tempdir().unwrap();
@@ -5117,8 +5279,6 @@ mod tests {
             call(&m, "account_list", json!({})).unwrap()[1]["name"],
             "Test Mac"
         );
-        let e = call(&m, "account_device_open", json!({"id": "s-2"})).unwrap_err();
-        assert_eq!(e, "Test Mac is not reachable yet.");
         call(
             &m,
             "servers_save",

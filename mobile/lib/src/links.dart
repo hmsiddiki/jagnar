@@ -179,16 +179,29 @@ class Links extends ChangeNotifier {
   /// A machine paired without a name (its remote access had none) is told by its own name; the app keeps it.
   void Function(String id, String host)? onHost;
 
-  /// The link to `id` just came up: it gets the push token, and a machine without a name is asked for its own.
+  /// A paired machine told its lasting machine id (its `hello`): how the app knows a pairing is one of the account's
+  /// own computers (PLAN-ACCOUNT-DEVICES 8, matched by machine id only, as the computers do).
+  void Function(String id, String machineId)? onMachineId;
+
+  /// The link to `id` just came up: it gets the push token, and a machine without a name is asked for its own (a
+  /// paired one for its machine id too, when the app listens for it).
   void _came(String id) {
     _give(id);
     final m = _kept[id];
     final keep = onHost;
-    if (m == null || m.name.isNotEmpty || keep == null) return;
-    call(id, 'hello').then((hello) {
-      final host = hello is Map ? '${hello['host'] ?? ''}'.trim() : '';
-      if (host.isNotEmpty) keep(id, host);
-    }).catchError((Object _) {});
+    final wantHost = m != null && m.name.isEmpty && keep != null;
+    final machineId = onMachineId;
+    final wantMachine = machineId != null && m != null && m.keptName.isNotEmpty;
+    if (!wantHost && !wantMachine) return;
+    call(id, 'hello')
+        .then((hello) {
+          if (hello is! Map) return;
+          final host = '${hello['host'] ?? ''}'.trim();
+          if (wantHost && host.isNotEmpty) keep(id, host);
+          final machine = '${hello['machineId'] ?? ''}'.trim();
+          if (wantMachine && machine.isNotEmpty) machineId(id, machine);
+        })
+        .catchError((Object _) {});
   }
 
   /// Hands the push token to the machine `id` (nothing while there is none; a failure waits for the next link).

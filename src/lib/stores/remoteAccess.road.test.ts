@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { connectedText, freeRelayAsk, sizeText, usageText, usersText } from "./remoteAccess.svelte";
+import { connectedText, freeRelayAsk, limitText, sizeText, usageText, usersText } from "./remoteAccess.svelte";
 
 describe("relay road (24rl R3)", () => {
   it("says which road the link took, and nothing extra for older masters", () => {
@@ -64,5 +64,20 @@ describe("who uses this machine and how (h4)", () => {
         { device: "Phone", direct: false },
       ]),
     ).toBe("Zorin Laptop · direct on the home network, Phone · through the relay");
+  });
+});
+
+describe("a paired device's projects (PLAN-ACCOUNT-DEVICES 10)", () => {
+  const projects = [
+    { id: "p1", name: "Shop" },
+    { id: "p2", name: "Blog" },
+  ];
+  it("says every project when not limited, the chosen ones by name, or none", () => {
+    expect(limitText(undefined, projects)).toBe("All projects");
+    expect(limitText(["p2"], projects)).toBe("Only Blog");
+    expect(limitText(["p1", "p2"], projects)).toBe("Only Shop, Blog");
+    expect(limitText([], projects)).toBe("No projects");
+    // A project removed since is left out.
+    expect(limitText(["gone"], projects)).toBe("No projects");
   });
 });

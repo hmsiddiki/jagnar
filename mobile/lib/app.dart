@@ -165,6 +165,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     widget.machines.addListener(_machinesChanged);
     _links.onHost = widget.machines.nameFromHost;
+    if (widget.devices != null) _links.onMachineId = widget.machines.noteMachineId;
     _machinesChanged();
     widget.devices?.addListener(_devicesChanged);
     widget.account.addListener(_accountChanged);
@@ -258,7 +259,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   /// The account's devices changed (a look, a Yes): the computers that open with no pairing join the list.
   void _devicesChanged() {
     final d = widget.devices;
-    if (d != null) widget.machines.setYours(d.machines);
+    if (d != null) widget.machines.setYours(d.machines, d.machineIds);
   }
 
   /// Signed out: the account's devices leave the list.

@@ -9,7 +9,7 @@
 
 use crate::device_trust::{Trust, rows};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// A device seen by the site within this long counts as online (the trust check asks every five minutes, and any
 /// call a device makes to the site counts as seen).
@@ -85,7 +85,7 @@ pub fn build(v: &Value, trust: &Trust, servers: &[Value], now: i64) -> Vec<Devic
                 server: if this {
                     None
                 } else {
-                    server_for(servers, &machine, &name)
+                    reach(servers, &id, &machine, &name)
                 },
                 id,
                 system: text(r, "system"),
@@ -116,11 +116,46 @@ pub struct Kept {
     pub asked: bool,
 }
 
-/// The server entry to open one of your devices by (its site id), or why it cannot be opened. For now a device is
-/// opened through an existing pairing with it (matched against this machine's server list as it is now);
-/// PLAN-ACCOUNT-DEVICES 6 fills in the link by device keys (sealed relay sessions between devices of one account), and
-/// then any of your devices opens without a pairing.
-pub fn open(list: &[Device], servers: &[Value], id: &str) -> Result<String, String> {
+/// The server entry kind of one of your devices reached by its device keys (no pairing): `{"target": "account",
+/// "account": {"device": <site id>}}`. The master connects it through the relay as it does a pairing
+/// (master_servers.rs `transport_for`), so its lines, watch, retry after a relay drop and disconnect are a pairing's.
+pub const TARGET: &str = "account";
+
+/// The id of the server entry kept for one of your devices reached by its device keys.
+pub fn entry_id(device: &str) -> String {
+    format!("account-{device}")
+}
+
+/// The server entry that reaches one of your devices by its device keys: connected at start-up and tried again when
+/// it drops, like a pairing.
+pub fn entry(d: &Device) -> Value {
+    let mut e = json!({
+        "id": entry_id(&d.id),
+        "name": if d.name.is_empty() { "A device" } else { d.name.as_str() },
+        "target": TARGET,
+        "program": "",
+        "identity": "",
+        "autoConnect": true,
+        "account": {"device": d.id},
+    });
+    if !d.machine.is_empty() {
+        e["machineId"] = json!(d.machine);
+    }
+    e
+}
+
+/// How one of your devices opens: a server entry this machine has already (a pairing with it, or its device-key
+/// entry), or a new device-key entry to keep first.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Opened {
+    Server(String),
+    New(Value),
+}
+
+/// How to open one of your devices by its site id, or why it cannot be opened. A device with a pairing keeps using
+/// the pairing (PLAN-ACCOUNT-DEVICES 9 moves those over); any other one is reached by its device keys through the
+/// relay (PLAN-ACCOUNT-DEVICES 6), through an entry of kind `TARGET`.
+pub fn open(list: &[Device], servers: &[Value], id: &str) -> Result<Opened, String> {
     let d = list
         .iter()
         .find(|d| d.id == id)
@@ -128,14 +163,82 @@ pub fn open(list: &[Device], servers: &[Value], id: &str) -> Result<String, Stri
     if d.this {
         return Err("That is this computer.".into());
     }
-    server_for(servers, &d.machine, &d.name).ok_or_else(|| {
-        let name = if d.name.is_empty() {
-            "That device"
-        } else {
-            d.name.as_str()
-        };
-        format!("{name} is not reachable yet.")
+    Ok(match reach(servers, &d.id, &d.machine, &d.name) {
+        Some(s) => Opened::Server(s),
+        None => Opened::New(entry(d)),
     })
+}
+
+/// The server entry on this machine that reaches a device already: a pairing with it, else its device-key entry.
+fn reach(servers: &[Value], id: &str, machine: &str, name: &str) -> Option<String> {
+    server_for(servers, machine, name).or_else(|| {
+        let kept = entry_id(id);
+        servers
+            .iter()
+            .any(|s| s["id"].as_str() == Some(kept.as_str()))
+            .then_some(kept)
+    })
+}
+
+/// PLAN-ACCOUNT-DEVICES 9: the pairings on this machine with one of your devices, to move over to a link by the two
+/// devices' own keys: a relay entry whose kept machine id is a device on `list` (not this one). A name alone never
+/// counts here (two computers may share a name), and a pairing with a machine that is not one of yours stays a pairing.
+pub fn pairings_to_move(list: &[Device], servers: &[Value]) -> Vec<(Value, Device)> {
+    let text = |s: &Value, k: &str| s[k].as_str().unwrap_or("").trim().to_string();
+    servers
+        .iter()
+        .filter(|s| text(s, "target") == "relay" && !text(&s["relay"], "pairing").is_empty())
+        .filter_map(|s| {
+            let machine = text(s, "machineId");
+            let d = list
+                .iter()
+                .find(|d| !d.this && !machine.is_empty() && d.machine == machine)?;
+            Some((s.clone(), d.clone()))
+        })
+        .collect()
+}
+
+/// PLAN-ACCOUNT-DEVICES 9: a pairing's entry turned into one that reaches the same device by its keys: the same id,
+/// name, colour and start-up choice (the window keeps showing the same machine), the pairing gone from it.
+pub fn moved_entry(server: &Value, d: &Device) -> Value {
+    let mut e = server.clone();
+    if let Some(o) = e.as_object_mut() {
+        o.remove("relay");
+    }
+    e["target"] = json!(TARGET);
+    e["program"] = json!("");
+    e["identity"] = json!("");
+    e["account"] = json!({"device": d.id});
+    if !d.machine.is_empty() {
+        e["machineId"] = json!(d.machine);
+    }
+    e
+}
+
+/// PLAN-ACCOUNT-DEVICES 9 (after 11): the device-key entries whose device is no longer one of yours (signed out, or
+/// its approval gone): they can never open again, so they leave the server list at the next look at the account.
+pub fn leftovers(list: &[Device], servers: &[Value]) -> Vec<String> {
+    servers
+        .iter()
+        .filter(|s| s["target"].as_str().map(str::trim) == Some(TARGET))
+        .filter(|s| {
+            let device = s["account"]["device"].as_str().unwrap_or("").trim();
+            !list.iter().any(|d| !d.this && d.id == device)
+        })
+        .filter_map(|s| s["id"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// The list again with each device's server entry as this machine's server list says now.
+pub fn with_servers(list: Vec<Device>, servers: &[Value]) -> Vec<Device> {
+    list.into_iter()
+        .map(|mut d| {
+            if !d.this {
+                d.server = reach(servers, &d.id, &d.machine, &d.name);
+            }
+            d
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -257,17 +360,108 @@ mod tests {
     }
 
     #[test]
-    fn open_uses_a_pairing_or_says_not_reachable_yet() {
+    fn open_uses_a_pairing_or_else_a_device_key_entry() {
         let servers = vec![json!({"id": "srv-mac", "machineId": "m-mac"})];
         // The list was read before the pairing was made: opening looks at the server list as it is now.
         let list = build(&site(), &trust(), &[], NOW);
-        assert_eq!(open(&list, &servers, "s-2").unwrap(), "srv-mac");
         assert_eq!(
-            open(&list, &servers, "s-3").unwrap_err(),
-            "windows-pc is not reachable yet."
+            open(&list, &servers, "s-2").unwrap(),
+            Opened::Server("srv-mac".into())
         );
+        // No pairing: a new entry that reaches it by its device keys, connected like a pairing.
+        let Opened::New(e) = open(&list, &servers, "s-3").unwrap() else {
+            panic!("no new entry");
+        };
+        assert_eq!(e["id"], "account-s-3");
+        assert_eq!(e["target"], TARGET);
+        assert_eq!(e["account"]["device"], "s-3");
+        assert_eq!(e["machineId"], "m-win");
+        assert_eq!(e["name"], "windows-pc");
+        assert_eq!(e["autoConnect"], true);
+        // Kept, it is the one opened from then on, and the list notes it as the device's server.
+        let mut servers = servers;
+        servers.push(json!({"id": "account-s-3", "target": TARGET}));
+        assert_eq!(
+            open(&list, &servers, "s-3").unwrap(),
+            Opened::Server("account-s-3".into())
+        );
+        let again = with_servers(list.clone(), &servers);
+        assert_eq!(again[1].server.as_deref(), Some("srv-mac"));
+        assert_eq!(again[2].server.as_deref(), Some("account-s-3"));
+        assert_eq!(again[0].server, None, "this computer");
         assert!(open(&list, &servers, "s-1").is_err(), "this computer");
         assert!(open(&list, &servers, "s-4").is_err(), "not one of yours");
+    }
+
+    #[test]
+    fn only_pairings_with_your_devices_move_and_keep_their_name_and_colour() {
+        let servers = vec![
+            json!({"id": "srv-mac", "name": "Studio Mac", "color": "#f00", "autoConnect": false,
+                "machineId": "m-mac", "target": "relay",
+                "relay": {"url": "wss://r", "masterId": "x", "pairing": "pr-1"}}),
+            // Another person's computer: stays a pairing.
+            json!({"id": "srv-friend", "machineId": "m-friend", "target": "relay",
+                "relay": {"pairing": "pr-2"}}),
+            // Same name as one of yours but no machine id: never moved on a name alone.
+            json!({"id": "srv-win", "name": "windows-pc", "target": "relay", "relay": {"pairing": "pr-3"}}),
+            // An SSH server of the same machine is not a pairing.
+            json!({"id": "ssh-mac", "machineId": "m-mac", "target": "me@mac"}),
+            // A pairing with this computer itself (an old loop entry) is not moved.
+            json!({"id": "srv-me", "machineId": "m-zorin", "target": "relay", "relay": {"pairing": "pr-4"}}),
+        ];
+        let list = build(&site(), &trust(), &servers, NOW);
+        let moves = pairings_to_move(&list, &servers);
+        assert_eq!(moves.len(), 1);
+        let (old, d) = &moves[0];
+        assert_eq!(old["id"], "srv-mac");
+        assert_eq!(d.id, "s-2");
+        let e = moved_entry(old, d);
+        assert_eq!(
+            e["id"], "srv-mac",
+            "the same entry, so the window shows the same machine"
+        );
+        assert_eq!(e["name"], "Studio Mac");
+        assert_eq!(e["color"], "#f00");
+        assert_eq!(e["autoConnect"], false);
+        assert_eq!(e["target"], TARGET);
+        assert_eq!(e["account"]["device"], "s-2");
+        assert!(e.get("relay").is_none(), "the pairing is gone from it");
+        // Moved, it is the device's server and nothing is left to move.
+        let after = vec![e, servers[1].clone()];
+        assert!(pairings_to_move(&list, &after).is_empty());
+        assert_eq!(
+            open(&list, &after, "s-2").unwrap(),
+            Opened::Server("srv-mac".into())
+        );
+        // Nobody trusted yet: nothing moves.
+        let alone = build(
+            &site(),
+            &Trust {
+                me: "k-me".into(),
+                ..Default::default()
+            },
+            &[],
+            NOW,
+        );
+        assert!(pairings_to_move(&alone, &servers).is_empty());
+    }
+
+    #[test]
+    fn a_device_key_entry_of_a_device_no_longer_yours_is_a_leftover() {
+        let servers = vec![
+            json!({"id": "account-s-3", "target": TARGET, "account": {"device": "s-3"}}),
+            json!({"id": "srv-mac", "target": TARGET, "account": {"device": "s-2"}}),
+            json!({"id": "account-s-4", "target": TARGET, "account": {"device": "s-4"}}),
+            json!({"id": "srv-friend", "target": "relay", "relay": {"pairing": "pr-2"}}),
+        ];
+        let list = build(&site(), &trust(), &servers, NOW);
+        // s-4 is listed but not trusted: its entry goes; pairings are never leftovers.
+        assert_eq!(leftovers(&list, &servers), ["account-s-4"]);
+        // Signed out here (no devices are yours): every device-key entry goes.
+        assert_eq!(
+            leftovers(&[], &servers),
+            ["account-s-3", "srv-mac", "account-s-4"]
+        );
     }
 
     #[test]

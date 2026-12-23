@@ -963,6 +963,7 @@ impl SseDecode for crate::api::devices::AccountDevice {
         let mut var_online = <bool>::sse_decode(deserializer);
         let mut var_seen = <i64>::sse_decode(deserializer);
         let mut var_isThis = <bool>::sse_decode(deserializer);
+        let mut var_machine = <String>::sse_decode(deserializer);
         let mut var_linkId = <String>::sse_decode(deserializer);
         let mut var_kept = <String>::sse_decode(deserializer);
         return crate::api::devices::AccountDevice {
@@ -973,6 +974,7 @@ impl SseDecode for crate::api::devices::AccountDevice {
             online: var_online,
             seen: var_seen,
             is_this: var_isThis,
+            machine: var_machine,
             link_id: var_linkId,
             kept: var_kept,
         };
@@ -1267,6 +1269,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::devices::AccountDevice {
             self.online.into_into_dart().into_dart(),
             self.seen.into_into_dart().into_dart(),
             self.is_this.into_into_dart().into_dart(),
+            self.machine.into_into_dart().into_dart(),
             self.link_id.into_into_dart().into_dart(),
             self.kept.into_into_dart().into_dart(),
         ]
@@ -1524,6 +1527,7 @@ impl SseEncode for crate::api::devices::AccountDevice {
         <bool>::sse_encode(self.online, serializer);
         <i64>::sse_encode(self.seen, serializer);
         <bool>::sse_encode(self.is_this, serializer);
+        <String>::sse_encode(self.machine, serializer);
         <String>::sse_encode(self.link_id, serializer);
         <String>::sse_encode(self.kept, serializer);
     }

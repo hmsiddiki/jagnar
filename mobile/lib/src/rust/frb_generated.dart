@@ -971,8 +971,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   AccountDevice dco_decode_account_device(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 9)
-      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
+    if (arr.length != 10)
+      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
     return AccountDevice(
       id: dco_decode_String(arr[0]),
       name: dco_decode_String(arr[1]),
@@ -981,8 +981,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       online: dco_decode_bool(arr[4]),
       seen: dco_decode_i_64(arr[5]),
       isThis: dco_decode_bool(arr[6]),
-      linkId: dco_decode_String(arr[7]),
-      kept: dco_decode_String(arr[8]),
+      machine: dco_decode_String(arr[7]),
+      linkId: dco_decode_String(arr[8]),
+      kept: dco_decode_String(arr[9]),
     );
   }
 
@@ -1206,6 +1207,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_online = sse_decode_bool(deserializer);
     var var_seen = sse_decode_i_64(deserializer);
     var var_isThis = sse_decode_bool(deserializer);
+    var var_machine = sse_decode_String(deserializer);
     var var_linkId = sse_decode_String(deserializer);
     var var_kept = sse_decode_String(deserializer);
     return AccountDevice(
@@ -1216,6 +1218,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       online: var_online,
       seen: var_seen,
       isThis: var_isThis,
+      machine: var_machine,
       linkId: var_linkId,
       kept: var_kept,
     );
@@ -1486,6 +1489,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.online, serializer);
     sse_encode_i_64(self.seen, serializer);
     sse_encode_bool(self.isThis, serializer);
+    sse_encode_String(self.machine, serializer);
     sse_encode_String(self.linkId, serializer);
     sse_encode_String(self.kept, serializer);
   }

@@ -52,6 +52,13 @@ class YourDevices extends ChangeNotifier {
   /// New devices waiting for a Yes here.
   List<core.DeviceAsk> get asks => approved ? _seen!.ask : const [];
 
+  /// Their lasting machine ids, by link id (to know a pairing with the same computer).
+  Map<String, String> get machineIds => {
+    if (approved)
+      for (final d in _seen!.devices)
+        if (d.kept.isNotEmpty && d.machine.isNotEmpty) d.linkId: d.machine,
+  };
+
   /// Your other computers that open over an account link, as machines the links and screens know.
   List<PairedMachine> get machines => [
     if (approved)

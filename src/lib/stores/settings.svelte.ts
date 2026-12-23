@@ -290,6 +290,11 @@ export interface MasterSettings {
   autoConnect: boolean;
   /** Reached through the relay (Milestone 20) instead of SSH: the relay and the pairing (its key is in the credential store). */
   relay?: { url: string; masterId: string; pairing: string };
+  /**
+   * PLAN-ACCOUNT-DEVICES 5/6 (target "account"): one of your devices reached through the relay by its own device keys,
+   * with no pairing; `device` is its id on the account. This PC's master keeps the entry when the device is opened.
+   */
+  account?: { device: string };
 }
 
 const DEFAULTS: Settings = {
@@ -469,6 +474,9 @@ export function parseSettings(json: string | null): Settings {
                 },
               };
             })()
+          : {}),
+        ...(m.account && typeof m.account === "object" && str((m.account as Record<string, unknown>).device)
+          ? { account: { device: str((m.account as Record<string, unknown>).device).slice(0, 64) } }
           : {}),
       });
     }

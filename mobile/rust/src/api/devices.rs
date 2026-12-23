@@ -20,6 +20,8 @@ pub struct AccountDevice {
     pub seen: i64,
     /// This phone itself.
     pub is_this: bool,
+    /// Its lasting machine id (a pairing with the same computer tells the same one in its `hello`).
+    pub machine: String,
     /// The link id it opens by (`account:<id>`), empty for this phone and for other phones (nothing to open there).
     pub link_id: String,
     /// What the app passes to open it (`link_open`), empty when it cannot be opened.
@@ -68,6 +70,7 @@ fn shown(d: Device) -> AccountDevice {
         online: d.online,
         seen: d.seen,
         is_this: d.this,
+        machine: d.machine,
     }
 }
 

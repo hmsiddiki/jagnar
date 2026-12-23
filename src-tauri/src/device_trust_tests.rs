@@ -375,3 +375,128 @@ fn the_code_is_six_digits_and_follows_the_keys() {
     assert_eq!(c, code(" a ", "b"));
     assert_ne!(c, code("a", "c"));
 }
+
+/// PLAN-ACCOUNT-DEVICES 11: a device signed out of the account (its row gone from the list) loses its approval at the
+/// next look; the others stay; signed in again with the same keys, it is asked about again.
+#[test]
+fn a_signed_out_device_loses_its_approval_and_the_others_stay() {
+    let acct = Arc::new(Mutex::new(Account::default()));
+    let mac = Machine::new(&acct, "s-000000000001", "Mac");
+    mac.check();
+    let zorin = Machine::new(&acct, "s-000000000002", "Zorin");
+    let laptop = Machine::new(&acct, "s-000000000003", "Laptop");
+    zorin.check();
+    laptop.check();
+    mac.check();
+    for c in mac.open_cards() {
+        mac.answer(&c, "yes");
+    }
+    mac.check();
+    assert!(mac.trust().peer(&zorin.sign()).is_some());
+    assert!(mac.trust().peer(&laptop.sign()).is_some());
+
+    // Zorin is signed out on the website: its row leaves the list.
+    let kept = {
+        let mut a = acct.lock().unwrap();
+        let i = a
+            .rows
+            .iter()
+            .position(|(id, _)| id == "s-000000000002")
+            .unwrap();
+        a.rows.remove(i).1
+    };
+    let seen = mac.check();
+    assert!(seen.changed);
+    let t = mac.trust();
+    assert!(t.peer(&zorin.sign()).is_none());
+    assert!(!t.keys.contains_key(&zorin.sign()), "its approval went");
+    assert!(
+        t.peer(&laptop.sign()).is_some(),
+        "a device still on the list stays"
+    );
+
+    // Signed in again with the same keys (no approval on the site any more): asked about again.
+    acct.lock().unwrap().rows.push((
+        "s-000000000004".into(),
+        Kept {
+            by: None,
+            at: 0,
+            ..kept
+        },
+    ));
+    let seen = mac.check();
+    assert_eq!(seen.ask.len(), 1);
+    assert_eq!(seen.ask[0].sign_key, zorin.sign());
+    assert!(mac.trust().peer(&zorin.sign()).is_none());
+}
+
+/// PLAN-ACCOUNT-DEVICES 11: the device that approved this one is signed out: this one stays approved (no waiting line)
+/// and may still approve, but the signed-out key approves nothing new.
+#[test]
+fn a_device_stays_approved_when_its_approver_signs_out() {
+    let acct = Arc::new(Mutex::new(Account::default()));
+    let mac = Machine::new(&acct, "s-000000000001", "Mac");
+    mac.check();
+    let zorin = Machine::new(&acct, "s-000000000002", "Zorin");
+    zorin.check();
+    mac.check();
+    mac.answer(&mac.open_cards()[0], "yes");
+    assert!(zorin.check().approved);
+    assert_eq!(zorin.trust().approver, mac.sign());
+
+    // The Mac signs out; it still holds its key and signs a stranger's keys.
+    let stranger = DeviceKeys::for_test();
+    let sp = stranger.public();
+    {
+        let mut a = acct.lock().unwrap();
+        a.rows.retain(|(id, _)| id != "s-000000000001");
+        let mut k = Kept {
+            name: "Stranger".into(),
+            sign: sp.sign_key.clone(),
+            seal: sp.seal_key.clone(),
+            at: 200,
+            ..Default::default()
+        };
+        let r = Row {
+            id: "s-000000000009".into(),
+            name: k.name.clone(),
+            sign_key: k.sign.clone(),
+            seal_key: k.seal.clone(),
+            approved_by: None,
+            approved_at: 200,
+            this: false,
+        };
+        k.by = Some(By {
+            device: "s-000000000001".into(),
+            key: mac.sign(),
+            signature: sign_approval(&mac.keys, UID, &r, 200),
+        });
+        a.rows.push(("s-000000000009".into(), k));
+    }
+    let seen = zorin.check();
+    assert!(seen.approved, "still approved");
+    assert!(zorin.waiting().is_none_or(|w| w.status != "open"));
+    assert!(!zorin.trust().keys.contains_key(&mac.sign()));
+    assert!(
+        !zorin.trust().trusts(&sp.sign_key),
+        "a signed-out key approves nothing new"
+    );
+    assert_eq!(seen.ask.len(), 1, "the stranger is only asked about");
+}
+
+/// PLAN-ACCOUNT-DEVICES 11: an answer that does not have this device on it takes no approval away.
+#[test]
+fn a_list_without_this_device_takes_nothing_away() {
+    let acct = Arc::new(Mutex::new(Account::default()));
+    let mac = Machine::new(&acct, "s-000000000001", "Mac");
+    mac.check();
+    let zorin = Machine::new(&acct, "s-000000000002", "Zorin");
+    zorin.check();
+    mac.check();
+    mac.answer(&mac.open_cards()[0], "yes");
+    mac.check();
+    let mut t = mac.trust();
+    look(&mut t, &[]);
+    assert!(t.keys.contains_key(&zorin.sign()));
+    assert!(t.listed.is_empty() && t.peer(&zorin.sign()).is_none());
+}

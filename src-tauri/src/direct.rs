@@ -27,9 +27,9 @@ pub const OFFER: &str = "\u{2}direct ";
 /// How long a quiet direct link waits before it pings, and how many quiet waits end it.
 const QUIET: Duration = Duration::from_secs(15);
 const QUIET_TIMES: u32 = 3;
-const TRY_LIMIT: Duration = Duration::from_millis(300);
-const HANDSHAKE_LIMIT: Duration = Duration::from_secs(3);
-const HELLO_MAX: usize = 4096;
+pub(crate) const TRY_LIMIT: Duration = Duration::from_millis(300);
+pub(crate) const HANDSHAKE_LIMIT: Duration = Duration::from_secs(3);
+pub(crate) const HELLO_MAX: usize = 4096;
 const FRAME_MAX: usize = (512 << 20) + 1024;
 const PROOF_APP: &[u8] = b"jagnar direct link: app";
 const PROOF_MASTER: &[u8] = b"jagnar direct link: master";
@@ -86,7 +86,7 @@ fn loopback_only() -> bool {
     std::env::var_os("JAGNAR_DIRECT_LOOPBACK").is_some()
 }
 
-fn write_frame(w: &mut impl Write, b: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_frame(w: &mut impl Write, b: &[u8]) -> std::io::Result<()> {
     let mut buf = Vec::with_capacity(4 + b.len());
     buf.extend_from_slice(&(b.len() as u32).to_be_bytes());
     buf.extend_from_slice(b);
@@ -94,7 +94,7 @@ fn write_frame(w: &mut impl Write, b: &[u8]) -> std::io::Result<()> {
     w.flush()
 }
 
-fn read_frame(r: &mut impl Read, max: usize) -> std::io::Result<Vec<u8>> {
+pub(crate) fn read_frame(r: &mut impl Read, max: usize) -> std::io::Result<Vec<u8>> {
     let mut n = [0u8; 4];
     r.read_exact(&mut n)?;
     let n = u32::from_be_bytes(n) as usize;
@@ -261,16 +261,21 @@ fn watch_network(stream: &TcpStream) -> Arc<std::sync::atomic::AtomicBool> {
     on
 }
 
+/// The app's first frame on a direct link. PLAN-ACCOUNT-DEVICES 7: a device of the same account names itself in
+/// `pairing` (relay_client::ACCOUNT, then its signing key) and the device it wants in `device`; `session` is 0 for a
+/// new session on the home network, or the relay session it joins.
 #[derive(Serialize, Deserialize)]
-struct Hello {
-    pairing: String,
-    session: u64,
-    nonce: String,
+pub struct Hello {
+    pub pairing: String,
+    pub session: u64,
+    pub nonce: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub device: String,
 }
 
 #[derive(Serialize, Deserialize)]
-struct HelloBack {
-    nonce: String,
+pub(crate) struct HelloBack {
+    pub nonce: String,
 }
 
 fn new_id() -> u64 {
@@ -310,24 +315,38 @@ pub fn connect(
         };
         match prove_app(&stream, key, pairing, session) {
             Ok((out, inn)) => {
-                let id = new_id();
-                let reader = stream.try_clone().map_err(|e| e.to_string())?;
-                *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Out {
-                    id,
-                    stream,
-                    crypto: out,
-                });
-                let slot = slot.clone();
-                std::thread::spawn(move || {
-                    read_lines(reader, inn, slot, id, on_line);
-                    on_end();
-                });
+                start_link(stream, out, inn, slot, on_line, on_end)?;
                 return Ok(addr);
             }
             Err(e) => last = e,
         }
     }
     Err(last)
+}
+
+/// A proven link goes into `slot` (its sealed lines go out there) and its lines are read on a thread of its own and
+/// given to `on_line` until it ends; `on_end` is then told.
+pub(crate) fn start_link(
+    stream: TcpStream,
+    out: Session,
+    inn: Session,
+    slot: &Slot,
+    on_line: impl FnMut(Vec<u8>) + Send + 'static,
+    on_end: impl FnOnce() + Send + 'static,
+) -> Result<(), String> {
+    let id = new_id();
+    let reader = stream.try_clone().map_err(|e| e.to_string())?;
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Out {
+        id,
+        stream,
+        crypto: out,
+    });
+    let slot = slot.clone();
+    std::thread::spawn(move || {
+        read_lines(reader, inn, slot, id, on_line);
+        on_end();
+    });
+    Ok(())
 }
 
 fn prove_app(
@@ -345,6 +364,7 @@ fn prove_app(
         pairing: pairing.to_string(),
         session,
         nonce: b64(&mine),
+        device: String::new(),
     };
     let io = |e: std::io::Error| e.to_string();
     write_frame(
@@ -382,6 +402,11 @@ pub struct Attach {
 pub trait Sessions: Send + Sync {
     /// The session `session` when it is open and belongs to `pairing`.
     fn attach(&self, session: u64, pairing: &str) -> Option<Attach>;
+    /// PLAN-ACCOUNT-DEVICES 7: a device of the same account came in on the home network (its hello names it with
+    /// relay_client::ACCOUNT); the master proves both sides by their device keys (home.rs) or refuses.
+    fn account(&self, _stream: TcpStream, _hello: Hello) -> Result<(), String> {
+        Err("not an account device".into())
+    }
 }
 
 /// Listens for direct links from PORT on (port 0 = any free one, for tests). Answers the port it got, None when no
@@ -451,6 +476,9 @@ fn prove_master(stream: TcpStream, sessions: &dyn Sessions) -> Result<(), String
     let io = |e: std::io::Error| e.to_string();
     let hello: Hello = serde_json::from_slice(&read_frame(&mut s, HELLO_MAX).map_err(io)?)
         .map_err(|_| "not a direct link".to_string())?;
+    if hello.pairing.starts_with(crate::relay_client::ACCOUNT) {
+        return sessions.account(stream, hello);
+    }
     let attach = sessions
         .attach(hello.session, &hello.pairing)
         .ok_or("no such session")?;
@@ -469,22 +497,18 @@ fn prove_master(stream: TcpStream, sessions: &dyn Sessions) -> Result<(), String
     }
     write_frame(&mut s, &out.seal(PROOF_MASTER)?).map_err(io)?;
     let _ = stream.set_write_timeout(None);
-    let id = new_id();
-    let reader = stream.try_clone().map_err(|e| e.to_string())?;
-    *attach.slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Out {
-        id,
+    let input = attach.input;
+    start_link(
         stream,
-        crypto: out,
-    });
-    let (input, ended) = (attach.input, attach.ended);
-    std::thread::spawn(move || {
-        read_lines(reader, inn, attach.slot, id, move |mut line| {
+        out,
+        inn,
+        &attach.slot,
+        move |mut line| {
             line.push(b'\n');
             let _ = input.send(line);
-        });
-        ended();
-    });
-    Ok(())
+        },
+        attach.ended,
+    )
 }
 
 #[cfg(test)]

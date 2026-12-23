@@ -25,6 +25,7 @@ AccountDevice device(String id, String name, {String kind = 'desktop', bool me =
     online: true,
     seen: 0,
     isThis: me,
+    machine: 'machine-$id',
     linkId: opens ? 'account:$id' : '',
     kept: opens
         ? jsonEncode({
@@ -92,9 +93,13 @@ void main() {
     await machines.keep(fakeMachine('m2', 'Client PC'));
     final d = YourDevices(look: () async => seen());
     await d.refresh();
-    machines.setYours(d.machines);
+    machines.setYours(d.machines, d.machineIds);
+    // Same name, machine id not known yet: never matched by name.
+    expect(machines.value.map((m) => m.id), ['account:s-1', 'account:s-2', 'm2', 'm1']);
+    // The pairing's hello told the Mac's machine id: one entry, by its pairing for now.
+    machines.noteMachineId('m1', 'machine-s-1');
     expect(machines.value.map((m) => m.id), ['m1', 'account:s-2', 'm2']);
-    expect(machines.isYours('m1'), isTrue, reason: 'the same computer by name, reached by its pairing for now');
+    expect(machines.isYours('m1'), isTrue, reason: 'the same computer by machine id, reached by its pairing for now');
     expect(machines.isYours('account:s-2'), isTrue);
     expect(machines.isYours('m2'), isFalse);
     // An account device has no pairing to forget.

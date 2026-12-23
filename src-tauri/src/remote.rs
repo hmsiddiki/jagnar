@@ -441,7 +441,14 @@ pub enum Transport {
     Process(Command),
     /// A paired computer through the relay.
     Relay(crate::relay_client::Paired),
+    /// PLAN-ACCOUNT-DEVICES 5/6: another device of this Jagnar account through the relay, sealed by the two devices'
+    /// own keys (no pairing). Opens a fresh session each time it is called; the lines then flow as for a pairing.
+    Account(AccountOpener),
 }
+
+/// Opens a sealed relay session with one account device (relay_client `RelayMaster::open_account_device`).
+pub type AccountOpener =
+    Arc<dyn Fn() -> Result<crate::relay_client::Conversation, String> + Send + Sync>;
 
 /// Sends whole lines to the relay session's thread.
 struct LineSender {
@@ -621,7 +628,11 @@ impl Remotes {
             Transport::Process(command) => {
                 self.start_process(&on_end, id, command, errors.clone())?
             }
-            Transport::Relay(paired) => self.start_relay(&on_end, id, &paired)?,
+            Transport::Relay(paired) => {
+                let conversation = crate::relay_client::open_session(&paired)?;
+                self.start_relay(&on_end, id, conversation, Some(&paired))?
+            }
+            Transport::Account(open) => self.start_relay(&on_end, id, open()?, None)?,
         };
         self.map
             .lock()
@@ -706,14 +717,16 @@ impl Remotes {
         Ok(conn)
     }
 
-    /// A paired computer through the relay: an encrypted session carries the same lines as SSH.
+    /// A paired computer (or an account device) through the relay: an encrypted session carries the same lines as
+    /// SSH. Only a pairing (`paired`) asks for a direct road and keeps a direct link under a new relay session; an
+    /// account device's session simply ends with its relay session, and the master's retry opens a new one.
     fn start_relay(
         &self,
         on_end: &OnEnd,
         id: &str,
-        paired: &crate::relay_client::Paired,
+        mut conversation: crate::relay_client::Conversation,
+        paired: Option<&crate::relay_client::Paired>,
     ) -> Result<Arc<Connection>, String> {
-        let mut conversation = crate::relay_client::open_session(paired)?;
         let (tx, rx) = mpsc::channel::<String>();
         let conn = Arc::new(Connection {
             child: Mutex::new(None),
@@ -726,12 +739,19 @@ impl Remotes {
             streams: Mutex::default(),
             next: AtomicU64::new(0),
             info: Mutex::new(Value::Null),
-            direct: Default::default(),
+            // PLAN-ACCOUNT-DEVICES 7: an account device's session may run on a home-network link it opened with;
+            // that link is the connection's direct road (closed with it, shown as direct).
+            direct: match paired {
+                Some(_) => Default::default(),
+                None => conversation.direct_slot(),
+            },
         });
         // sl1: calls go out at once on their own thread; the reader below only reads (its wait held them before).
         let ended = Arc::new(AtomicBool::new(false));
         // S3: asks for a direct road (an older master leaves the ask, and everything stays on the relay).
-        let _ = conversation.send_line(crate::direct::ASK);
+        if paired.is_some() {
+            let _ = conversation.send_line(crate::direct::ASK);
+        }
         let direct = conn.direct.clone();
         let relay_out: RelayOut = Arc::new(Mutex::new(conversation.sender()));
         {
@@ -760,7 +780,7 @@ impl Remotes {
             });
         }
         let (c, id, on_end) = (conn.clone(), id.to_string(), on_end.clone());
-        let paired = paired.clone();
+        let paired = paired.cloned();
         let road: Arc<dyn Fn(bool) + Send + Sync> = {
             let (f, id) = (
                 self.on_road
@@ -775,6 +795,9 @@ impl Remotes {
                 }
             })
         };
+        if paired.is_none() && conversation.is_home() {
+            road(true);
+        }
         std::thread::spawn(move || {
             loop {
                 if c.closed.load(Ordering::SeqCst) {
@@ -785,15 +808,18 @@ impl Remotes {
                     break;
                 }
                 match conversation.poll_line() {
-                    Ok(Some(line)) => match line.strip_prefix(crate::direct::OFFER) {
-                        Some(offer) => {
-                            go_direct(&c, &ended, &conversation, &relay_out, &paired, offer, &road)
+                    Ok(Some(line)) => match (line.strip_prefix(crate::direct::OFFER), &paired) {
+                        (Some(offer), Some(paired)) => {
+                            go_direct(&c, &ended, &conversation, &relay_out, paired, offer, &road)
                         }
-                        None => c.on_line(&line),
+                        _ => c.on_line(&line),
                     },
                     Ok(None) => {}
                     // PLAN-ACCOUNT-DEVICES 1: a direct link carries on; a new relay session goes underneath.
-                    Err(_) => match under_direct(&c, &ended, &paired, conversation.session()) {
+                    Err(_) => match paired
+                        .as_ref()
+                        .and_then(|p| under_direct(&c, &ended, p, conversation.session()))
+                    {
                         Some(fresh) => {
                             conversation = fresh;
                             *relay_out.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -1179,7 +1205,10 @@ mod tests {
                 ends.fetch_add(1, Ordering::SeqCst);
             })
         };
-        let conn = remotes.start_relay(&on_end, "home", &paired).unwrap();
+        let conversation = crate::relay_client::open_session(&paired).unwrap();
+        let conn = remotes
+            .start_relay(&on_end, "home", conversation, Some(&paired))
+            .unwrap();
         wait_for("a direct link", 10, &|| crate::direct::is_up(&conn.direct));
         let call = |n: &str| {
             let got = conn.call("projects_list", json!({}), None);

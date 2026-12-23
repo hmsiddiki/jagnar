@@ -110,3 +110,15 @@ describe("parseSettings: start-up list", () => {
     expect(off.startup).toEqual([{ ...item("a", false) }]);
   });
 });
+
+describe("parseSettings: a device reached by its keys (PLAN-ACCOUNT-DEVICES 5/6)", () => {
+  it("keeps which of your devices an account entry is, and nothing else under it", () => {
+    const entry = { id: "account-s-3", name: "Test Laptop", target: "account", autoConnect: true };
+    const s = parseSettings(JSON.stringify({ masters: [{ ...entry, account: { device: " s-3 ", extra: 1 } }] }));
+    expect(s.masters[0].account).toEqual({ device: "s-3" });
+    expect(s.masters[0].target).toBe("account");
+    expect(parseSettings(JSON.stringify({ masters: [{ ...entry, account: { device: "" } }] })).masters[0].account).toBe(
+      undefined,
+    );
+  });
+});

@@ -22,8 +22,8 @@ class AccountDevicesStore {
   }
 
   /**
-   * Opens one of your devices: answers the id of the server entry that reaches it. For now that is an existing
-   * pairing with it; otherwise the master says it is not reachable yet (step 6 links devices by their own keys).
+   * Opens one of your devices: answers the id of the server entry that reaches it, an existing pairing with it or
+   * else an entry that links by the two devices' own keys through the relay (kept by This PC's master just now).
    */
   async open(id: string): Promise<string> {
     const got = await callThisPc<{ server: string }>("account_device_open", { id });

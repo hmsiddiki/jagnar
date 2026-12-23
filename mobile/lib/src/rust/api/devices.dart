@@ -45,6 +45,9 @@ class AccountDevice {
   /// This phone itself.
   final bool isThis;
 
+  /// Its lasting machine id (a pairing with the same computer tells the same one in its `hello`).
+  final String machine;
+
   /// The link id it opens by (`account:<id>`), empty for this phone and for other phones (nothing to open there).
   final String linkId;
 
@@ -59,6 +62,7 @@ class AccountDevice {
     required this.online,
     required this.seen,
     required this.isThis,
+    required this.machine,
     required this.linkId,
     required this.kept,
   });
@@ -72,6 +76,7 @@ class AccountDevice {
       online.hashCode ^
       seen.hashCode ^
       isThis.hashCode ^
+      machine.hashCode ^
       linkId.hashCode ^
       kept.hashCode;
 
@@ -87,6 +92,7 @@ class AccountDevice {
           online == other.online &&
           seen == other.seen &&
           isThis == other.isThis &&
+          machine == other.machine &&
           linkId == other.linkId &&
           kept == other.kept;
 }

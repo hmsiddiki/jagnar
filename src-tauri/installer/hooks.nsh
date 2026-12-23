@@ -33,13 +33,25 @@
 ; (one Windows "allow changes" question) when it is missing, never again on each update. Said no to: nothing is
 ; added, and the computers keep using the relay.
 !define JAGNAR_FW_RULE "Jagnar home links"
+; PLAN-ACCOUNT-DEVICES 7: your own devices find each other at home by a signed UDP ask on port 47444 (answered only to
+; approved devices of the same account). Its own rule, so an install that has the TCP rule already asks once more,
+; only for this one; a new install adds both with one question.
+!define JAGNAR_FW_FIND "Jagnar home finding"
 
 !macro NSIS_HOOK_POSTINSTALL
   nsExec::ExecToStack 'netsh advfirewall firewall show rule name="${JAGNAR_FW_RULE}"'
   Pop $0
   Pop $1
+  nsExec::ExecToStack 'netsh advfirewall firewall show rule name="${JAGNAR_FW_FIND}"'
+  Pop $2
+  Pop $1
   ${If} $0 != 0
+  ${AndIf} $2 != 0
+    ExecShellWait "runas" "cmd.exe" '/c netsh advfirewall firewall add rule name="${JAGNAR_FW_RULE}" dir=in action=allow program="$INSTDIR\jagnar-master.exe" enable=yes profile=private protocol=TCP localport=47444-47454 & netsh advfirewall firewall add rule name="${JAGNAR_FW_FIND}" dir=in action=allow program="$INSTDIR\jagnar-master.exe" enable=yes profile=private protocol=UDP localport=47444' SW_HIDE
+  ${ElseIf} $0 != 0
     ExecShellWait "runas" "netsh" 'advfirewall firewall add rule name="${JAGNAR_FW_RULE}" dir=in action=allow program="$INSTDIR\jagnar-master.exe" enable=yes profile=private protocol=TCP localport=47444-47454' SW_HIDE
+  ${ElseIf} $2 != 0
+    ExecShellWait "runas" "netsh" 'advfirewall firewall add rule name="${JAGNAR_FW_FIND}" dir=in action=allow program="$INSTDIR\jagnar-master.exe" enable=yes profile=private protocol=UDP localport=47444' SW_HIDE
   ${EndIf}
 !macroend
 
@@ -51,6 +63,12 @@
     Pop $1
     ${If} $0 = 0
       ExecShellWait "runas" "netsh" 'advfirewall firewall delete rule name="${JAGNAR_FW_RULE}"' SW_HIDE
+    ${EndIf}
+    nsExec::ExecToStack 'netsh advfirewall firewall show rule name="${JAGNAR_FW_FIND}"'
+    Pop $0
+    Pop $1
+    ${If} $0 = 0
+      ExecShellWait "runas" "netsh" 'advfirewall firewall delete rule name="${JAGNAR_FW_FIND}"' SW_HIDE
     ${EndIf}
   ${EndIf}
 !macroend
