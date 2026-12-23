@@ -93,6 +93,33 @@ describe("Claude Code's models", () => {
     expect(currentModels(null, rows).map((m) => m.label)).toEqual(["Fable 5.2", "Opus 5.6", "Sonnet 5.6", "Haiku 5.5"]);
   });
 
+  it("names models from the id when Claude Code sends only descriptions, one a family (2.1.329, Windows)", () => {
+    const answer = [
+      { value: "opus", resolvedModel: "claude-opus-5-5", description: "For complex work and everyday tasks" },
+      { value: "fable", resolvedModel: "claude-fable-5-2", description: "For your toughest challenges" },
+      { value: "haiku", resolvedModel: "claude-haiku-5-5", description: "Fastest for quick answers" },
+      { value: "claude-haiku-4-5-20251001", description: "Fastest for quick answers" },
+      { value: "claude-opus-5", description: "Best for everyday, complex tasks" },
+      { value: "claude-opus-4-8", description: "Best for everyday, complex tasks" },
+      { value: "claude-fable-5-1", description: "Fable 5.1" },
+    ];
+    const got = readModels(answer);
+    expect(got.map((m) => m.label)).toEqual([
+      "Opus 5.5",
+      "Fable 5.2",
+      "Haiku 5.5",
+      "Haiku 4.5",
+      "Opus 5",
+      "Opus 4.8",
+      "Fable 5.1",
+    ]);
+    // A machine's answer kept before the check: its descriptions are named again.
+    const kept = got.map((m) => ({ ...m, label: "Best for everyday, complex tasks" }));
+    expect(readModels(kept).map((m) => m.label)).toEqual(got.map((m) => m.label));
+    // The list: the newest of each family only.
+    expect(currentModels(got, mergeRows([])).map((m) => m.label)).toEqual(["Fable 5.2", "Opus 5.5", "Haiku 5.5"]);
+  });
+
   it("offers the two versions just older than each family's current one", () => {
     const rows = mergeRows([]);
     const current = currentModels(null, rows);

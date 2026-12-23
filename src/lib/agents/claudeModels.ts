@@ -84,11 +84,35 @@ export function isNewer(a: string, b: string): boolean {
   return false;
 }
 
-/** The name for a model: the description's text before " · " ("Opus 5.6 · For complex work" -> "Opus 5.6"). */
+/** A model's name from its id: "claude-opus-5-6" -> "Opus 5.6", "claude-haiku-4-5-20251001" -> "Haiku 4.5". */
+export function nameFromId(id: string): string {
+  const family = familyOf(id);
+  if (!family) return id;
+  const name = family[0].toUpperCase() + family.slice(1);
+  const version = versionOf(id);
+  return version.length ? `${name} ${version.join(".")}` : name;
+}
+
+/**
+ * Whether a text names the model rather than describes it: it starts with the family ("Opus 5.6" for an opus id).
+ * Claude Code 2.1.329 sends only "For complex work and everyday tasks", and that was shown as the name (owner
+ * 2026-12-23, Windows).
+ */
+export function namesModel(text: string, id: string): boolean {
+  const t = text.trim().toLowerCase();
+  const family = familyOf(id);
+  return !!family && t.length <= 40 && t.startsWith(family);
+}
+
+/**
+ * The name for a model: the description's text before " · " ("Opus 5.6 · For complex work" -> "Opus 5.6"), else the
+ * display name, else one made from the id; a text that does not name the model is skipped.
+ */
 export function labelOf(description: string, display: string, id: string): string {
   const head = (description.split(" · ")[0] ?? "").trim();
-  if (head && head.length <= 40) return head;
-  return display.trim() || id;
+  if (namesModel(head, id)) return head;
+  if (namesModel(display, id)) return display.trim();
+  return nameFromId(id);
 }
 
 /**
@@ -113,7 +137,8 @@ export function readModels(list: unknown): CurrentClaudeModel[] {
     out.push({
       value,
       id,
-      label: str("label") || labelOf(str("description"), str("displayName"), id),
+      // A kept answer from before the name check may hold a description as its name.
+      label: namesModel(str("label"), id) ? str("label") : labelOf(str("description"), str("displayName"), id),
       family,
       efforts: efforts.filter((e): e is string => typeof e === "string"),
     });
@@ -151,7 +176,11 @@ const rank = (family: string) => {
   return i < 0 ? CLAUDE_FAMILIES.length : i;
 };
 
-/** The current models, strongest family first, with prices: Claude Code's answer, else the built-in current ids. */
+/**
+ * The current models, strongest family first, with prices: Claude Code's answer, else the built-in current ids. One
+ * a family, its newest: Claude Code 2.1.329 also lists older ones by full id (Opus 5, 4.8, 4.7, 4.6), and they filled
+ * the list; earlier versions belong in "More models".
+ */
 export function currentModels(
   current: readonly CurrentClaudeModel[] | null | undefined,
   rows: readonly ClaudeModelRow[],
@@ -164,6 +193,8 @@ export function currentModels(
         family: familyOf(id),
       }));
   return list
+    .filter((m) => !list.some((o) => o !== m && o.family === m.family && isNewer(o.id, m.id)))
+    .filter((m, i, all) => all.findIndex((o) => o.family === m.family) === i)
     .map((m, i) => ({ m, i }))
     .sort((a, b) => rank(a.m.family) - rank(b.m.family) || a.i - b.i)
     .map(({ m }) => {

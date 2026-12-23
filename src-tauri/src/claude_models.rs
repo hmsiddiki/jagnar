@@ -139,19 +139,42 @@ pub fn newer(a: &str, b: &str) -> bool {
     false
 }
 
+/// A model's name from its id: "claude-opus-5-6" -> "Opus 5.6", "claude-haiku-4-5-20251001" -> "Haiku 4.5" (the id
+/// itself when it is not shaped like that).
+pub fn name_from_id(id: &str) -> String {
+    let family = family_of(id);
+    let mut c = family.chars();
+    let Some(first) = c.next() else {
+        return id.to_string();
+    };
+    let version: Vec<String> = version_of(id).iter().map(|v| v.to_string()).collect();
+    let name = format!("{}{}", first.to_ascii_uppercase(), c.as_str());
+    if version.is_empty() {
+        name
+    } else {
+        format!("{name} {}", version.join("."))
+    }
+}
+
+/// Whether a text is a model's name rather than a description of it: it starts with the family ("Opus 5.6" for an
+/// opus id). Claude Code 2.1.329 sends only "For complex work and everyday tasks" as the description, and that was
+/// shown as the model's name (owner 2026-12-23, Windows).
+pub fn names_model(text: &str, id: &str) -> bool {
+    let (t, family) = (text.trim().to_ascii_lowercase(), family_of(id));
+    !family.is_empty() && t.len() <= 40 && t.starts_with(&family)
+}
+
 /// The name shown for a model: the description's text before " · " ("Opus 5.6 · For complex work" -> "Opus 5.6"),
-/// else Claude Code's display name, else the id.
+/// else Claude Code's display name, else one made from the id; a text that does not name the model is skipped.
 pub fn label_of(description: &str, display: &str, id: &str) -> String {
     let head = description.split(" · ").next().unwrap_or("").trim();
-    if !head.is_empty() && head.len() <= 40 {
+    if names_model(head, id) {
         return head.to_string();
     }
-    let d = display.trim();
-    if !d.is_empty() {
-        d.to_string()
-    } else {
-        id.to_string()
+    if names_model(display, id) {
+        return display.trim().to_string();
     }
+    name_from_id(id)
 }
 
 /// The models in Claude Code's `initialize` answer (`response.response.models`), "default" left out, each id once.
@@ -287,9 +310,16 @@ fn kept_path(data: &Path) -> PathBuf {
 /// The kept answer in a data folder, if any.
 pub fn kept_in(data: &Path) -> Option<Kept> {
     let text = std::fs::read_to_string(kept_path(data)).ok()?;
-    serde_json::from_str::<Kept>(&text)
+    let mut k = serde_json::from_str::<Kept>(&text)
         .ok()
-        .filter(|k| !k.models.is_empty())
+        .filter(|k| !k.models.is_empty())?;
+    // An answer kept before the name check holds descriptions as names: they are named again from the id.
+    for m in &mut k.models {
+        if !names_model(&m.label, &m.id) {
+            m.label = name_from_id(&m.id);
+        }
+    }
+    Some(k)
 }
 
 pub fn kept() -> Option<Kept> {
@@ -510,12 +540,24 @@ mod tests {
 
     #[test]
     fn labels_families_and_versions() {
+        let opus = "claude-opus-5-6";
         assert_eq!(
-            label_of("Opus 5.6 · For complex work", "Opus", "x"),
+            label_of("Opus 5.6 · For complex work", "Opus", opus),
             "Opus 5.6"
         );
-        assert_eq!(label_of("", "Opus", "x"), "Opus");
-        assert_eq!(label_of("", "", "claude-x-1"), "claude-x-1");
+        assert_eq!(label_of("", "Opus", opus), "Opus");
+        assert_eq!(label_of("", "", "claude-x-1"), "X 1");
+        assert_eq!(label_of("", "", "odd"), "odd");
+        // Claude Code 2.1.329: descriptions only, never shown as names (owner 2026-12-23, Windows).
+        assert_eq!(
+            label_of("For complex work and everyday tasks", "Default", "claude-opus-5-5"),
+            "Opus 5.5"
+        );
+        assert_eq!(
+            label_of("Fastest for quick answers", "", "claude-haiku-4-5-20251001"),
+            "Haiku 4.5"
+        );
+        assert_eq!(name_from_id("claude-opus-5"), "Opus 5");
         assert_eq!(family_of("claude-sonnet-5-6"), "sonnet");
         assert_eq!(family_of("gpt-5"), "");
         assert_eq!(version_of("claude-haiku-4-5-20251001"), [4, 5]);
@@ -585,6 +627,11 @@ mod tests {
             asked_at: 5,
         };
         keep(&dir, &k).unwrap();
+        assert_eq!(kept_in(&dir), Some(k.clone()));
+        // Kept before the name check: a description in place of the name is named again from the id.
+        let mut bad = k.clone();
+        bad.models[0].label = "For complex work and everyday tasks".into();
+        keep(&dir, &bad).unwrap();
         assert_eq!(kept_in(&dir), Some(k));
         let _ = std::fs::remove_dir_all(&dir);
     }
