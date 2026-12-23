@@ -1,8 +1,15 @@
 import crypto from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { serviceJwt, sha256Of, trackRelease } from "./play-store.mjs";
+import { serviceJwt, sha256Of, trackRelease, versionMismatch } from "./play-store.mjs";
 
 describe("the Play Store upload", () => {
+  it("refuses a bundle whose app and core versions differ", () => {
+    const cargo = (v) => `[package]\nname = "jagnar_phone"\nversion = "${v}"\n`;
+    expect(versionMismatch("name: jagnar\nversion: 0.1.9+11\n", cargo("0.1.9"))).toBeNull();
+    expect(versionMismatch("version: 0.1.9+10\n", cargo("0.1.8"))).toContain("0.1.8");
+    expect(versionMismatch("name: jagnar\n", cargo("0.1.9"))).toContain("not found");
+  });
+
   it("signs the service account's token request so Google's public key checks it", () => {
     const { privateKey, publicKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
     const account = {

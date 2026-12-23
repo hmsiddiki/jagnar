@@ -70,7 +70,23 @@ function keytool(args) {
   return out.stdout;
 }
 
+/**
+ * The version in pubspec.yaml and the phone core's (mobile/rust/Cargo.toml), which the phone reports to jagnar.com:
+ * an error when they differ (build 10 went up reporting the version before, 2026-12-24).
+ */
+export function versionMismatch(pubspec, cargo) {
+  const app = /^version:\s*([^+\s]+)/m.exec(pubspec)?.[1];
+  const core = /^version\s*=\s*"([^"]+)"/m.exec(cargo)?.[1];
+  if (!app || !core) return "the version was not found in pubspec.yaml or mobile/rust/Cargo.toml";
+  return app === core ? null : `pubspec.yaml says ${app} but mobile/rust/Cargo.toml says ${core}: set both`;
+}
+
 function bundle(args) {
+  const mismatch = versionMismatch(
+    fs.readFileSync(path.join(mobile, "pubspec.yaml"), "utf8"),
+    fs.readFileSync(path.join(mobile, "rust", "Cargo.toml"), "utf8"),
+  );
+  if (mismatch) throw new Error(mismatch);
   const key = uploadKey();
   const flutterArgs = ["build", "appbundle", "--release"];
   const number = option(args, "--build-number");
