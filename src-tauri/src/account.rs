@@ -174,6 +174,17 @@ pub struct Account {
     pub via: String,
 }
 
+/// PLAN-ACCOUNT-DEVICES 12: the account's two-step sign-in as the site tells it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TwoStep {
+    pub on: bool,
+    /// Unused backup codes (0 while off).
+    pub backup_left: u64,
+    /// The site's page to turn it on or off.
+    pub manage: String,
+}
+
 /// A browser sign-in begun on this machine: the address the window opens, and the state its answer must carry.
 #[derive(Debug, Clone, Serialize)]
 pub struct Begun {
@@ -1062,6 +1073,32 @@ impl Accounts {
         }
         self.call_site(site, client_id, method, path, body)
     }
+
+    /// PLAN-ACCOUNT-DEVICES 12: whether two-step sign-in (an authenticator app code) is on for the account, and the
+    /// page on the site to turn it on or off. The code itself is asked by the site's sign-in page in the browser (the
+    /// app's sign-in goes through it), so the app only shows the state and the way to that page.
+    pub fn two_step(&self, site: &str, client_id: &str) -> Result<TwoStep, String> {
+        let site = site_url(site)?;
+        let v = self.call_site(&site, client_id, "GET", "two-step", None)?;
+        let on = v["on"]
+            .as_bool()
+            .ok_or_else(|| "The site's answer was not understood.".to_string())?;
+        // Only a page of the account's own site is opened, whatever the answer says.
+        let manage = v["manage"]
+            .as_str()
+            .filter(|m| m.starts_with(&format!("{site}/")))
+            .map(String::from)
+            .unwrap_or_else(|| format!("{site}/account/two-step"));
+        Ok(TwoStep {
+            on,
+            backup_left: if on {
+                v["backupLeft"].as_u64().unwrap_or(0)
+            } else {
+                0
+            },
+            manage,
+        })
+    }
 }
 
 /// The start of an error that says the account's memory key changed (started over on another device).
@@ -1547,9 +1584,11 @@ mod tests {
         let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
         let log: std::sync::Arc<Mutex<Vec<String>>> = Default::default();
+        let base2 = base.clone();
         let log2 = log.clone();
         std::thread::spawn(move || {
             let mut challenge = String::new();
+            let mut two_step = String::new();
             let mut redirect = REDIRECT.to_string();
             let mut refresh = "r1".to_string();
             let mut signed_out = false;
@@ -1647,6 +1686,35 @@ mod tests {
                             200,
                             r#"{"key_id":"a1b2c3d4e5f60718","files":[]}"#.to_string(),
                         )
+                    }
+                } else if let Some(mode) = line.strip_prefix("TWOSTEP ") {
+                    // Step 12: what the next two-step answers say (on, off, foreign, bad).
+                    two_step = mode.trim().to_string();
+                    (200, "{}".to_string())
+                } else if line.starts_with("GET /api/jagnar/v1/two-step") {
+                    if signed_out
+                        || !(req.contains("Bearer a1")
+                            || req.contains("Bearer a2")
+                            || req.contains(&basic("owner", "good-pw")))
+                    {
+                        (
+                            401,
+                            r#"{"error":{"code":"invalid_credentials","message":"Authentication failed.","status":401}}"#
+                                .to_string(),
+                        )
+                    } else {
+                        let page = format!("{base2}/account/two-step");
+                        let v = match two_step.as_str() {
+                            "on" => {
+                                serde_json::json!({"on": true, "backupLeft": 9, "manage": page})
+                            }
+                            "foreign" => {
+                                serde_json::json!({"on": true, "backupLeft": 3, "manage": "https://elsewhere.example/account/two-step"})
+                            }
+                            "bad" => serde_json::json!({"enabled": 1}),
+                            _ => serde_json::json!({"on": false, "backupLeft": 4, "manage": page}),
+                        };
+                        (200, v.to_string())
                     }
                 } else if line.contains(" /api/jagnar/v1/devices") {
                     let authed = !signed_out
@@ -2052,6 +2120,62 @@ mod tests {
             a.removed_devices(&site, "x").unwrap(),
             vec![("ph-1".to_string(), 1_700_000_000)]
         );
+    }
+
+    /// PLAN-ACCOUNT-DEVICES 12: the app reads whether two-step sign-in is on and where to change it; only a page of the
+    /// account's own site is taken; an answer without the state is an error, not "off"; a sign-in ended on the site is
+    /// told as signed out.
+    #[test]
+    fn two_step_state_is_read_from_the_site() {
+        let (site, _log) = fake_site();
+        let dir = tempfile::tempdir().unwrap();
+        let a = Accounts::in_file(dir.path().join(KEPT_FILE));
+        assert_eq!(a.two_step(&site, "x").unwrap_err(), "Not signed in.");
+        a.login(&site, "owner", "good-pw").unwrap();
+        let say = |mode: &str| {
+            let mut s = std::net::TcpStream::connect(site.trim_start_matches("http://")).unwrap();
+            write!(s, "TWOSTEP {mode}\r\n\r\n").unwrap();
+            let mut buf = [0u8; 256];
+            let _ = std::io::Read::read(&mut s, &mut buf);
+        };
+        let page = format!("{site}/account/two-step");
+        assert_eq!(
+            a.two_step(&site, "x").unwrap(),
+            TwoStep {
+                on: false,
+                backup_left: 0,
+                manage: page.clone()
+            },
+            "off: no backup codes counted"
+        );
+        say("on");
+        assert_eq!(
+            a.two_step(&site, "x").unwrap(),
+            TwoStep {
+                on: true,
+                backup_left: 9,
+                manage: page.clone()
+            }
+        );
+        let v = serde_json::to_value(a.two_step(&site, "x").unwrap()).unwrap();
+        assert_eq!(v["backupLeft"], 9, "the window gets camelCase");
+        say("foreign");
+        assert_eq!(
+            a.two_step(&site, "x").unwrap().manage,
+            page,
+            "a page elsewhere is replaced by the account site's own"
+        );
+        say("bad");
+        assert!(
+            a.two_step(&site, "x").is_err(),
+            "no state: an error, never taken for off"
+        );
+        let mut s = std::net::TcpStream::connect(site.trim_start_matches("http://")).unwrap();
+        write!(s, "SIGNEDOUT\r\n\r\n").unwrap();
+        drop(s);
+        std::thread::sleep(Duration::from_millis(100));
+        let e = a.two_step(&site, "x").unwrap_err();
+        assert!(is_signed_out_by_site(&e), "{e}");
     }
 
     /// O1-D: signed out on the website, the machine finds out on its next call, forgets the sign-in and says so.

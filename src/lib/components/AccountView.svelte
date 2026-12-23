@@ -15,6 +15,7 @@
   import { memoryDisk } from "$lib/stores/memoryDisk.svelte";
   import { setupLike } from "$lib/stores/setupLike.svelte";
   import SetupLike from "./SetupLike.svelte";
+  import { openUrl } from "@tauri-apps/plugin-opener";
 
   let place = $derived((void switcher.shown, shownPlace()));
   let master = $derived(switcher.shown !== null);
@@ -25,6 +26,8 @@
     setupLike.close();
     if (signedIn) {
       void account.loadDevices();
+      // PLAN-ACCOUNT-DEVICES 12: whether the account asks for an authenticator code at sign-in.
+      void account.loadTwoStep();
       // O1-S: the account's other devices' set-ups, for the offer and "Set up like another device…".
       void setupLike.load();
     }
@@ -98,6 +101,19 @@
         </p>
       {:else}
         <p class="muted small">Signing out ends the sign-in of {place} at jagnar.com and takes it off your devices.</p>
+      {/if}
+      {#if account.twoStep}
+        <p class="muted small">
+          {#if account.twoStep.on}
+            Two-step sign-in: on ({account.twoStep.backupLeft} backup code{account.twoStep.backupLeft === 1 ? "" : "s"} left).
+          {:else}
+            Two-step sign-in: off. This account can reach your machines, so a code from an authenticator app at sign-in
+            keeps a stolen password out.
+          {/if}
+          <button type="button" class="link" onclick={() => account.twoStep && openUrl(account.twoStep.manage)}>
+            {account.twoStep.on ? "Change on jagnar.com" : "Turn it on at jagnar.com"}
+          </button>
+        </p>
       {/if}
     </div>
 
@@ -185,7 +201,8 @@
     </button>
     <p class="muted small">
       jagnar.com opens in your browser, where you sign in with Google, Microsoft or GitHub. Jagnar never sees your
-      password.{#if master}{" "}The browser opens on this computer; the sign-in is kept on {place}, not here.{/if}
+      password. With two-step sign-in on, the site also asks there for the code from your authenticator app.{#if master}{" "}The
+        browser opens on this computer; the sign-in is kept on {place}, not here.{/if}
     </p>
     {#if master}
       <p class="muted small">
