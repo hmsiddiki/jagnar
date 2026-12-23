@@ -229,22 +229,5 @@ export function today(now = new Date()): string {
   return now.toISOString().slice(0, 10);
 }
 
-/**
- * The Claude models the paid agent can talk with when it is the voice's talker (Settings, Voice), cheapest first.
- * Every one is paid per use and says so with its price, the cheapest too: none of them is one of the free talkers.
- * Offered only: the voice never switches by itself.
- */
-export function claudeTalkChoices(models: readonly AgentModel[]): { id: string; label: string }[] {
-  const out = (m: AgentModel) => m.price?.[1] ?? Number.POSITIVE_INFINITY;
-  const sorted = models
-    .filter((m) => m.status !== "retired")
-    .map((m, i) => ({ m, i }))
-    .sort((a, b) => out(a.m) - out(b.m) || a.i - b.i)
-    .map(({ m }) => m);
-  return sorted.map((m) => ({
-    id: m.id,
-    label: [m.label, m.price ? `paid, ${priceWords(m.price)}` : "paid", m.older ? "earlier version" : ""]
-      .filter(Boolean)
-      .join(" · "),
-  }));
-}
+/** The Claude models as the voice's paid choices (the generic list in paidVoice.ts: every row paid, with its price). */
+export { paidModelChoices as claudeTalkChoices } from "./paidVoice";

@@ -11,6 +11,7 @@ import Zap from "@lucide/svelte/icons/zap";
 import { own } from "./ownModels.svelte";
 import { claudeModels } from "./claudeModelsState.svelte";
 import { BUILT_IN_CLAUDE, currentModels, familyOf, mergeRows, moreModels, today } from "./claudeModels";
+import { voiceRolesOf, type VoiceRoles } from "./paidVoice";
 
 export interface AgentModel {
   id: string;
@@ -58,6 +59,11 @@ export interface AgentProvider {
   baseUrlHint: string;
   /** Where to install it when it is not found. */
   installHint: string;
+  /** A paid agent: its models cost per use, and the voice shows each as paid with its price (never as a free one). */
+  paid?: boolean;
+  /** Paid agents, for the voice: the cheapest fast model that talks and clicks, and the balanced strong one that
+   * reviews a light talker's actions (paidVoice.ts; the knowledge release first, built-in rows second). */
+  voiceRoles?: VoiceRoles;
 }
 
 export const CLAUDE_CODE: AgentProvider = {
@@ -112,11 +118,21 @@ export const CLAUDE_CODE: AgentProvider = {
   baseUrlHint: "A proxy such as Headroom, for example http://127.0.0.1:8787. Empty: the agent's own setting.",
   installHint:
     "Not on the shown machine yet: Jagnar installs it below, or install it yourself so the claude command works in a terminal.",
+  paid: true,
+  get voiceRoles() {
+    return voiceRolesOf(this.id, this.models);
+  },
 };
 
 /** The paid agent the user has: any agent that is not Jagnar's own (Claude Code today, others as they come). */
 export function paidAgent(): AgentProvider | undefined {
   return PROVIDERS.find((p) => p.id !== "jagnar");
+}
+
+/** Every paid agent Jagnar knows (Claude Code now; Codex, GitHub Copilot, Gemini CLI as they come), for the voice's
+ * Paid section. The free talkers are not agents here and never in this list. */
+export function paidAgents(): AgentProvider[] {
+  return PROVIDERS.filter((p) => p.paid);
 }
 
 /** The model id that lets Jagnar's brain choose. */
