@@ -27,6 +27,8 @@ const SEEN_KEY: &str = "memoryAccountSeen";
 pub const LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 /// The Inbox questions about requests: this, then the asking device's id.
 const ASK_KEY: &str = "memory-key-";
+/// The note that a key was not handed over: not under ASK_KEY, or the next look clears it with the old questions.
+const FAILED_KEY: &str = "memory-handover-failed-";
 
 /// The account's memory API as this machine's sign-in (the real site, or a stand-in in tests).
 pub trait Site {
@@ -533,7 +535,7 @@ pub fn answered(ctx: &Ctx, item: &crate::inbox::InboxItem) -> bool {
     if let Err(e) = done {
         tell_note(
             ctx,
-            &format!("{ASK_KEY}{device}-failed"),
+            &format!("{FAILED_KEY}{device}"),
             "The memory key was not handed over",
             &e,
         );

@@ -45,6 +45,9 @@ use std::path::Path;
 
 /// The Inbox key of the card asking to approve a device (followed by its signing key).
 pub const ASK_KEY: &str = "device-approve:";
+/// The Inbox key of the note that a Yes did not go through (+ its signing key). Not under ASK_KEY: a look at the
+/// account clears the cards it no longer asks about, and it took the note with them (step 20).
+pub const FAILED_KEY: &str = "device-approve-failed:";
 /// The Inbox key of this device's own "waiting for approval" line.
 pub const WAIT_KEY: &str = "device-wait";
 /// What is trusted, in the data folder.
@@ -730,7 +733,7 @@ pub fn answered(ctx: &Ctx, item: &crate::inbox::InboxItem) -> bool {
             kind: "sign-in".into(),
             title: "The device was not approved".into(),
             text: e,
-            key: Some(format!("{ASK_KEY}{sign}-failed")),
+            key: Some(format!("{FAILED_KEY}{sign}")),
             open: None,
             form: None,
             source: None,

@@ -54,6 +54,11 @@ jobs:
         timeout-minutes: 40
         run: bash scripts/ci-linux-tests.sh
 
+      # The server build keeps its keys in its data folder: its sign-in test needs that build.
+      - name: Server build's sign-in test (Linux)
+        if: runner.os == 'Linux'
+        run: cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --test master_login
+
       - name: Checks and tests
         # A test that hangs fails within minutes with its name, instead of holding the runner for an hour.
         timeout-minutes: 30

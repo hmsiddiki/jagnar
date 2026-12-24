@@ -470,3 +470,25 @@ fn o1m_versions_on_the_account_restore() {
     pc.with(|c| restore(c, &v[0].name)).unwrap();
     assert_eq!(pc.titles(), vec!["First"]);
 }
+
+/// Step 20 of PLAN-ACCOUNT-DEVICES: a Yes that did not go through (the request had run out) says so, and the note stays
+/// after the next look (it was cleared with the old questions).
+#[test]
+fn a_key_that_was_not_handed_over_leaves_a_note_that_stays() {
+    let acct = account();
+    let pc = Machine::new(&acct, "s-aaaa0001", "Office PC");
+    let laptop = Machine::new(&acct, "s-aaaa0002", "Laptop");
+    pc.on();
+    laptop.on();
+    pc.look();
+    acct.lock().unwrap().requests.clear();
+    pc.say("s-aaaa0002", "yes");
+    pc.look();
+    pc.look();
+    assert!(
+        crate::inbox::list(&pc.db)
+            .unwrap()
+            .iter()
+            .any(|i| i.title == "The memory key was not handed over")
+    );
+}

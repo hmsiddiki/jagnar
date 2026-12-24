@@ -71,6 +71,7 @@ fn main() {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("JAGNAR_MASTER_DATA").map(PathBuf::from))
         .unwrap_or_else(jagnar_lib::master::default_data_dir);
+    jagnar_lib::master::use_data_dir(&data);
     let command = args
         .iter()
         .enumerate()

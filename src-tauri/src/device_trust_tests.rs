@@ -731,3 +731,35 @@ fn a_declined_device_is_not_let_in_by_the_two_step_mark() {
     );
     assert!(!mac.trust().keys.contains_key(&win.sign()));
 }
+
+/// Step 20: a device that changed its keys after its card was shown. The Yes to the old card approves nothing, and
+/// the note saying so stays after the next looks (it was cleared with the old cards), beside the card for the new keys.
+#[test]
+fn a_yes_to_keys_the_device_no_longer_uses_leaves_a_note_that_stays() {
+    let acct = Arc::new(Mutex::new(Account::default()));
+    let mac = Machine::new(&acct, "s-000000000001", "Mac");
+    mac.check();
+    let vps = Machine::new(&acct, "s-000000000002", "VPS");
+    mac.check();
+    let old = mac.open_cards().pop().expect("a card for the first keys");
+    let p = DeviceKeys::for_test().public();
+    {
+        let mut a = acct.lock().unwrap();
+        let row = a.row("s-000000000002").unwrap();
+        row.sign = p.sign_key.clone();
+        row.seal = p.seal_key.clone();
+    }
+    mac.answer(&old, "yes");
+    assert!(!mac.trust().keys.contains_key(&vps.sign()));
+    mac.check();
+    mac.check();
+    let note = crate::inbox::list(&mac.db)
+        .unwrap()
+        .into_iter()
+        .find(|i| i.title == "The device was not approved")
+        .expect("the note stays");
+    assert!(note.text.contains("those keys"));
+    let cards = mac.open_cards();
+    assert_eq!(cards.len(), 1);
+    assert!(cards[0].text.contains(&code(&p.sign_key, &p.seal_key)));
+}
