@@ -123,7 +123,8 @@
       id: "voice",
       label: "Voice",
       icon: Mic,
-      words: "voice assistant hey jagnar wake word microphone mic speaker talk speak listen language bubble",
+      words:
+        "voice assistant hey jagnar wake word microphone mic speaker talk speak listen language bubble web search fresh facts brave tavily searxng pages read",
     },
     {
       id: "updates",

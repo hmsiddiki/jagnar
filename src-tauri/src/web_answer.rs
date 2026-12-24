@@ -85,8 +85,10 @@ fn models(
             local: kind == Kind::Ollama,
             free: true,
             context: 0,
-            think: None,
-            think_budget: (id == "nvidia").then_some(256),
+            // Everything it may say stands in the material. Nemotron thinking first took 4 to 26 s and wrote its
+            // thoughts into the answer; without, 1.4 to 3.1 s and only the answer (measured 2026-12-25).
+            think: (id == "nvidia").then_some(false),
+            think_budget: None,
             idle_secs: Some(8),
             think_low: (id == "cloudflare").then_some(true),
         });
@@ -482,6 +484,9 @@ mod tests {
             ]
         );
         assert!(s.models.iter().all(|m| m.free));
+        // Nemotron answers without thinking first: the voice waits for this answer.
+        assert_eq!(s.models[1].thinking(), crate::llm::Think::Off);
+        assert_eq!(s.models[0].thinking(), crate::llm::Think::Low);
     }
 
     #[test]
