@@ -326,3 +326,97 @@ fn real() {
     s.stop();
     assert!(audio > 0);
 }
+
+/// A PNG (base64) of a plain picture, with a white square at `square` (none: all grey).
+fn png(w: u32, h: u32, square: Option<(u32, u32)>) -> String {
+    use base64::Engine;
+    let mut img = image::RgbImage::from_pixel(w, h, image::Rgb([90, 90, 90]));
+    if let Some((x0, y0)) = square {
+        for y in y0..(y0 + h / 4).min(h) {
+            for x in x0..(x0 + w / 4).min(w) {
+                img.put_pixel(x, y, image::Rgb([255, 255, 255]));
+            }
+        }
+    }
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(img)
+        .write_to(&mut out, image::ImageFormat::Png)
+        .unwrap();
+    base64::engine::general_purpose::STANDARD.encode(out.into_inner())
+}
+
+fn frame(b64: &str) -> crate::screen::Frame {
+    crate::screen::Frame::of_png(b64).unwrap()
+}
+
+#[test]
+fn frame_gate_sends_first_changed_and_keep_fresh() {
+    let t = Instant::now();
+    let mut g = FrameGate::default();
+    let plain = png(640, 360, None);
+    let moved = png(640, 360, Some((300, 100)));
+    assert!(g.take(frame(&plain), t));
+    assert!(!g.take(frame(&plain), t + Duration::from_secs(1)));
+    assert!(g.take(frame(&moved), t + Duration::from_secs(2)));
+    assert!(!g.take(frame(&moved), t + Duration::from_secs(3)));
+    // Unchanged, but KEEP_FRESH after the last one sent.
+    assert!(g.take(frame(&moved), t + Duration::from_secs(2) + KEEP_FRESH));
+}
+
+#[test]
+fn jpeg_frames_are_small_and_bounded() {
+    use base64::Engine;
+    let j = png_to_jpeg(&png(2560, 1440, Some((10, 10))), FRAME_SIDE).unwrap();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&j)
+        .unwrap();
+    let img = image::load_from_memory(&bytes).unwrap();
+    assert_eq!(
+        image::guess_format(&bytes).unwrap(),
+        image::ImageFormat::Jpeg
+    );
+    assert_eq!((img.width(), img.height()), (1024, 576));
+    assert!(png_to_jpeg("not a picture", FRAME_SIDE).is_err());
+}
+
+/// The feeder sends the first picture and the changed one, nothing for repeats, and stops with the session.
+#[test]
+fn frames_feed_into_the_session() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("ws://{}/ws/live", l.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut ws, _) = accept(&l);
+        let _ = read_json(&mut ws);
+        say(&mut ws, json!({"setupComplete": {}}));
+        let mut frames = 0;
+        let until = Instant::now() + Duration::from_secs(5);
+        while frames < 2 && Instant::now() < until {
+            let m = read_json(&mut ws);
+            if m.pointer("/realtimeInput/video/mimeType") == Some(&json!("image/jpeg")) {
+                frames += 1;
+            }
+        }
+        frames
+    });
+    let (tx, rx) = mpsc::channel();
+    let s = Session::start(&base, vec!["k".into()], Setup::default(), move |e| {
+        let _ = tx.send(e);
+    });
+    assert_eq!(next(&rx), Event::Ready { resumed: false });
+    let pics = [png(320, 180, None), png(320, 180, Some((10, 10)))];
+    let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let n2 = n.clone();
+    let feeder = feed_frames(
+        s.clone(),
+        Arc::new(AtomicBool::new(false)),
+        move || {
+            let i = n2.fetch_add(1, Ordering::SeqCst);
+            Ok(pics[if i < 3 { 0 } else { 1 }].clone())
+        },
+        Duration::from_millis(20),
+    );
+    assert_eq!(server.join().unwrap(), 2);
+    s.stop();
+    feeder.join().unwrap();
+    assert!(n.load(Ordering::SeqCst) >= 4);
+}

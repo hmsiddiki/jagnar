@@ -269,6 +269,7 @@ impl Session {
             .name("live".into())
             .spawn(move || {
                 let why = run(&base, &keys, &setup, &rx, &flag, &on);
+                flag.store(true, Ordering::SeqCst);
                 on(Event::Closed(why));
             })
             .expect("live thread");
@@ -484,6 +485,107 @@ fn connection(
             return End::Again("goAway".into());
         }
     }
+}
+
+/// How often the screen is looked at while live.
+pub const FRAME_EVERY: Duration = Duration::from_secs(1);
+/// A frame is sent at least this often, changed or not, so the model is never blind for long.
+pub const KEEP_FRESH: Duration = Duration::from_secs(10);
+/// The longest side of a frame sent (Gemini reads frames at low resolution anyway).
+pub const FRAME_SIDE: u32 = 1024;
+
+/// Decides which screen pictures go to the session: the first, any that changed since the last one sent, and one
+/// every KEEP_FRESH.
+#[derive(Default)]
+pub struct FrameGate {
+    last: Option<crate::screen::Frame>,
+    sent_at: Option<Instant>,
+}
+
+impl FrameGate {
+    /// Whether this picture (its thumbnail) is sent; when it is, it becomes the one later pictures are compared with.
+    pub fn take(&mut self, frame: crate::screen::Frame, now: Instant) -> bool {
+        let send = match (&self.last, self.sent_at) {
+            (Some(last), Some(at)) => {
+                now.duration_since(at) >= KEEP_FRESH
+                    || crate::screen::changed_area(last, &frame).is_some()
+            }
+            _ => true,
+        };
+        if send {
+            self.last = Some(frame);
+            self.sent_at = Some(now);
+        }
+        send
+    }
+}
+
+/// A PNG (base64) as a JPEG (base64) with its longest side at most `side`.
+pub fn png_to_jpeg(png_b64: &str, side: u32) -> Result<String, String> {
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let bytes = b64.decode(png_b64).map_err(|e| e.to_string())?;
+    let mut img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
+    if img.width().max(img.height()) > side {
+        img = img.resize(side, side, image::imageops::FilterType::Triangle);
+    }
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 60)
+        .encode_image(&img.to_rgb8())
+        .map_err(|e| e.to_string())?;
+    Ok(b64.encode(out))
+}
+
+/// The screen as a PNG (base64): the main screen, through the screen helper where this process has no screen.
+pub fn screen_png() -> Result<String, String> {
+    let v = crate::screen::run(
+        "see",
+        &json!({"maxSide": FRAME_SIDE, "windowsDeep": 0, "maxElements": 0}),
+    )?;
+    let seen: crate::screen::Seen = serde_json::from_value(v).map_err(|e| e.to_string())?;
+    let screens = seen.screens.iter().filter(|s| !s.png.is_empty());
+    let pick = screens
+        .clone()
+        .find(|s| s.primary)
+        .or_else(|| screens.clone().next());
+    pick.map(|s| s.png.clone()).ok_or_else(|| {
+        seen.notes
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "no screen picture".into())
+    })
+}
+
+/// Sends screen frames into the session until it ends: one look every FRAME_EVERY, sent when the gate lets it
+/// through, none while `paused`. `shoot` gives a PNG in base64 (screen_png, or a test's pictures).
+pub fn feed_frames(
+    session: Session,
+    paused: Arc<AtomicBool>,
+    shoot: impl Fn() -> Result<String, String> + Send + 'static,
+    every: Duration,
+) -> std::thread::JoinHandle<()> {
+    std::thread::Builder::new()
+        .name("live-frames".into())
+        .spawn(move || {
+            let mut gate = FrameGate::default();
+            while session.running() {
+                if !paused.load(Ordering::SeqCst) {
+                    if let Ok(png) = shoot() {
+                        let sent = crate::screen::Frame::of_png(&png)
+                            .is_ok_and(|f| gate.take(f, Instant::now()));
+                        if sent {
+                            if let Ok(jpeg) = png_to_jpeg(&png, FRAME_SIDE) {
+                                if !session.send(Out::Frame(jpeg)) {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+                std::thread::sleep(every);
+            }
+        })
+        .expect("live frames thread")
 }
 
 #[cfg(test)]
