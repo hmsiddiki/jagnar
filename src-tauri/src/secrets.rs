@@ -41,33 +41,63 @@ pub(crate) mod store {
         }
     }
 
-    // Windows and Linux: the system's store, or (start at boot on, see `boot`) the file of the user's that a Mac uses.
-    #[cfg(not(target_os = "macos"))]
+    /// Tests keep their secrets in a folder of this run. On the real store a test master found this computer's Jagnar
+    /// sign-in and reported its made-up device key to the account, and the other devices then refused this one.
+    fn test_dir() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("jagnar-test-store-{}", std::process::id()))
+    }
+
     pub fn read(key: &str) -> Option<String> {
-        match super::boot::file_dir() {
-            Some(dir) => super::file_store::read(&dir, key, Some(&super::boot::System)),
-            None => system::read(key).ok().flatten(),
+        if cfg!(test) {
+            return super::file_store::read(&test_dir(), key, None);
         }
+        real::read(key)
     }
 
-    #[cfg(not(target_os = "macos"))]
     pub fn write(key: &str, text: &str) -> Result<(), String> {
-        match super::boot::file_dir() {
-            Some(dir) => super::file_store::write(&dir, key, text),
-            None => system::write(key, text),
+        if cfg!(test) {
+            return super::file_store::write(&test_dir(), key, text);
         }
+        real::write(key, text)
     }
 
-    #[cfg(not(target_os = "macos"))]
     pub fn delete(key: &str) -> Result<(), String> {
-        match super::boot::file_dir() {
-            Some(dir) => super::file_store::delete(&dir, key, Some(&super::boot::System)),
-            None => system::delete(key),
+        if cfg!(test) {
+            return super::file_store::delete(&test_dir(), key, None);
         }
+        real::delete(key)
     }
 
     #[cfg(target_os = "macos")]
-    pub use super::mac::{delete, read, write};
+    use super::mac as real;
+
+    // Windows and Linux: the system's store, or (start at boot on, see `boot`) the file of the user's that a Mac uses.
+    #[cfg(not(target_os = "macos"))]
+    mod real {
+        use super::super::{boot, file_store};
+        use super::system;
+
+        pub fn read(key: &str) -> Option<String> {
+            match boot::file_dir() {
+                Some(dir) => file_store::read(&dir, key, Some(&boot::System)),
+                None => system::read(key).ok().flatten(),
+            }
+        }
+
+        pub fn write(key: &str, text: &str) -> Result<(), String> {
+            match boot::file_dir() {
+                Some(dir) => file_store::write(&dir, key, text),
+                None => system::write(key, text),
+            }
+        }
+
+        pub fn delete(key: &str) -> Result<(), String> {
+            match boot::file_dir() {
+                Some(dir) => file_store::delete(&dir, key, Some(&boot::System)),
+                None => system::delete(key),
+            }
+        }
+    }
 }
 
 /// T4 (start at boot, Windows and Linux): the system's store opens only when the user signs in to the computer, so a
@@ -730,6 +760,26 @@ mod tests {
         );
     }
 
+    /// A test never reads or writes this user's own secrets: with the real Jagnar sign-in, a test master reported its
+    /// made-up key as this computer's, and the account's other devices refused this one (2026-12-25).
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn tests_never_see_this_users_own_secrets() {
+        let key = "test:never-in-the-real-store";
+        store::write(key, "v").unwrap();
+        assert_eq!(store::read(key).as_deref(), Some("v"));
+        #[cfg(target_os = "macos")]
+        assert_eq!(mac::read(key), None);
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(store::system::read(key).ok().flatten(), None);
+        store::delete(key).unwrap();
+        assert_eq!(store::read(key), None);
+        // A master on the desktop app's folder (it uses this user's sign-in) is signed out in a test.
+        let dir = tempfile::tempdir().unwrap();
+        let accounts = crate::account::Accounts::this_pc(dir.path());
+        assert!(accounts.kept_via(&crate::account::home().0).is_empty());
+    }
+
     /// A stand-in for the Mac's Keychain: items, names it will not give (a refused password box), deletes it refuses.
     #[derive(Default)]
     struct FakeOld {
@@ -778,7 +828,10 @@ mod tests {
         let left = boot::System.names().unwrap().len();
         let in_file = before
             .keys()
-            .filter(|k| store::read(k).as_deref() == before.get(*k).map(String::as_str))
+            .filter(|k| {
+                let kept = file_store::read(&boot::dir(), k, None);
+                kept.as_deref() == before.get(*k).map(String::as_str)
+            })
             .count();
         println!("moved: {in_file} read back the same from the file; {left} left in the store");
         boot::to_store().unwrap();
