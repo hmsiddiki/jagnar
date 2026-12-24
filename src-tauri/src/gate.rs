@@ -103,7 +103,7 @@ pub fn feature_of(cmd: &str, args: &Value) -> Option<Feature> {
         "voice_listen" | "voice_speak" | "voice_try" | "voice_think" | "voice_answer"
         | "voice_look" | "voice_warm" | "voice_dictate" | "voice_pc" | "voice_search"
         | "voice_meaning" | "voice_meaning_warm" | "voice_see" | "voice_act" | "voice_do"
-        | "voice_do_answer" | "voice_do_code" | "screen_sign_in" | "screen_fill_card" => {
+        | "voice_do_answer" | "voice_do_code" | "screen_sign_in" | "screen_fill_card" | "live_start" => {
             Some(Feature::Voice)
         }
         "voice_admin" if args["on"] == true => Some(Feature::Voice),

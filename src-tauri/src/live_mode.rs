@@ -1,0 +1,284 @@
+//! Live mode's running session (docs/PLAN-LIVE-MODE.md step 5): the Gemini Live session, the voice helper's
+//! microphone and speaker, the screen frames and the tools, joined. One at a time; the master starts and stops it, and
+//! the windows following the voice get `{"ev": "live", ...}` events.
+
+use crate::gemini_live::{Event, Out, Session, Setup};
+use crate::live_tools::{Action, Tools};
+use crate::voice::Voice;
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Starts a screen job for the live model: the goal, and what to call with the job's last status when it ends.
+pub type JobFn =
+    Arc<dyn Fn(&str, Box<dyn Fn(&Value) + Send + Sync>) -> Result<Value, String> + Send + Sync>;
+
+/// What live mode is told to be.
+pub const SYSTEM: &str = "You are Jagnar, the user's assistant on their computer, in live mode: you hear the user \
+and see their screen (a frame about once a second while it changes). Speak short and plain, in the language the user \
+speaks. Help with what is on the screen. To act: call look for the numbered controls, then act with command lines; for \
+anything with several steps, sending, signing in, forms or anything risky, call do_on_screen with the whole goal. When \
+the screen worker asks the user something, it has been said aloud already: wait for the user's answer and pass it on \
+with answer_job. Never say something was done unless a tool answered Done or the screen shows it. Asked who made you: \
+the Jagnar Team (jagnar.com).";
+
+struct Running {
+    session: Session,
+    paused: Arc<AtomicBool>,
+}
+
+fn running() -> &'static Mutex<Option<Running>> {
+    static RUNNING: Mutex<Option<Running>> = Mutex::new(None);
+    &RUNNING
+}
+
+fn lock() -> std::sync::MutexGuard<'static, Option<Running>> {
+    running().lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether live mode is on, and paused.
+pub fn state() -> Value {
+    match lock().as_ref() {
+        Some(r) if r.session.running() => {
+            json!({"on": true, "paused": r.paused.load(Ordering::SeqCst)})
+        }
+        _ => json!({"on": false, "paused": false}),
+    }
+}
+
+/// Stops live mode; says whether it was on.
+pub fn stop() -> bool {
+    match lock().take() {
+        Some(r) => {
+            r.session.stop();
+            true
+        }
+        None => false,
+    }
+}
+
+/// Pauses or resumes the screen frames (the voice goes on).
+pub fn pause(on: bool) -> Value {
+    if let Some(r) = lock().as_ref() {
+        r.paused.store(on, Ordering::SeqCst);
+    }
+    state()
+}
+
+/// How live mode reaches the rest of Jagnar (the master puts in the real ones; tests put in fakes).
+pub struct Parts {
+    pub voice: Arc<Voice>,
+    /// The Gemini Live address (gemini_live::LIVE_URL, or a test server).
+    pub url: String,
+    pub keys: Vec<String>,
+    pub screen: crate::live_tools::ScreenFn,
+    /// A screen picture as PNG base64 for the frames.
+    pub shoot: Box<dyn Fn() -> Result<String, String> + Send + Sync>,
+    pub job: JobFn,
+    pub frame_every: Duration,
+}
+
+/// Starts live mode (a running one is stopped first). `voice` and `model` are the user's picks ("" = defaults).
+pub fn start(parts: Parts, voice_name: &str, model: &str) -> Result<Value, String> {
+    start_with(parts, voice_name, model, true)
+}
+
+/// `start`; `need_voice` false only in tests (no voice helper runs there).
+fn start_with(
+    parts: Parts,
+    voice_name: &str,
+    model: &str,
+    need_voice: bool,
+) -> Result<Value, String> {
+    stop();
+    if parts.keys.is_empty() {
+        return Err(
+            "Live mode needs a Google AI Studio key (free): add one in Settings, Models.".into(),
+        );
+    }
+    let voice = parts.voice.clone();
+    // The session is made after the microphone is turned over to it (a voice that is off says so first).
+    let slot: Arc<Mutex<Option<Session>>> = Arc::new(Mutex::new(None));
+    let mic_slot = slot.clone();
+    let turned = voice.live(Some(Arc::new(move |b64| {
+        if let Some(s) = mic_slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            s.send(Out::Audio(b64));
+        }
+    })));
+    if let (Err(e), true) = (turned, need_voice) {
+        let _ = voice.live(None);
+        return Err(format!("Live mode needs the voice on: {e}"));
+    }
+    let tools = Arc::new(Mutex::new(Tools::new(parts.screen)));
+    let paused = Arc::new(AtomicBool::new(false));
+    let setup = Setup {
+        model: model.to_string(),
+        voice: voice_name.to_string(),
+        system: SYSTEM.to_string(),
+        tools: crate::live_tools::declarations(),
+    };
+    let on_slot = slot.clone();
+    let (v, t, job, frames_paused) = (
+        voice.clone(),
+        tools.clone(),
+        parts.job.clone(),
+        paused.clone(),
+    );
+    let shoot = Arc::new(parts.shoot);
+    let frame_every = parts.frame_every;
+    let session = Session::start(&parts.url, parts.keys, setup, move |ev| {
+        let session = on_slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        on_event(
+            ev,
+            session,
+            &v,
+            &t,
+            &job,
+            &frames_paused,
+            &shoot,
+            frame_every,
+        );
+    });
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(session.clone());
+    voice.tell(&json!({"ev": "live", "state": "connecting"}));
+    *lock() = Some(Running { session, paused });
+    Ok(state())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn on_event(
+    ev: Event,
+    session: Option<Session>,
+    voice: &Arc<Voice>,
+    tools: &Arc<Mutex<Tools>>,
+    job: &JobFn,
+    paused: &Arc<AtomicBool>,
+    shoot: &Arc<Box<dyn Fn() -> Result<String, String> + Send + Sync>>,
+    frame_every: Duration,
+) {
+    match ev {
+        Event::Ready { resumed } => {
+            voice.tell(&json!({"ev": "live", "state": "watching", "resumed": resumed}));
+            if let (false, Some(s)) = (resumed, session.clone()) {
+                let shoot = shoot.clone();
+                crate::gemini_live::feed_frames(
+                    s.clone(),
+                    paused.clone(),
+                    move || shoot(),
+                    frame_every,
+                );
+                watch_job_questions(s, tools.clone(), voice.clone());
+            }
+        }
+        Event::Audio(b64) => {
+            let _ = voice.play_pcm(&b64);
+        }
+        Event::Interrupted => {
+            let _ = voice.stop_pcm();
+        }
+        Event::Heard(text) => {
+            tools.lock().unwrap_or_else(|e| e.into_inner()).heard();
+            voice.tell(&json!({"ev": "live_heard", "text": text}));
+        }
+        Event::Said(text) => {
+            voice.tell(&json!({"ev": "live_said", "text": text}));
+        }
+        Event::TurnDone => {
+            voice.tell(&json!({"ev": "live_turn"}));
+        }
+        Event::ToolCall { id, name, args } => {
+            let Some(s) = session else { return };
+            let (tools, job, voice) = (tools.clone(), job.clone(), voice.clone());
+            // Tools take time (a look reads every control): never on the session's own thread.
+            std::thread::spawn(move || {
+                let action = tools
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .call(&name, &args);
+                voice.tell(&json!({"ev": "live_tool", "name": name}));
+                let result = act_on(action, &s, &job);
+                s.send(Out::ToolResult { id, name, result });
+            });
+        }
+        Event::Closed(why) => {
+            let _ = voice.live(None);
+            let _ = voice.stop_pcm();
+            // A session that ended by itself is no longer the running one.
+            let mut r = lock();
+            if r.as_ref().is_some_and(|r| !r.session.running()) {
+                *r = None;
+            }
+            voice.tell(&json!({"ev": "live", "state": "off", "why": why}));
+        }
+        Event::ToolCancel(_) | Event::GoAway | Event::Handle(_) => {}
+    }
+}
+
+/// Does what a tool call asked beyond an answer; gives the answer for the model.
+fn act_on(action: Action, s: &Session, job: &JobFn) -> Value {
+    match action {
+        Action::Answer(v) => v,
+        Action::StartJob(goal) => {
+            let back = s.clone();
+            let ended: Box<dyn Fn(&Value) + Send + Sync> = Box::new(move |st| {
+                back.send(Out::Text(format!(
+                    "(Jagnar: the screen job ended.) {}",
+                    crate::screen_loop::agent_text(st)
+                )));
+            });
+            match job(&goal, ended) {
+                Ok(_) => {
+                    json!("Started. You are told when it ends; tell the user it is working on it.")
+                }
+                Err(e) => json!(format!("Error: {e}")),
+            }
+        }
+        Action::AnswerJob(yes) => {
+            if crate::screen_loop::answer(yes, None) {
+                json!("Passed on.")
+            } else {
+                json!("The screen worker was not waiting for an answer any more.")
+            }
+        }
+        Action::StopJob => json!(if crate::screen_loop::stop() {
+            "Stopped."
+        } else {
+            "No job was running."
+        }),
+        Action::StopLive => {
+            let s = s.clone();
+            std::thread::spawn(move || {
+                // The goodbye is said first.
+                std::thread::sleep(Duration::from_secs(3));
+                s.stop();
+            });
+            json!("Live mode ends in a moment; say goodbye briefly.")
+        }
+    }
+}
+
+/// While the session runs: when the screen worker asks the user something, the model is told (the question was said
+/// aloud already) and the tools start waiting for the user's spoken answer.
+fn watch_job_questions(s: Session, tools: Arc<Mutex<Tools>>, voice: Arc<Voice>) {
+    std::thread::spawn(move || {
+        let mut last = String::new();
+        while s.running() {
+            let st = crate::screen_loop::status();
+            let asking = st["asking"].as_str().unwrap_or("").trim().to_string();
+            if !asking.is_empty() && asking != last {
+                tools.lock().unwrap_or_else(|e| e.into_inner()).job_asked();
+                s.send(Out::Text(format!(
+                    "(Jagnar: the screen worker asked the user, aloud: \"{asking}\". Do not repeat it; wait for the user's answer, then call answer_job.)"
+                )));
+                voice.tell(&json!({"ev": "live_job_asks", "text": asking}));
+            }
+            last = asking;
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    });
+}
+
+#[cfg(test)]
+#[path = "live_mode_tests.rs"]
+mod tests;
