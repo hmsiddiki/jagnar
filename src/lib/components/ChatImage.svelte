@@ -14,6 +14,7 @@
    */
   import { routed as invoke } from "$lib/remote";
   import type { ShownImage } from "$lib/agent/events";
+  import { OVER_FACE_Z, toBody } from "$lib/overFace";
 
   let { image, size = 160 }: { image: ShownImage; size?: number } = $props();
 
@@ -81,7 +82,8 @@
 {/if}
 
 {#if open}
-  <div class="viewer" role="presentation" onclick={() => (open = false)}>
+  <!-- On <body>, above the assistant's face in every face mode (owner's bug, PLAN-LIVE-MODE step 9). -->
+  <div class="viewer" role="presentation" use:toBody style:z-index={OVER_FACE_Z} onclick={() => (open = false)}>
     <img {src} alt={image.name} />
     <span class="caption">{image.name}</span>
   </div>
@@ -118,7 +120,6 @@
   .viewer {
     position: fixed;
     inset: 0;
-    z-index: 100;
     display: flex;
     flex-direction: column;
     gap: 8px;
