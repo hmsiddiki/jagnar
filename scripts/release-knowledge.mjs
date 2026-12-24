@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // O1-K: one knowledge release from the jagnar-brain workspace, separate from app releases.
 //
-//   node scripts/release-knowledge.mjs <jagnar-brain folder> [--dry-run]
+//   node scripts/release-knowledge.mjs <jagnar-brain folder> [--dry-run] [--no-post]
 //
 // 1. Puts the release together and checks every part with the app's own checks (jagnar-knowledge build).
 // 2. Its version must be newer than the one on download.jagnar.com (no machine ever goes back to an older one).
@@ -24,9 +24,11 @@ import { publisherFile } from "./publisher.mjs";
 
 const args = process.argv.slice(2);
 const dry = args.includes("--dry-run");
+// --no-post: online on the download site only, no "what's new" post on jagnar.com (the owner's choice per release).
+const noPost = args.includes("--no-post");
 const brain = args.find((a) => !a.startsWith("--"));
 if (!brain || !fs.existsSync(path.join(brain, "release.json"))) {
-  console.error("Usage: node scripts/release-knowledge.mjs <jagnar-brain folder> [--dry-run]");
+  console.error("Usage: node scripts/release-knowledge.mjs <jagnar-brain folder> [--dry-run] [--no-post]");
   process.exit(1);
 }
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Z]:)/i, "$1")), "..");
@@ -138,6 +140,11 @@ for (const [name, local] of [
     throw new Error(`${name} on the download site differs from the one signed here.`);
 }
 console.log(`Online: ${liveUrl} (version ${release.version}), checked from outside.`);
+if (noPost) {
+  fs.rmSync(work, { recursive: true, force: true });
+  console.log(`Knowledge ${release.version} released without a post. Every Jagnar takes it with its next update check.`);
+  process.exit(0);
+}
 
 const post = path.join(work, `knowledge-${release.version}.json`);
 fs.writeFileSync(
