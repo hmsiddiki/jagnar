@@ -251,6 +251,10 @@ pub struct Voice {
 /// Live mode: takes the helper's microphone pieces.
 pub type LiveMic = Arc<dyn Fn(String) + Send + Sync>;
 
+/// Live mode's microphone pieces from the helper, counted for the log (voice: live ... lines).
+static LIVE_PCM_PASSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LIVE_PCM_DROPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 impl Voice {
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
@@ -271,6 +275,12 @@ impl Voice {
     /// Live mode: the helper sends its microphone to `sink` and hears nothing itself (None: back to usual).
     pub fn live(&self, sink: Option<LiveMic>) -> Result<(), String> {
         let on = sink.is_some();
+        // The microphone pieces since the last turn, for the log: passed on to a live session, or with none to take them.
+        let passed = LIVE_PCM_PASSED.swap(0, std::sync::atomic::Ordering::Relaxed);
+        let dropped = LIVE_PCM_DROPPED.swap(0, std::sync::atomic::Ordering::Relaxed);
+        eprintln!(
+            "voice: live {on} (microphone pieces since: {passed} passed on, {dropped} with no live session)"
+        );
         *self.live_mic.lock().unwrap_or_else(|e| e.into_inner()) = sink;
         self.send(&live_cmd(on))
     }
@@ -557,7 +567,10 @@ impl Voice {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
             if let (Some(sink), Some(b64)) = (sink, v["b64"].as_str()) {
+                LIVE_PCM_PASSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 sink(b64.to_string());
+            } else {
+                LIVE_PCM_DROPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             return;
         }

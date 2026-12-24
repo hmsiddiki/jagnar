@@ -371,8 +371,34 @@ fn run(
     }
 }
 
+/// What one connection sent, for the log line when it ends: microphone pieces, screen frames, texts, tool results.
+#[derive(Default)]
+struct Sent([u64; 4]);
+
 #[allow(clippy::too_many_arguments)]
 fn connection(
+    ws: Ws,
+    setup: &Setup,
+    resume: Option<&str>,
+    rx: &Receiver<Out>,
+    stop: &AtomicBool,
+    on: &dyn Fn(Event),
+    handle: &mut Option<String>,
+    ready_once: &mut bool,
+) -> End {
+    let mut sent = Sent::default();
+    let end = connection_sending(
+        ws, setup, resume, rx, stop, on, handle, ready_once, &mut sent,
+    );
+    let [audio, frames, texts, results] = sent.0;
+    eprintln!(
+        "live: the connection sent {audio} microphone pieces, {frames} frames, {texts} texts, {results} tool results"
+    );
+    end
+}
+
+#[allow(clippy::too_many_arguments)]
+fn connection_sending(
     mut ws: Ws,
     setup: &Setup,
     resume: Option<&str>,
@@ -381,6 +407,7 @@ fn connection(
     on: &dyn Fn(Event),
     handle: &mut Option<String>,
     ready_once: &mut bool,
+    sent: &mut Sent,
 ) -> End {
     if let Some(tcp) = crate::relay_client::tcp_of(&ws) {
         let _ = tcp.set_read_timeout(Some(Duration::from_millis(15)));
@@ -403,6 +430,12 @@ fn connection(
             loop {
                 match rx.try_recv() {
                     Ok(o) => {
+                        sent.0[match o {
+                            Out::Audio(_) => 0,
+                            Out::Frame(_) => 1,
+                            Out::Text(_) => 2,
+                            _ => 3,
+                        }] += 1;
                         if let Err(e) = ws.send(tungstenite::Message::text(out_msg(&o).to_string()))
                         {
                             return End::Again(e.to_string());
