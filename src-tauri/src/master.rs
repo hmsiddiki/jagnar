@@ -1828,6 +1828,10 @@ impl Master {
             c if c.starts_with("window_state") => self.window_state(c, args, stream),
             c if c.starts_with("skills_") => self.skills_cmd(c, args),
             c if c.starts_with("voice_") => self.voice_cmd(c, args, stream),
+            // Live mode (PLAN-LIVE-MODE) is answered with the voice's commands.
+            "live_start" | "live_stop" | "live_state" | "live_pause" => {
+                self.voice_cmd(cmd, args, stream)
+            }
             // A chat's sign_in act is done by the voice's sign-in code.
             "screen_sign_in" | "screen_fill_card" => self.voice_cmd(cmd, args, stream),
             // Stage V: the screen helper in the signed-in session links here (screen_helper.rs).
@@ -5592,6 +5596,32 @@ mod tests {
         assert_eq!(bare["elements"].as_array().unwrap().len(), 0);
     }
 
+    /// Live mode's commands reach the master through dispatch (the Mac test build 2026-12-24 said "does not know the
+    /// command live_start": only voice_* names went to voice_cmd).
+    #[test]
+    fn live_mode_commands_are_answered_through_dispatch() {
+        let data = tempfile::tempdir().unwrap();
+        mark_app_data(data.path());
+        let m = Master::open(data.path()).unwrap();
+        assert_eq!(
+            call(&m, "live_state", json!({})).unwrap(),
+            json!({"on": false, "paused": false})
+        );
+        assert_eq!(
+            call(&m, "live_stop", json!({})).unwrap(),
+            json!({"stopped": false})
+        );
+        assert_eq!(
+            call(&m, "live_pause", json!({"on": true})).unwrap(),
+            json!({"on": false, "paused": false})
+        );
+        // Without a Gemini key live_start says so (never "does not know the command").
+        if crate::model_keys::keys("gemini").is_empty() {
+            let e = call(&m, "live_start", json!({})).unwrap_err();
+            assert!(!e.contains("does not know the command"), "{e}");
+        }
+    }
+
     /// ma1: turning synced memory on makes the account the memory disk, whoever asks (not only the window).
     #[test]
     fn turning_synced_memory_on_makes_the_account_the_memory_disk() {
@@ -8679,12 +8709,8 @@ pub(crate) fn screen_job_with(
     ended: Box<dyn Fn(&Value) + Send + Sync>,
 ) -> Result<Value, String> {
     let data = dir.to_path_buf();
-    let (speak_to, tell_to, dir, db) = (
-        voice.clone(),
-        voice.clone(),
-        dir.to_path_buf(),
-        db.clone(),
-    );
+    let (speak_to, tell_to, dir, db) =
+        (voice.clone(), voice.clone(), dir.to_path_buf(), db.clone());
     let (state_of, listen_to, db_wait) = (voice.clone(), voice.clone(), db.clone());
     crate::screen_loop::set_voice_hooks(crate::screen_loop::VoiceHooks {
         state: Box::new(move || state_of.state()),
