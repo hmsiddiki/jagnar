@@ -3575,7 +3575,8 @@ impl RelayMaster {
     }
 
     /// PLAN-ACCOUNT-DEVICES 10: limits a paired computer to the projects `projects` (None: every project again). It
-    /// holds at once, for its open sessions too.
+    /// holds at once: a new limit ends its open sessions, with the terminals and streams opened before it (they would
+    /// go on past the limit); the computer connects again by itself, limited.
     pub fn limit_device(&self, pairing: &str, projects: Option<Vec<String>>) -> Result<(), String> {
         let mut i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let d = i
@@ -3584,11 +3585,15 @@ impl RelayMaster {
             .iter_mut()
             .find(|d| d.pairing == pairing)
             .ok_or("That device is not paired any more.")?;
+        let limited = projects.is_some() && d.projects != projects;
         d.projects = projects;
         let (name, c) = (d.name.clone(), i.config.clone());
         drop(i);
         self.save(&c);
         self.log(&name, "its projects were changed");
+        if limited {
+            self.stop_where(|l| l.pairing == pairing, "disconnected for its new limit");
+        }
         Ok(())
     }
 
@@ -3891,6 +3896,36 @@ mod tests {
         );
         assert!(rm.rename_device(&paired.pairing, " ").is_err());
         assert!(rm.rename_device(&paired.pairing, &"x".repeat(61)).is_err());
+
+        // A new limit ends the open session (what it opened before must not go on past the limit); the device connects
+        // again, limited. Every project again ends nothing.
+        let connected = |want: usize| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while rm.status().sessions.len() != want && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(rm.status().sessions.len(), want);
+        };
+        let mut before = open_session(&paired).unwrap();
+        connected(1);
+        rm.limit_device(&paired.pairing, Some(vec!["p-shared".into()]))
+            .unwrap();
+        connected(0);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while before.poll_line().is_ok() {
+            assert!(
+                Instant::now() < deadline,
+                "the session outlived its new limit"
+            );
+        }
+        let _limited = open_session(&paired).unwrap();
+        connected(1);
+        assert_eq!(
+            rm.device_projects(&paired.pairing),
+            Some(vec!["p-shared".to_string()])
+        );
+        rm.limit_device(&paired.pairing, None).unwrap();
+        assert_eq!(rm.status().sessions.len(), 1);
 
         // Removing the device: it can no longer connect.
         rm.remove_device(&paired.pairing);
