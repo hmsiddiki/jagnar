@@ -35,6 +35,38 @@ const KEYS_LOOK: Duration = Duration::from_secs(5);
 pub(super) const MEASURE_TICK: Duration = Duration::from_millis(500);
 /// The most an account session holds while it has no relay road (beyond it, lines are refused as before).
 pub(super) const HOLD_MAX: usize = 8 << 20;
+/// PLAN-MULTI-RELAY 6: the lines an account session sent on its relay road since the road began (up to HOLD_MAX of the
+/// latest are kept). A relay that stalls swallows what was sent into it before the session moves, so after a move the
+/// other device says how many lines it got on the old road and the ones after those are sent again, first.
+#[derive(Clone, Default)]
+pub(super) struct Sent {
+    count: u64,
+    lines: VecDeque<Vec<u8>>,
+    bytes: usize,
+}
+
+impl Sent {
+    pub(super) fn note(&mut self, line: &[u8]) {
+        self.count += 1;
+        self.bytes += line.len();
+        self.lines.push_back(line.to_vec());
+        while self.bytes > HOLD_MAX {
+            match self.lines.pop_front() {
+                Some(l) => self.bytes -= l.len(),
+                None => break,
+            }
+        }
+    }
+
+    /// The kept lines after the first `got` sent, in order (all kept ones when the other device missed older ones
+    /// too; none when it got them all).
+    pub(super) fn after(self, got: u64) -> Vec<Vec<u8>> {
+        let first = self.count - self.lines.len() as u64;
+        let skip = usize::try_from(got.saturating_sub(first)).unwrap_or(usize::MAX);
+        self.lines.into_iter().skip(skip).collect()
+    }
+}
+
 /// How long an account session whose relay forgot it waits to be brought onto another relay.
 pub(super) const PARK_FOR: Duration = Duration::from_secs(30);
 /// How long the app waits for the other device to take the session up on another relay.
@@ -1041,7 +1073,7 @@ impl Conversation {
         let mut fresh = open_account_session(target, &road.keys, &road.sign, &road.seal).ok()?;
         let from = road.chooser.current();
         if fresh
-            .send_line(&format!("{RESUME}{} {from}", self.session))
+            .send_line(&format!("{RESUME}{} {from} {}", self.session, self.got))
             .is_err()
         {
             fresh.close();
@@ -1060,10 +1092,28 @@ impl Conversation {
                 Err(_) => return None,
             }
         }
+        fresh.got = 0;
+        // PLAN-MULTI-RELAY 6: a device that sends again what the old relay swallowed says so first (AGAIN); then the
+        // old relay's last lines are in what follows, and reading them there too would show them twice.
+        let mut again = false;
+        let until = Instant::now() + DRAIN_WAIT;
+        while Instant::now() < until {
+            match fresh.poll_relay(true) {
+                Ok(Some(l)) => {
+                    again = l.starts_with(AGAIN);
+                    if !again {
+                        fresh.early.push_back(l);
+                    }
+                    break;
+                }
+                Ok(None) => {}
+                Err(_) => break,
+            }
+        }
         // What was still under way on the old relay comes first (its relay session ends with the other device's
         // close, which follows the last of it).
         let mut first: VecDeque<String> = std::mem::take(&mut self.early);
-        if !ended {
+        if !ended && !again {
             let until = Instant::now() + DRAIN_WAIT;
             while Instant::now() < until {
                 match self.poll_relay(true) {

@@ -415,7 +415,16 @@ impl Chooser {
         } else {
             self.slow_since = None;
         }
-        (t.good_for(&best, now) >= COME_BACK).then_some(best)
+        // PLAN-MULTI-RELAY 6: coming back needs the best to be better by more than CLOSE: two relays about as good
+        // swap first place now and then, and the session must not swap with them (seen live, once a minute).
+        let better = match (
+            self.score_both(t, &self.current, now),
+            self.score_both(t, &best, now),
+        ) {
+            (Some(c), Some(b)) => b + CLOSE < c,
+            _ => true,
+        };
+        (better && t.good_for(&best, now) >= COME_BACK).then_some(best)
     }
 
     /// The session moved to `to`.

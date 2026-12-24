@@ -148,6 +148,7 @@ async fn pair(s: Setup, n: u64, active: bool, c: Arc<Counts>, t0: Instant) {
                     pairing: "load".into(),
                     nonce: "n".into(),
                     session: 0,
+                    device: String::new(),
                 }))
                 .await
                 .ok()?;

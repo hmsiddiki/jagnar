@@ -603,3 +603,81 @@ fn a_call_left_unanswered_moves_the_session_although_its_relay_still_answers_pin
         t.rm.session_ids().is_empty()
     });
 }
+
+/// PLAN-MULTI-RELAY 6 (seen live: 16 s of a command's output missing after a stall): what Zorin sent into the relay
+/// while it swallowed everything is sent again on the next relay after the move, so a terminal's output arrives
+/// whole, in order and once.
+#[test]
+fn output_sent_into_a_stalled_relay_arrives_after_the_move() {
+    let (sg, sg_server) = crate::relay_server::start_local_relay(PING_EVERY, SILENT).unwrap();
+    let (de, de_server) = crate::relay_server::start_local_relay(PING_EVERY, SILENT).unwrap();
+    let (bd, bd_server) = crate::relay_server::start_local_relay(PING_EVERY, SILENT).unwrap();
+    let all = vec![entry(&sg, "SG"), entry(&de, "DE"), entry(&bd, "BD")];
+    let t = two(all.clone(), all, "Europe/Berlin", &sg);
+
+    let remotes = Arc::new(crate::remote::Remotes::default());
+    let opener: crate::remote::AccountOpener = {
+        let mac_rm = t.mac_rm.clone();
+        Arc::new(move || mac_rm.open_account_device("s-1"))
+    };
+    remotes
+        .connect(
+            Arc::new(|_| {}),
+            "zorin",
+            crate::remote::Transport::Account(opener),
+        )
+        .unwrap();
+    let conn = remotes.get("zorin").unwrap();
+    let path = t.project.path().to_string_lossy().to_string();
+    let project = conn
+        .call("projects_add", serde_json::json!({"path": path}), None)
+        .unwrap();
+    let text = Arc::new(Mutex::new(String::new()));
+    let sink = {
+        let text = text.clone();
+        crate::sink::Sink::new(move |e: serde_json::Value| {
+            if e["kind"] == "data" {
+                text.lock().unwrap().push_str(e["data"].as_str().unwrap_or(""));
+            }
+            true
+        })
+    };
+    let term = conn
+        .call(
+            "term_spawn",
+            serde_json::json!({"projectId": project["id"], "shell": "", "cols": 120, "rows": 40}),
+            Some(sink),
+        )
+        .unwrap();
+    let typed = "stty -echo; for i in $(seq 1 60); do printf 'tick %d\\n' $i; sleep 0.25; done; echo end-$((6*7))\n";
+    conn.call(
+        "term_write",
+        serde_json::json!({"id": term, "data": typed}),
+        None,
+    )
+    .unwrap();
+    wait_for("the ticks began", 10, || text.lock().unwrap().contains("tick 3\r\n"));
+
+    let first = conn.relay_now().unwrap().name;
+    let server = match first.as_str() {
+        "SG" => &sg_server,
+        "DE" => &de_server,
+        _ => &bd_server,
+    };
+    server.drop_data.store(true, Ordering::SeqCst);
+    // A call waits, so the session checks its road soon and moves; the ticks went on meanwhile.
+    std::thread::sleep(Duration::from_secs(2));
+    conn.call("projects_list", serde_json::json!({}), None).unwrap();
+    server.drop_data.store(false, Ordering::SeqCst);
+    assert_ne!(conn.relay_now().unwrap().name, first, "the session did not move");
+    wait_for("the command ended", 30, || text.lock().unwrap().contains("end-42"));
+
+    let ticks: Vec<u32> = text
+        .lock()
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("tick ")?.parse().ok())
+        .collect();
+    assert_eq!(ticks, (1..=60).collect::<Vec<u32>>());
+    remotes.disconnect("zorin");
+}

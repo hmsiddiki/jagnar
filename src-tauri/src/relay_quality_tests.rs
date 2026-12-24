@@ -344,3 +344,21 @@ fn both_sides_tables_are_combined_and_a_relay_the_other_device_is_not_on_comes_l
     t.set_up("wss://sg", false, now);
     assert_eq!(e.next(&t, now, true), Some("wss://bd".to_string()));
 }
+
+/// PLAN-MULTI-RELAY 6 (seen live): two relays about as good swap first place as their round trips wobble; the session
+/// stays where it is instead of moving with them, however long both stay good.
+#[test]
+fn relays_about_as_good_do_not_make_the_session_flap() {
+    let t0 = Instant::now();
+    let mut t = three(t0);
+    let mut c = Chooser::new("wss://sg");
+    let mut at = t0;
+    for i in 0..60u64 {
+        // Singapore and Germany a few ms apart, first one and then the other.
+        let (sg, de) = if i % 8 < 4 { (76, 74) } else { (74, 76) };
+        ping(&mut t, at, Some(400), Some(sg), Some(de));
+        assert_eq!(c.next(&t, at, false), None, "moved at ping {i}");
+        at += PROBE_SOON;
+    }
+    assert_eq!(c.current(), "wss://sg");
+}
