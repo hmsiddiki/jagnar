@@ -311,7 +311,9 @@
     align-items: baseline;
   }
 
+  /* A long machine name never pushes "Clear all" out of the narrow popup. */
   .only {
+    min-width: 0;
     margin-left: auto;
     font: inherit;
     font-size: 11.5px;
@@ -394,6 +396,7 @@
     padding: 0;
     color: var(--qx-accent);
     font: inherit;
+    white-space: nowrap;
     cursor: pointer;
   }
 </style>
