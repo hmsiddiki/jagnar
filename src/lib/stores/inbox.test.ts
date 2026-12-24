@@ -115,6 +115,29 @@ describe("a master's Inbox", () => {
     expect(inbox.items.map((i) => i.id)).toEqual(["here-1"]);
   });
 
+  it("lists an item once when the same computer is under two rows, one of them gone", async () => {
+    // A reminder there: the row that lost its connection keeps its copy, the other row brings it again.
+    onServer = [question("vps-q", 200)];
+    await inbox.refresh();
+    await inbox.followMaster("paired");
+    inbox.dropMaster("paired");
+    await inbox.followMaster("account");
+    expect(inbox.items.map((i) => [i.id, i.master ?? null, !!i.offline])).toEqual([
+      ["vps-q", "account", false],
+      ["here-1", null, false],
+    ]);
+    // It is answered on the row that is connected.
+    calls.length = 0;
+    expect(await inbox.answer("vps-q", { choice: "go", text: "" })).toBe(true);
+    expect(calls[0]).toMatchObject({ where: "account", cmd: "inbox_answer" });
+    inbox.forgetMaster("account");
+    expect(inbox.items.map((i) => [i.id, !!i.offline])).toEqual([
+      ["vps-q", true],
+      ["here-1", false],
+    ]);
+    inbox.forgetMaster("paired");
+  });
+
   it("clears one machine's items only when asked for one", async () => {
     await inbox.refresh();
     await inbox.followMaster("vps");

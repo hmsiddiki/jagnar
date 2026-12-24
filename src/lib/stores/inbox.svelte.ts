@@ -100,6 +100,20 @@ type Change = {
 
 const newest = (a: InboxItem, b: InboxItem) => b.at - a.at;
 
+/**
+ * Each item once. The same computer can be listed under two rows (paired and as an account device, one of them not
+ * connected any more), and a computer restored from another's backup has that one's items: the same id twice kept the
+ * whole Inbox from opening. This computer's own copy stays, else one that can be answered now.
+ */
+function once(items: InboxItem[]): InboxItem[] {
+  const kept = new Map<string, InboxItem>();
+  for (const i of items) {
+    const had = kept.get(i.id);
+    if (!had || (had.offline && !i.offline)) kept.set(i.id, i);
+  }
+  return [...kept.values()];
+}
+
 /** A question still waiting for the owner. */
 /** Y6: the plan's review list (things to look at); answered like a question, but nothing waits on it (y9-5). */
 export const isReviewList = (i: InboxItem) => i.source?.kind === "review";
@@ -195,7 +209,7 @@ class InboxStore {
 
   #merge(): void {
     const remote = Object.values(this.#remote).flat();
-    this.items = remote.length ? [...this.#local, ...remote].sort(newest) : this.#local;
+    this.items = remote.length ? once([...this.#local, ...remote]).sort(newest) : this.#local;
     this.#withdrawGone();
   }
 
