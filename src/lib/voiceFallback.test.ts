@@ -143,7 +143,8 @@ describe("said once, skipped for a while", () => {
 describe("browserSearch", () => {
   it("asks to search in the browser, with the search address ready", () => {
     const s = browserSearch("today's top news");
-    expect(s?.question).toBe("I have no built-in search yet. Shall I search in your browser?");
+    expect(s?.question).toBe("My search did not work just now. Shall I search in your browser?");
+    expect(browserSearch("news", true)?.question).toBe("My web search is turned off. Shall I search in your browser?");
     expect(s?.url).toBe("https://www.google.com/search?q=today's%20top%20news");
   });
   it("has nothing to search for an empty query", () => {

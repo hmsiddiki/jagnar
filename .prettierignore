@@ -16,3 +16,4 @@ mobile
 voice/patches
 # Design drafts and their data, not app code
 docs/mockups
+src-tauri/src/testdata/

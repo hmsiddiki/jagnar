@@ -167,8 +167,9 @@ export type VoiceSettings = {
   /** V3: who reads the screen for jobs on it: "" (Claude Code, Sonnet, when installed), "claude:<model>",
    * "local:<Ollama model>" or "online:<provider/model>" (Settings, Models). The model must read pictures. */
   screen_reader?: string;
-  /** S6: a web search for fresh facts with the user's own key ("brave" or "tavily"); empty: off. */
-  search?: "" | "brave" | "tavily";
+  /** S6, PLAN-SEARCH: the web search for fresh facts: Jagnar's own (empty), the user's service first ("brave" or
+   * "tavily", with their key), or none ("off": the browser is offered). */
+  search?: "" | "brave" | "tavily" | "off";
   /** S5: simple things (stop, go on, open a part of the app, the time) decided on this computer, no model call. */
   decide_here?: boolean;
   /** What it calls the user when woken ("Yes, boss?"); also given to the thinking model (M1). */
@@ -2458,14 +2459,14 @@ class Voice {
   /** How long the last answers took (S1): until the first words were spoken, and in all. */
   timing = $state<{ firstWordsMs: number; totalMs: number }[]>([]);
 
-  /** S6: a web search with the user's own key; the results as lines for the model. */
   /** PLAN-VOICE-HANDS 12: a picture from a prompt through This PC's Cloudflare account, saved in the project's pictures folder. */
   picture(prompt: string, dir: string): Promise<{ path: string; secs: number }> {
     return callThisPc<{ path: string; secs: number }>("voice_picture", { prompt, dir });
   }
 
-  search(query: string): Promise<{ text: string; count: number }> {
-    return callThisPc<{ text: string; count: number }>("voice_search", { query });
+  /** S6: a web search (Jagnar's own, or the user's service first); the results as lines for the model. */
+  search(query: string, weather = "", news = false): Promise<{ text: string; count: number }> {
+    return callThisPc<{ text: string; count: number }>("voice_search", { query, weather, news });
   }
 
   async respond(
@@ -2852,7 +2853,7 @@ class Voice {
     const strong = asking ? `\nA stronger model can be asked: ${asking.name}.` : "";
     const prompt = `${manner}${mood}${stay}${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said; bring it up only when the user asks about it or about that work):\n${chat}\n` : ""}\nThe user's language: ${language}.\n${clockLine(new Date())}${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
 What you can open in the app (id: what it opens):
-${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? (this.pending.act === "question" ? `\nYou asked the user a question with choices (${(this.pending.options ?? []).join("; ") || "their own words"}): ${this.pending.question}` : `\nYou asked the user (yes/no): ${this.pending.question}`) : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${facts ? "" : searchLine(this.status?.settings.search, this.have.searchKey)}${this.have.cloudflareUrl ? "\nPictures: set up (free through Cloudflare, saved in the project's pictures folder)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe}${misheardForVoice(this.status?.settings)}${this.placesLine()}${notesForVoice(this.status?.settings.notes)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${followLine(this.chatFollow, this.box)}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}${knownForVoice(known, foundNow)}${this.addedLine()}${foundNow ? `\nFound just now in Jagnar's lists for these words (answer from it; do not find it again): ${foundNow}` : ""}${strong}
+${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? (this.pending.act === "question" ? `\nYou asked the user a question with choices (${(this.pending.options ?? []).join("; ") || "their own words"}): ${this.pending.question}` : `\nYou asked the user (yes/no): ${this.pending.question}`) : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${facts ? "" : searchLine(this.status?.settings.search)}${this.have.cloudflareUrl ? "\nPictures: set up (free through Cloudflare, saved in the project's pictures folder)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe}${misheardForVoice(this.status?.settings)}${this.placesLine()}${notesForVoice(this.status?.settings.notes)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${followLine(this.chatFollow, this.box)}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}${knownForVoice(known, foundNow)}${this.addedLine()}${foundNow ? `\nFound just now in Jagnar's lists for these words (answer from it; do not find it again): ${foundNow}` : ""}${strong}
 The user says now: ${text}${
       recalled
         ? `
@@ -3292,7 +3293,7 @@ export type VoiceReply =
   | { do: "lesson_cancel"; say: string }
   | { do: "confirm"; yes: boolean; say?: string }
   | { do: "pick"; answer: string }
-  | { do: "search"; query: string }
+  | { do: "search"; query: string; weather?: string; news?: boolean }
   | { do: "picture"; prompt: string }
   | { do: "recall"; query: string }
   | { do: "find"; name: string; kind: FindKind | ""; say: string }
@@ -3345,11 +3346,11 @@ export function namesOf(text: string): string[] {
   return out;
 }
 
-/** What the voice is told about web search: set up only with a service and its key; else the browser is offered. */
-export function searchLine(service: string | undefined, hasKey: boolean | undefined): string {
-  return String(service ?? "").trim() && hasKey
+/** What the voice is told about web search: on unless the user turned it off; then the browser is offered. */
+export function searchLine(service: string | undefined): string {
+  return service !== "off"
     ? "\nWeb search: set up (ask for one when fresh facts are needed)."
-    : "\nWeb search: no search service with a key here; when fresh facts are needed, still reply search: Jagnar then offers to search in the user's browser.";
+    : "\nWeb search: turned off by the user; when fresh facts are needed, still reply search: Jagnar then offers to search in the user's browser.";
 }
 
 /** PLAN-VOICE-HANDS 14: added to VOICE_SYSTEM for the talker when a judge decides the actions. */
@@ -3388,7 +3389,7 @@ While a lesson is on (below), the user's words are notes for it: reply {"do":"no
 {"do":"confirm","yes":true} or {"do":"confirm","yes":false} only when you asked the user a yes/no question (below) and this is their answer, by its meaning in any language. When they also ask you something with their answer, add "say" with your short answer to it.
 {"do":"pick","answer":"..."} only when you asked the user a question with choices (below) and this is their answer: answer is the exact text of the choice they mean, by its meaning in any language, or their own words when they answer with something else; when it is unclear which they mean, ask again with {"do":"answer"}.
 For "what is running", answer from "Running now" below.
-{"do":"search","query":"..."} when the question needs fresh facts you cannot know (news, weather, prices, scores, today's events, anything recent); query is a short web search. Never when "Fresh facts" are given below: answer from those, naming the source in a few words.
+{"do":"search","query":"..."} when the question needs fresh facts you cannot know (news, weather, prices, scores, today's events, anything recent); query is a short web search. For the weather add "weather":"..." with the place in English (city, country; the user's own place when they name none and it is known below); for news add "news":true. Never when "Fresh facts" are given below: answer from those, naming the source in a few words.
 {"do":"picture","prompt":"..."} when the user asks you to make, draw or create a picture or an image and "Pictures" below says they are set up; prompt describes it in English (what it shows, style, colours). When pictures are not set up, answer that they need a free Cloudflare account in Settings, Models.
 {"do":"recall","query":"..."} when the user asks about anything earlier than this talk: what they asked or said before, what you did or why you did it (earlier, before, yesterday, last week, last time); query is a few words to look for, or "" for the latest talks. You keep a log of your talks, so never say you have no record before looking back. When "Earlier talks" are given below, you have already looked back: answer from them with "answer", never "recall" again; if they do not show it, say so.
 {"do":"find","name":"...","kind":"...","say":"..."} when the user talks about one of their own projects, plans, tasks, reminders or memory notes by name and it is not in "Found just now" or "Known in this talk" below: Jagnar looks it up in its own lists. name is the name as the user said it (keep their words, never correct or translate them); kind is "project", "plan", "task", "reminder" or "note", or "" when unsure; say is a few words such as "Give me a moment." Never for files on the computer (that is pc find), the web or earlier talks. When "Found just now" or "Known in this talk" shows it, answer from that, never find it again.${ADD_RULES}
@@ -3649,7 +3650,10 @@ export function parseReply(raw: string): VoiceReply {
       if (v.do === "pick" && typeof v.answer === "string" && v.answer.trim())
         return { do: "pick", answer: v.answer.trim() };
       const query = typeof v.query === "string" ? v.query.trim() : "";
-      if (v.do === "search" && query) return { do: "search", query };
+      if (v.do === "search" && query) {
+        const weather = typeof v.weather === "string" ? v.weather.trim() : "";
+        return { do: "search", query, ...(weather ? { weather } : {}), ...(v.news === true ? { news: true } : {}) };
+      }
       const picture = typeof v.prompt === "string" ? v.prompt.trim() : "";
       if (v.do === "picture" && picture) return { do: "picture", prompt: picture };
       if (v.do === "recall") return { do: "recall", query };

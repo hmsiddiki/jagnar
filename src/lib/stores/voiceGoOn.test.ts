@@ -115,10 +115,11 @@ describe("a question is waiting and the model hears go on (Windows 2026-12-21)",
 });
 
 describe("web search line", () => {
-  it("set up only with a service and its key; otherwise the browser is offered", () => {
-    expect(searchLine("brave", true)).toContain("Web search: set up");
-    expect(searchLine("brave", false)).toContain("search in the user's browser");
-    expect(searchLine("", true)).toContain("search in the user's browser");
+  it("is set up unless the user turned it off; then the browser is offered", () => {
+    expect(searchLine(undefined)).toContain("Web search: set up");
+    expect(searchLine("")).toContain("Web search: set up");
+    expect(searchLine("brave")).toContain("Web search: set up");
+    expect(searchLine("off")).toContain("search in the user's browser");
   });
 });
 

@@ -2809,7 +2809,11 @@ impl Master {
             // (Settings, Voice), else Jagnar's own search, which needs none.
             "voice_search" => {
                 let provider = self.voice_settings()["search"].as_str().unwrap_or("").to_string();
-                let hits = crate::voice_search::find(&provider, &s(args, "query"), b(args, "news"))?;
+                // A place named for the weather: its weather is the whole answer; not known or no answer: a search.
+                let hits = match crate::web_weather::weather(&s(args, "weather")) {
+                    Ok(Some(w)) => vec![w],
+                    _ => crate::voice_search::find(&provider, &s(args, "query"), b(args, "news"))?,
+                };
                 Ok(json!({
                     "text": crate::voice_search::as_text(&hits),
                     "withAddresses": crate::voice_search::with_addresses(&hits),

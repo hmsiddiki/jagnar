@@ -1199,17 +1199,20 @@
         <span>
           <strong>Search for fresh facts</strong>
           <span class="muted">
-            For news, weather, prices and today's events, the voice can search the web with your own key. Only the
-            search words go to the service you pick, and only when a question needs fresh facts.
+            For news, weather, prices and today's events, the voice searches the web. Jagnar's own search is free and
+            needs no key: the search words go to DuckDuckGo, Wikipedia, Google News and Mwmbl, a place name for the
+            weather to Open-Meteo, and only when a question needs fresh facts. With your own Brave or Tavily key, that
+            service is asked first.
           </span>
         </span>
         <select
           value={s.search ?? ""}
           onchange={(e) => set({ search: e.currentTarget.value as VoiceSettings["search"] })}
         >
-          <option value="">Off</option>
+          <option value="">Jagnar's own search (free, no key)</option>
           <option value="brave">Brave Search (free plan)</option>
           <option value="tavily">Tavily (free credit)</option>
+          <option value="off">Off</option>
         </select>
       </div>
       {#if s.search === "brave" || s.search === "tavily"}
@@ -1218,7 +1221,8 @@
           <span>
             <strong>{search === "brave" ? "Brave Search" : "Tavily"} key</strong>
             <span class="muted">
-              {#if keyHave[search]}Saved on this computer.{:else}No key yet: nothing is searched until one is saved.{/if}
+              {#if keyHave[search]}Saved on this computer.{:else}No key yet: Jagnar's own search is used until one is
+                saved.{/if}
               Get one at
               <a
                 href={search === "brave" ? "https://api-dashboard.search.brave.com/" : "https://app.tavily.com/"}

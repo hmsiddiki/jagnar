@@ -678,21 +678,20 @@
     // Talk meant for the voice: the ten quiet minutes of its own keep listening count from here.
     if (r.do !== "ignore") voice.keepTalk();
     if (r.do === "search") {
-      // S6: fresh facts with the user's own search key, then the same question again with them (one search only).
+      // S6: fresh facts from a web search, then the same question again with them (one search only).
       if (facts) return void voice.speak("I could not find that in the search results.", true).catch(() => {});
-      // The voice cannot search itself (no service set, no key, refused, no network): asked first, then opened in the
-      // user's own browser on their yes.
+      // The voice's search is off or did not work (no network): asked first, then opened in the user's own browser on
+      // their yes.
+      const off = voice.status?.settings.search === "off";
       const askBrowser = () => {
-        const inBrowser = browserSearch(r.query);
+        const inBrowser = browserSearch(r.query, off);
         if (!inBrowser) return void voice.speak("What shall I search for?", true).catch(() => {});
         voice.pending = { act: "open_url", target: inBrowser.url, question: inBrowser.question };
         return void voice.speak(inBrowser.question, true).catch(() => {});
       };
-      // A key saved since the last look (Settings, Models) counts: read again before offering the browser.
-      if (!voice.have.searchKey) await voice.thinkers().catch(() => {});
-      if (!String(voice.status?.settings.search ?? "").trim() || !voice.have.searchKey) return askBrowser();
+      if (off) return askBrowser();
       try {
-        const res = await voice.search(r.query);
+        const res = await voice.search(r.query, r.weather, r.news);
         if (!res.count) return void voice.speak(`The search found nothing for ${r.query}.`, true).catch(() => {});
         return spoken(text, res.text);
       } catch {

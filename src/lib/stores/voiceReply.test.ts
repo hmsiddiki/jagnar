@@ -92,6 +92,17 @@ describe("what the voice assistant does with the model's reply", () => {
       do: "search",
       query: "weather in Dhaka today",
     });
+    // PLAN-SEARCH 2: a weather question names its place, a news one says so.
+    expect(parseReply('{"do":"search","query":"weather Dhaka","weather":" Dhaka, Bangladesh "}')).toEqual({
+      do: "search",
+      query: "weather Dhaka",
+      weather: "Dhaka, Bangladesh",
+    });
+    expect(parseReply('{"do":"search","query":"Bangladesh cricket","news":true,"weather":""}')).toEqual({
+      do: "search",
+      query: "Bangladesh cricket",
+      news: true,
+    });
     expect(parseReply('{"do":"search","query":" ","say":"Let me check."}')).toEqual({
       do: "answer",
       say: "Let me check.",

@@ -158,13 +158,15 @@ export class Fallbacks {
   }
 }
 
-/** A web search the voice cannot do itself (no search service set in Settings, Voice, or it failed: no key saved, key
- * refused, no network): Jagnar has no search of its own yet, so it asks first and, on a yes, opens the search in the
- * user's browser directly (one act, no screen reading: owner 2026-12-21, a screen job for this took 2 minutes). */
-export function browserSearch(query: string): { question: string; url: string } | null {
+/** A web search the voice does not do itself (turned off in Settings, Voice, or it did not work): Jagnar asks first
+ * and, on a yes, opens the search in the user's browser directly (one act, no screen reading: owner 2026-12-21, a
+ * screen job for this took 2 minutes). */
+export function browserSearch(query: string, off = false): { question: string; url: string } | null {
   if (!query.trim()) return null;
   return {
-    question: "I have no built-in search yet. Shall I search in your browser?",
+    question: off
+      ? "My web search is turned off. Shall I search in your browser?"
+      : "My search did not work just now. Shall I search in your browser?",
     url: `https://www.google.com/search?q=${encodeURIComponent(query.trim())}`,
   };
 }
