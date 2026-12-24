@@ -2805,15 +2805,16 @@ impl Master {
                 args["to"].as_i64().unwrap_or(0),
                 &s(args, "session"),
             )),
-            // S6: a web search for the voice, with the service and key the user chose (Settings, Voice).
+            // S6, PLAN-SEARCH 1: a web search for the voice and the agents: the service and key the user chose
+            // (Settings, Voice), else Jagnar's own search, which needs none.
             "voice_search" => {
                 let provider = self.voice_settings()["search"].as_str().unwrap_or("").to_string();
-                if !crate::voice_search::PROVIDERS.contains(&provider.as_str()) {
-                    return Err("No web search is set up for the voice (Settings, Voice).".into());
-                }
-                let key = crate::model_keys::get(&provider).unwrap_or_default();
-                let hits = crate::voice_search::search(&provider, &key, &s(args, "query"))?;
-                Ok(json!({"text": crate::voice_search::as_text(&hits), "count": hits.len()}))
+                let hits = crate::voice_search::find(&provider, &s(args, "query"), b(args, "news"))?;
+                Ok(json!({
+                    "text": crate::voice_search::as_text(&hits),
+                    "withAddresses": crate::voice_search::with_addresses(&hits),
+                    "count": hits.len(),
+                }))
             }
             // PLAN-VOICE-HANDS 12: a picture from a prompt through the user's Cloudflare account, saved in the
             // project's pictures folder (chat agents through picture_make, the voice through "make a picture").

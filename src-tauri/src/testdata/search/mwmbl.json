@@ -1,0 +1,182 @@
+[
+ {
+  "url": "https://users.rust-lang.org/t/euler-problem-24/3954",
+  "title": [
+   {
+    "value": "Euler Problem 24 - help - The ",
+    "is_bold": false
+   },
+   {
+    "value": "Rust",
+    "is_bold": true
+   },
+   {
+    "value": " Programming Language Forum",
+    "is_bold": false
+   }
+  ],
+  "extract": [
+   {
+    "value": " ",
+    "is_bold": false
+   },
+   {
+    "value": "Rust",
+    "is_bold": true
+   },
+   {
+    "value": " ",
+    "is_bold": false
+   },
+   {
+    "value": "borrow",
+    "is_bold": true
+   },
+   {
+    "value": " ",
+    "is_bold": false
+   },
+   {
+    "value": "checker",
+    "is_bold": true
+   },
+   {
+    "value": ": Making obvious code non-obvious since 2013. Fortunately, though, that's because the most obvious thing one can do with mutable refer…",
+    "is_bold": false
+   }
+  ],
+  "source": "mwmbl"
+ },
+ {
+  "url": "https://github.com/rust-lang/rust/issues/80767",
+  "title": [
+   {
+    "value": "Borrow",
+    "is_bold": true
+   },
+   {
+    "value": " ",
+    "is_bold": false
+   },
+   {
+    "value": "Checker",
+    "is_bold": true
+   },
+   {
+    "value": " Paniced Upon Gifted Code · Issue #80767 · ",
+    "is_bold": false
+   },
+   {
+    "value": "rust",
+    "is_bold": true
+   },
+   {
+    "value": "-la…",
+    "is_bold": false
+   }
+  ],
+  "extract": [
+   {
+    "value": "Remove const_in_array_repeat Fixes ",
+    "is_bold": false
+   },
+   {
+    "value": "rust",
+    "is_bold": true
+   },
+   {
+    "value": "-lang#80371 . Fixes ",
+    "is_bold": false
+   },
+   {
+    "value": "rust",
+    "is_bold": true
+   },
+   {
+    "value": "-lang#81315 . Fixes ",
+    "is_bold": false
+   },
+   {
+    "value": "rust",
+    "is_bold": true
+   },
+   {
+    "value": "-lang#80767 . Fixes ",
+    "is_bold": false
+   },
+   {
+    "value": "rust",
+    "is_bold": true
+   },
+   {
+    "value": "-lang#75682 . I thought there might be some…",
+    "is_bold": false
+   }
+  ],
+  "source": "mwmbl"
+ },
+ {
+  "url": "https://blog.logrocket.com/introducing-rust-borrow-checker/",
+  "title": [
+   {
+    "value": "Understanding the ",
+    "is_bold": false
+   },
+   {
+    "value": "Rust",
+    "is_bold": true
+   },
+   {
+    "value": " ",
+    "is_bold": false
+   },
+   {
+    "value": "borrow",
+    "is_bold": true
+   },
+   {
+    "value": " ",
+    "is_bold": false
+   },
+   {
+    "value": "checker",
+    "is_bold": true
+   },
+   {
+    "value": " - LogRocket Blog",
+    "is_bold": false
+   }
+  ],
+  "extract": [
+   {
+    "value": "Explore ",
+    "is_bold": false
+   },
+   {
+    "value": "Rust",
+    "is_bold": true
+   },
+   {
+    "value": "'s ",
+    "is_bold": false
+   },
+   {
+    "value": "borrow",
+    "is_bold": true
+   },
+   {
+    "value": " ",
+    "is_bold": false
+   },
+   {
+    "value": "checker",
+    "is_bold": true
+   },
+   {
+    "value": " and learn how it enhances code safety, prevents errors, and the principles behind it.",
+    "is_bold": false
+   }
+  ],
+  "source": "mwmbl"
+ }
+]

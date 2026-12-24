@@ -1,6 +1,6 @@
-//! S6: fresh facts for the voice. When a question needs them (news, weather, prices), the voice's model asks for a web
-//! search; it runs here with the user's own key (Settings, Voice: Brave or Tavily, kept with the model keys) and the
-//! results go back to the model, which answers from them. Nothing is searched without a key the user saved.
+//! S6: fresh facts for the voice and the agents. With the user's own key (Settings, Voice: Brave or Tavily, kept with
+//! the model keys) that service is asked first; without one, or when it fails, Jagnar's own search answers
+//! (`web_find`, PLAN-SEARCH 1). The results go back to the model, which answers from them.
 
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -16,7 +16,7 @@ pub struct Hit {
 /// The services a search can use (each with the user's own key).
 pub const PROVIDERS: [&str; 2] = ["brave", "tavily"];
 
-fn cut(s: &str, n: usize) -> String {
+pub(crate) fn cut(s: &str, n: usize) -> String {
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if s.chars().count() <= n {
         s
@@ -76,7 +76,7 @@ pub fn tavily_hits(v: &Value) -> Vec<Hit> {
 }
 
 /// Brave marks the words it matched with <strong>: plain text for the model.
-fn strip_tags(s: &str) -> String {
+pub(crate) fn strip_tags(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut inside = false;
     for c in s.chars() {
@@ -112,12 +112,48 @@ pub fn as_text(hits: &[Hit]) -> String {
         .join("\n")
 }
 
+/// The results as lines with their whole addresses, for an agent that may open them.
+pub fn with_addresses(hits: &[Hit]) -> String {
+    hits.iter()
+        .enumerate()
+        .map(|(i, h)| format!("{}. {}\n   {}\n   {}", i + 1, h.title, h.url, h.text))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(8)))
         .http_status_as_error(false)
         .build()
         .into()
+}
+
+/// Searches the web: the user's own service first when one is set, else (or when it fails) Jagnar's own search.
+pub fn find(provider: &str, query: &str, news: bool) -> Result<Vec<Hit>, String> {
+    find_with(
+        provider,
+        || {
+            let key = crate::model_keys::get(provider).unwrap_or_default();
+            search(provider, &key, query)
+        },
+        || crate::web_find::search(query, news),
+    )
+}
+
+fn find_with(
+    provider: &str,
+    own_service: impl FnOnce() -> Result<Vec<Hit>, String>,
+    jagnars: impl FnOnce() -> Result<Vec<Hit>, String>,
+) -> Result<Vec<Hit>, String> {
+    if !PROVIDERS.contains(&provider) {
+        return jagnars();
+    }
+    match own_service() {
+        Ok(hits) => Ok(hits),
+        // Both failed: why the user's own service did, they can mend that.
+        Err(own) => jagnars().map_err(|_| own),
+    }
 }
 
 /// Searches the web with the user's key; at most five results.
@@ -194,6 +230,10 @@ mod tests {
             as_text(&hits),
             "1. Dhaka weather (weather.example): Sunny, 24°C. Light wind. Humidity 60%."
         );
+        assert_eq!(
+            with_addresses(&hits),
+            "1. Dhaka weather\n   https://weather.example/dhaka\n   Sunny, 24°C. Light wind. Humidity 60%."
+        );
         assert!(brave_hits(&json!({"error": "x"})).is_empty());
     }
 
@@ -216,6 +256,30 @@ mod tests {
         assert!(search("brave", "", "weather").is_err());
         assert!(search("brave", "k", "  ").is_err());
         assert!(search("other", "k", "weather").is_err());
+    }
+
+    #[test]
+    fn the_users_service_goes_first_and_jagnars_search_answers_without_it() {
+        let hit = |t: &str| {
+            vec![Hit {
+                title: t.into(),
+                url: "https://x.example".into(),
+                text: String::new(),
+            }]
+        };
+        let title = |r: Result<Vec<Hit>, String>| r.unwrap()[0].title.clone();
+        let own = || Ok(hit("own"));
+        let jagnars = || Ok(hit("jagnar"));
+        assert_eq!(title(find_with("brave", own, jagnars)), "own");
+        assert_eq!(title(find_with("", own, jagnars)), "jagnar");
+        let refused = || Err("the key was refused".to_string());
+        assert_eq!(title(find_with("brave", refused, jagnars)), "jagnar");
+        let down = || Err("all down".to_string());
+        assert_eq!(
+            find_with("brave", refused, down).unwrap_err(),
+            "the key was refused"
+        );
+        assert_eq!(find_with("", own, down).unwrap_err(), "all down");
     }
 
     #[test]
