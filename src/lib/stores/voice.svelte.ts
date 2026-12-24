@@ -812,11 +812,20 @@ export type TalkLine = { who: "you" | "jagnar"; text: string; at: number };
 /** How many lines the assistant tab keeps (older ones drop off the top). */
 export const TALK_LINES_KEPT = 200;
 
-/** The lines with one more: empty text and a repeat of the last line are left out; only the newest are kept. */
-export function withLine(lines: TalkLine[], who: TalkLine["who"], text: string, at = Date.now()): TalkLine[] {
+/**
+ * The lines with one more: empty text and a repeat of the last line are left out (`repeats` keeps a repeat: live mode's
+ * lines are each a turn of their own, a second "yes" is a second answer); only the newest are kept.
+ */
+export function withLine(
+  lines: TalkLine[],
+  who: TalkLine["who"],
+  text: string,
+  at = Date.now(),
+  repeats = false,
+): TalkLine[] {
   const t = text.trim();
   const last = lines[lines.length - 1];
-  if (!t || (last && last.who === who && last.text === t)) return lines;
+  if (!t || (!repeats && last && last.who === who && last.text === t)) return lines;
   return [...lines, { who, text: t, at }].slice(-TALK_LINES_KEPT);
 }
 
@@ -901,7 +910,7 @@ class Voice {
     if (typeof e.ev === "string" && e.ev.startsWith("live")) {
       const r = liveEvent(this.live, e as Record<string, unknown>);
       this.live = r.live;
-      for (const l of r.lines) this.lines = withLine(this.lines, l.who, l.text);
+      for (const l of r.lines) this.lines = withLine(this.lines, l.who, l.text, Date.now(), true);
     }
     switch (e.ev) {
       case "setup":

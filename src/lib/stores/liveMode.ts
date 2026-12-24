@@ -75,6 +75,22 @@ export function liveEvent(l: Live, e: Record<string, unknown>): { live: Live; li
   return { live: n, lines };
 }
 
+/**
+ * The conversation as shown while live: the finished lines and the words of this turn so far (the user's or
+ * Jagnar's, as they come), so a long answer shows while it is said, not only when its turn ends.
+ */
+export function liveLines<T extends { who: "you" | "jagnar"; text: string; at: number }>(
+  lines: T[],
+  l: Live,
+  at = Date.now(),
+): T[] {
+  if (l.state === "off") return lines;
+  const now = (["you", "jagnar"] as const)
+    .filter((who) => l[who].trim())
+    .map((who) => ({ who, text: l[who].trim(), at }) as T);
+  return now.length ? [...lines, ...now] : lines;
+}
+
 /** The status line under the face while live. */
 export function liveStatus(l: Live): string {
   if (l.state === "connecting") return "Live: connecting to Gemini…";

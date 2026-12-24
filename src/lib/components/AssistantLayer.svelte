@@ -23,7 +23,7 @@
   import ChevronDown from "@lucide/svelte/icons/chevron-down";
   import Check from "@lucide/svelte/icons/check";
   import Eye from "@lucide/svelte/icons/eye";
-  import { LIVE_NOTICE, liveStatus } from "$lib/stores/liveMode";
+  import { LIVE_NOTICE, liveLines, liveStatus } from "$lib/stores/liveMode";
   import { voice } from "$lib/stores/voice.svelte";
   import { runner } from "$lib/stores/runner.svelte";
   import { tasks } from "$lib/stores/tasks.svelte";
@@ -203,7 +203,7 @@
         {thinking}
         dim={mode === "off" || mode === "muted"}
         {status}
-        lines={voice.lines}
+        lines={liveLines(voice.lines, voice.live)}
         {run}
         talker={voice.talkerNow}
         showTasks={size === "full"}

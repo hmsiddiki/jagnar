@@ -27,4 +27,10 @@ describe("assistant tab conversation lines", () => {
     expect(l[0].text).toBe("line 15");
     expect(l[l.length - 1].text).toBe(`line ${TALK_LINES_KEPT + 14}`);
   });
+
+  it("keeps a repeated line when asked (live mode: a second yes is a second answer)", () => {
+    let l: TalkLine[] = withLine([], "you", "yes", 1, true);
+    l = withLine(l, "you", "yes", 2, true);
+    expect(l.map((x) => x.text)).toEqual(["yes", "yes"]);
+  });
 });
