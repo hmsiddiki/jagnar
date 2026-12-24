@@ -92,7 +92,8 @@ export interface Settings {
   assistantLayer: boolean;
   /** PLAN-ASSISTANT 6c: the answer to "Move to the other screen?" (asked once with 2+ monitors): "", "yes" or "no". */
   assistantOtherScreen: "" | "yes" | "no";
-  /** Live mode (PLAN-LIVE-MODE step 6): the Gemini Live voice and model ("" = Jagnar's default). */
+  /** Live mode (PLAN-LIVE-MODE step 6): who speaks ("" = Jagnar's own voice, or a Gemini Live voice's name) and the
+   * Gemini Live model ("" = Jagnar's default). */
   liveVoice: string;
   liveModel: string;
   /** Owner 2026-12-22: the big face becomes the floating head while other apps hide Jagnar's window, and comes back

@@ -28,6 +28,95 @@ struct Running {
     paused: Arc<AtomicBool>,
 }
 
+/// Live mode in Jagnar's own voice (the default; a Gemini voice picked in Settings speaks Gemini's audio instead):
+/// Gemini's words, as its transcript comes in pieces, are said by the voice helper's own speech, a whole sentence at a
+/// time (a piece alone is often half a word). Gemini's audio is not played then.
+#[derive(Default)]
+pub struct OwnVoice {
+    /// The answer being said ("live<n>"), once its first sentence went out.
+    id: Option<String>,
+    buf: String,
+    n: u64,
+}
+
+impl OwnVoice {
+    /// A piece of Gemini's words: the voice commands for the whole sentences ready.
+    pub fn said(&mut self, piece: &str) -> Vec<Value> {
+        self.buf = join_piece(&self.buf, piece);
+        let Some(cut) = sentence_end(&self.buf) else {
+            return vec![];
+        };
+        let rest = self.buf.split_off(cut);
+        let ready = std::mem::replace(&mut self.buf, rest.trim_start().to_string());
+        self.send(ready.trim(), false)
+    }
+
+    /// Gemini's turn ended: the rest is said and the answer ends.
+    pub fn turn_done(&mut self) -> Vec<Value> {
+        let rest = std::mem::take(&mut self.buf);
+        let out = if self.id.is_some() || !rest.trim().is_empty() {
+            self.send(rest.trim(), true)
+        } else {
+            vec![]
+        };
+        self.id = None;
+        out
+    }
+
+    /// The user spoke over it: what was queued is dropped; the command that stops the speech.
+    pub fn cut(&mut self) -> Value {
+        self.id = None;
+        self.buf.clear();
+        json!({"cmd": "stop"})
+    }
+
+    fn send(&mut self, text: &str, last: bool) -> Vec<Value> {
+        match &self.id {
+            Some(id) => vec![json!({"cmd": "more", "id": id, "text": text, "last": last})],
+            None if text.is_empty() => vec![],
+            None => {
+                self.n += 1;
+                let id = format!("live{}", self.n);
+                self.id = (!last).then(|| id.clone());
+                vec![
+                    json!({"cmd": "speak", "id": id, "text": text, "then_listen": false, "more": !last}),
+                ]
+            }
+        }
+    }
+}
+
+/// Joins a transcript piece to the text so far (pieces carry their own spaces most of the time).
+fn join_piece(sofar: &str, piece: &str) -> String {
+    if sofar.is_empty() {
+        return piece.trim_start().to_string();
+    }
+    let glued = sofar.ends_with(char::is_whitespace)
+        || piece.starts_with(|c: char| c.is_whitespace() || ",.!?;:".contains(c));
+    if glued {
+        format!("{sofar}{piece}")
+    } else {
+        format!("{sofar} {piece}")
+    }
+}
+
+/// Where the whole sentences in `t` end (after the last end mark followed by a space); a long run with no end mark
+/// is cut after its last comma, so a long sentence does not wait to be said.
+fn sentence_end(t: &str) -> Option<usize> {
+    let chars: Vec<(usize, char)> = t.char_indices().collect();
+    let mut end = None;
+    for w in chars.windows(2) {
+        let ((i, c), (_, next)) = (w[0], w[1]);
+        if matches!(c, '.' | '!' | '?' | ';' | '।' | '。') && next.is_whitespace() {
+            end = Some(i + c.len_utf8());
+        }
+    }
+    if end.is_none() && t.len() > 200 {
+        end = t.rfind(',').map(|i| i + 1);
+    }
+    end
+}
+
 /// Talking over Jagnar's speech. Gemini makes the speech faster than it is played: its turn often ends while seconds of
 /// it are still queued at the speaker, and the user's words after that are a new turn to it, with no "interrupted"
 /// (2026-12-24, Zorin: "stop" was heard and the story went on). The first words heard after its turn ended drop the
@@ -105,6 +194,8 @@ pub struct Parts {
 }
 
 /// Starts live mode (a running one is stopped first). `voice` and `model` are the user's picks ("" = defaults).
+/// `voice_name` "" = Jagnar's own voice speaks (Gemini's words through the voice helper); a Gemini voice's name = that
+/// voice's audio is played.
 pub fn start(parts: Parts, voice_name: &str, model: &str) -> Result<Value, String> {
     start_with(parts, voice_name, model, true)
 }
@@ -138,6 +229,10 @@ fn start_with(
     let tools = Arc::new(Mutex::new(Tools::new(parts.screen)));
     let paused = Arc::new(AtomicBool::new(false));
     let talk_over = Arc::new(TalkOver::default());
+    let own_voice = voice_name
+        .trim()
+        .is_empty()
+        .then(|| Arc::new(Mutex::new(OwnVoice::default())));
     let setup = Setup {
         model: model.to_string(),
         voice: voice_name.to_string(),
@@ -154,6 +249,7 @@ fn start_with(
     let shoot = Arc::new(parts.shoot);
     let frame_every = parts.frame_every;
     let over = talk_over.clone();
+    let own = own_voice.clone();
     let session = Session::start(&parts.url, parts.keys, setup, move |ev| {
         let session = on_slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
         on_event(
@@ -166,6 +262,7 @@ fn start_with(
             &shoot,
             frame_every,
             &over,
+            own.as_deref(),
         );
     });
     *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(session.clone());
@@ -185,7 +282,18 @@ fn on_event(
     shoot: &Arc<Box<dyn Fn() -> Result<String, String> + Send + Sync>>,
     frame_every: Duration,
     talk_over: &TalkOver,
+    own_voice: Option<&Mutex<OwnVoice>>,
 ) {
+    let own = || own_voice.map(|o| o.lock().unwrap_or_else(|e| e.into_inner()));
+    // The speech stops: Gemini's audio queued, or Jagnar's own voice.
+    let hush = |voice: &Voice| match own() {
+        Some(mut o) => {
+            let _ = voice.send(&o.cut());
+        }
+        None => {
+            let _ = voice.stop_pcm();
+        }
+    };
     match ev {
         Event::Ready { resumed } => {
             eprintln!("live: ready (resumed: {resumed})");
@@ -203,27 +311,40 @@ fn on_event(
         }
         Event::Audio(b64) => {
             talk_over.speech();
-            let _ = voice.play_pcm(&b64);
+            // In Jagnar's own voice, Gemini's audio is not played (its words are said instead).
+            if own_voice.is_none() {
+                let _ = voice.play_pcm(&b64);
+            }
         }
         Event::Interrupted => {
             eprintln!("live: interrupted by the user");
-            let _ = voice.stop_pcm();
+            hush(voice);
         }
         Event::Heard(text) => {
             eprintln!("live: heard {} characters", text.chars().count());
             tools.lock().unwrap_or_else(|e| e.into_inner()).heard();
             if talk_over.heard() {
                 eprintln!("live: the user talked over the speech: what was left of it is dropped");
-                let _ = voice.stop_pcm();
+                hush(voice);
             }
             voice.tell(&json!({"ev": "live_heard", "text": text}));
         }
         Event::Said(text) => {
             eprintln!("live: said {} characters", text.chars().count());
+            if let Some(mut o) = own() {
+                for c in o.said(&text) {
+                    let _ = voice.send(&c);
+                }
+            }
             voice.tell(&json!({"ev": "live_said", "text": text}));
         }
         Event::TurnDone => {
             talk_over.turn_done();
+            if let Some(mut o) = own() {
+                for c in o.turn_done() {
+                    let _ = voice.send(&c);
+                }
+            }
             voice.tell(&json!({"ev": "live_turn"}));
         }
         Event::ToolCall { id, name, args } => {
@@ -245,7 +366,7 @@ fn on_event(
         Event::Closed(why) => {
             eprintln!("live: closed: {why}");
             let _ = voice.live(None);
-            let _ = voice.stop_pcm();
+            hush(voice);
             // A session that ended by itself is no longer the running one.
             let mut r = lock();
             if r.as_ref().is_some_and(|r| !r.session.running()) {

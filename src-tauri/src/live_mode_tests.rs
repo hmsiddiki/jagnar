@@ -171,3 +171,51 @@ fn words_after_the_turn_ended_drop_the_queued_speech_once() {
     t.speech();
     assert!(!t.heard());
 }
+
+#[test]
+fn jagnars_own_voice_says_whole_sentences_as_they_come() {
+    let mut o = OwnVoice::default();
+    // Half a sentence: nothing yet.
+    assert!(o.said("Once upon").is_empty());
+    // A sentence ends (an end mark and a space after it): it is said, the rest waits.
+    let c = o.said(" a time there was a keeper. He had");
+    assert_eq!(
+        c,
+        vec![
+            json!({"cmd": "speak", "id": "live1", "text": "Once upon a time there was a keeper.", "then_listen": false, "more": true})
+        ]
+    );
+    assert_eq!(
+        o.said(" a cat! And"),
+        vec![json!({"cmd": "more", "id": "live1", "text": "He had a cat!", "last": false})]
+    );
+    // The turn ends: the rest, and the answer is complete.
+    assert_eq!(
+        o.turn_done(),
+        vec![json!({"cmd": "more", "id": "live1", "text": "And", "last": true})]
+    );
+    // A short answer in one piece with no end mark: said whole when the turn ends.
+    assert!(o.said("Sure").is_empty());
+    assert_eq!(
+        o.turn_done(),
+        vec![
+            json!({"cmd": "speak", "id": "live2", "text": "Sure", "then_listen": false, "more": false})
+        ]
+    );
+    // A turn with no words says nothing.
+    assert!(o.turn_done().is_empty());
+    // Cut off: the speech stops and what was waiting is dropped.
+    o.said("Let me tell you. More");
+    assert_eq!(o.cut(), json!({"cmd": "stop"}));
+    assert!(o.turn_done().is_empty());
+}
+
+#[test]
+fn a_long_sentence_with_no_end_mark_is_cut_at_a_comma() {
+    let long = format!("{}, and then", "word ".repeat(45));
+    let mut o = OwnVoice::default();
+    let c = o.said(&long);
+    assert_eq!(c.len(), 1);
+    assert!(c[0]["text"].as_str().unwrap().ends_with(','));
+    assert_eq!(o.turn_done()[0]["text"], "and then");
+}

@@ -506,16 +506,17 @@
         <span>
           <strong>Live mode voice</strong>
           <span class="muted"
-            >Live mode (the Live button on the face, or say "watch my screen") talks through Google Gemini Live with
-            your free Google AI Studio key; it hears you and sees your screen only while it is on.</span
+            >Live mode (the Live button on the face, or say "watch my screen") works through Google Gemini Live with
+            your free Google AI Studio key; it hears you and sees your screen only while it is on. Jagnar's own voice
+            says its answers, as everywhere else; a Gemini voice answers a little sooner, in a different voice.</span
           >
         </span>
         <select
           value={settings.value.liveVoice ?? ""}
           onchange={(e) => void settings.set("liveVoice", e.currentTarget.value)}
         >
-          <option value="">Automatic (Kore)</option>
-          {#each LIVE_VOICES as v (v)}<option value={v}>{v}</option>{/each}
+          <option value="">Jagnar's own voice</option>
+          {#each LIVE_VOICES as v (v)}<option value={v}>Gemini voice: {v}</option>{/each}
         </select>
       </div>
       <label class="row">
