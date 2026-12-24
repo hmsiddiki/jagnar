@@ -377,7 +377,10 @@ fn connector(_url: &str) -> Option<tungstenite::Connector> {
 }
 
 /// A WebSocket to `url`, connected and shaken hands with within `limit`.
-pub(crate) fn open_ws(url: &str, limit: Duration) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, String> {
+pub(crate) fn open_ws(
+    url: &str,
+    limit: Duration,
+) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, String> {
     use std::net::ToSocketAddrs;
     let (url, pin) = split_pin(url);
     let tls = url.to_ascii_lowercase().starts_with("wss://");
