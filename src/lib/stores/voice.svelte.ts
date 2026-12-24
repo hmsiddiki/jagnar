@@ -2469,6 +2469,16 @@ class Voice {
     return callThisPc<{ text: string; count: number }>("voice_search", { query, weather, news });
   }
 
+  /** PLAN-SEARCH 4: how much of the web searches and pages read is kept on this computer. */
+  webKept(): Promise<WebKept> {
+    return callThisPc<WebKept>("web_store_info");
+  }
+
+  /** Forgets them all; answers what is left. */
+  forgetWeb(): Promise<WebKept> {
+    return callThisPc<WebKept>("web_store_clear");
+  }
+
   async respond(
     text: string,
     place: string,
@@ -3344,6 +3354,21 @@ export function namesOf(text: string): string[] {
   for (const n of text.split(/[\n,]/).map((x) => x.trim()))
     if (n && !out.some((o) => o.toLowerCase() === n.toLowerCase()) && out.length < 50) out.push(n);
   return out;
+}
+
+/** What Jagnar keeps of the web: searches, pages read, and the pages' size in bytes. */
+export interface WebKept {
+  searches: number;
+  pages: number;
+  bytes: number;
+}
+
+/** That, in words for Settings. */
+export function webKeptLine(k: WebKept): string {
+  if (!k.searches && !k.pages) return "Nothing is kept now.";
+  const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+  const mb = k.bytes / (1024 * 1024);
+  return `Kept now: ${k.searches} ${k.searches === 1 ? "search" : "searches"}, ${count(k.pages, "page")} (${mb < 0.1 ? "less than 0.1" : mb.toFixed(1)} MB).`;
 }
 
 /** What the voice is told about web search: on unless the user turned it off; then the browser is offered. */

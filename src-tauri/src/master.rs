@@ -2812,14 +2812,19 @@ impl Master {
                 // A place named for the weather: its weather is the whole answer; not known or no answer: a search.
                 let hits = match crate::web_weather::weather(&s(args, "weather")) {
                     Ok(Some(w)) => vec![w],
-                    _ => crate::voice_search::find(&provider, &s(args, "query"), b(args, "news"))?,
+                    _ => {
+                        let (query, news) = (s(args, "query"), b(args, "news"));
+                        crate::web_store::search(&self.db, &provider, &query, news, || {
+                            crate::voice_search::find(&provider, &query, news)
+                        })?
+                    }
                 };
                 let read = args["read"].as_u64().unwrap_or(0) as usize;
                 Ok(json!({
                     "text": crate::voice_search::as_text(&hits),
                     "withAddresses": crate::voice_search::with_addresses(&hits),
                     "count": hits.len(),
-                    "pages": crate::web_read::read_found(&hits, read)
+                    "pages": crate::web_read::read_found(&self.db, &hits, read)
                         .iter()
                         .map(|p| json!({"url": p.url, "title": p.title, "text": p.text}))
                         .collect::<Vec<_>>(),
@@ -2827,8 +2832,18 @@ impl Master {
             }
             // PLAN-SEARCH 3: the text of a page of the public web, a portion at a time (`from`, in characters).
             "web_read" => {
-                let page = crate::web_read::read(&s(args, "url"))?;
-                Ok(crate::web_read::portion(&page, args["from"].as_u64().unwrap_or(0) as usize))
+                let url = crate::web_read::address(&s(args, "url"))?;
+                let from = args["from"].as_u64().unwrap_or(0) as usize;
+                let page = crate::web_store::page(&self.db, &url, from > 0, || {
+                    crate::web_read::read(&url)
+                })?;
+                Ok(crate::web_read::portion(&page, from))
+            }
+            // PLAN-SEARCH 4: how much of the searches and pages is kept, and forgetting it (Settings, Voice).
+            "web_store_info" => crate::web_store::info(&self.db),
+            "web_store_clear" => {
+                crate::web_store::clear(&self.db)?;
+                crate::web_store::info(&self.db)
             }
             // PLAN-VOICE-HANDS 12: a picture from a prompt through the user's Cloudflare account, saved in the
             // project's pictures folder (chat agents through picture_make, the voice through "make a picture").

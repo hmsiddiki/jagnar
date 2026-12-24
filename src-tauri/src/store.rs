@@ -1016,6 +1016,13 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;"
         ))?;
     }
+    if version < 42 {
+        // What was searched and read on the web (PLAN-SEARCH 4).
+        conn.execute_batch(&format!(
+            "BEGIN; {} PRAGMA user_version = 42; COMMIT;",
+            crate::web_store::TABLES
+        ))?;
+    }
     Ok(())
 }
 
@@ -1087,7 +1094,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 41);
+        assert_eq!(version, 42);
         migrate(&conn).unwrap();
         let tables: i64 = conn
             .query_row(
@@ -1122,7 +1129,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 41);
+        assert_eq!(version, 42);
         let row: (String, f64, String, i64, i64, i64, f64, i64) = conn
             .query_row(
                 "SELECT approach, cost, outcome, input_tokens, output_tokens, cache_read_tokens, seconds, start_tokens

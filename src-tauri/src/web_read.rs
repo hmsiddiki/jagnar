@@ -18,7 +18,7 @@ const MOST_BYTES: u64 = 5 * 1024 * 1024;
 const MOST_TEXT: usize = 300_000;
 const PORTION: usize = 20_000;
 /// A page with less text than this and with scripts is tried in the browser.
-const THIN: usize = 250;
+pub const THIN: usize = 250;
 /// How many found pages a search may read, how much of each it gives, and how long it waits for them.
 const MOST_PAGES: usize = 3;
 const PAGE_START: usize = 4_000;
@@ -52,7 +52,11 @@ pub fn portion(page: &Page, from: usize) -> Value {
 }
 
 /// The start of the first pages a search found, read at the same time; those that fail or are slow are left out.
-pub fn read_found(hits: &[crate::voice_search::Hit], pages: usize) -> Vec<Page> {
+pub fn read_found(
+    db: &crate::store::Db,
+    hits: &[crate::voice_search::Hit],
+    pages: usize,
+) -> Vec<Page> {
     let urls: Vec<String> = hits
         .iter()
         .map(|h| h.url.clone())
@@ -62,9 +66,11 @@ pub fn read_found(hits: &[crate::voice_search::Hit], pages: usize) -> Vec<Page> 
         .collect();
     let (tx, rx) = std::sync::mpsc::channel();
     for (i, u) in urls.into_iter().enumerate() {
-        let tx = tx.clone();
+        let (tx, db) = (tx.clone(), db.clone());
         std::thread::spawn(move || {
-            if let Ok(p) = read_with(&u, &outside(), PAGES_LIMIT, false) {
+            let Ok(asked) = address(&u) else { return };
+            let read = || read_with(&u, &outside(), PAGES_LIMIT, false);
+            if let Ok(p) = crate::web_store::page(&db, &asked, false, read) {
                 let _ = tx.send((i, p));
             }
         });
@@ -169,7 +175,7 @@ fn finish(url: String, title: String, mut text: String) -> Result<Page, String> 
 }
 
 /// A web address as it is sent: http or https, with letters outside ASCII and spaces in its path escaped.
-fn address(url: &str) -> Result<String, String> {
+pub fn address(url: &str) -> Result<String, String> {
     let url = url.trim();
     let web = ["https://", "http://"].iter().any(|s| {
         url.get(..s.len())

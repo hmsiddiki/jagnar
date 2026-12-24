@@ -35,6 +35,8 @@
     type VoiceSettings,
     type VoiceThinkers,
     type VoiceKey,
+    webKeptLine,
+    type WebKept,
     type Talker,
   } from "$lib/stores/voice.svelte";
   import { TALKER_NAMES } from "$lib/voiceFallback";
@@ -85,6 +87,10 @@
   onMount(() => {
     void loadKeys();
     void voice
+      .webKept()
+      .then((k) => (webKept = k))
+      .catch(() => {});
+    void voice
       .thinkers()
       .then((t) => (thinkers = t))
       .catch(() => {});
@@ -108,6 +114,17 @@
       const t = talkerOf(v, talkHave);
       if (voice.gradeFor(t).grade === "unknown") void voice.checkStrength(t).catch(() => {});
     });
+  }
+  /** PLAN-SEARCH 4: what is kept of the web, and what went wrong when clearing it. */
+  let webKept = $state<WebKept | null>(null);
+  let webNote = $state("");
+  async function forgetWeb() {
+    webNote = "";
+    try {
+      webKept = await voice.forgetWeb();
+    } catch (e) {
+      webNote = `Not cleared: ${e}`;
+    }
   }
   // PLAN-VOICE-HANDS 7: who talks and who works.
   /** The NVIDIA key being typed (Nemotron free), and what saving it said. */
@@ -1247,6 +1264,23 @@
           </span>
         </div>
       {/if}
+      <div class="row">
+        <span>
+          <strong>Searches and pages read</strong>
+          <span class="muted">
+            Kept on this computer, so the same question or page is not fetched twice: a search up to half an hour, a
+            page up to 30 days.
+            {webKept ? webKeptLine(webKept) : ""}
+          </span>
+          {#if webNote}<span class="muted" role="status">{webNote}</span>{/if}
+        </span>
+        <button
+          type="button"
+          class="btn"
+          disabled={!webKept || (!webKept.searches && !webKept.pages)}
+          onclick={forgetWeb}>Clear</button
+        >
+      </div>
       <div class="row">
         <span>
           <strong>This computer's listener</strong>
