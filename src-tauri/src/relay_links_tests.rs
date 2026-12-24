@@ -397,3 +397,209 @@ fn a_session_moves_to_the_next_relay_when_its_relay_dies_and_no_call_is_lost_or_
     wait_for("Zorin's session ended", 10, || rm.session_ids().is_empty());
     de_server.cut_all(false);
 }
+
+/// PLAN-MULTI-RELAY 5: Zorin and the Mac, both signed in to one account, each on its own relays (relay.json's: `sg`).
+struct Two {
+    rm: Arc<RelayMaster>,
+    mac_rm: Arc<RelayMaster>,
+    project: tempfile::TempDir,
+    _dirs: (tempfile::TempDir, tempfile::TempDir),
+}
+
+fn two(zorin_list: Vec<RelayEntry>, mac_list: Vec<RelayEntry>, mac_zone: &str, sg: &str) -> Two {
+    let zorin = Arc::new(DeviceKeys::for_test());
+    let mac = Arc::new(DeviceKeys::for_test());
+    let zorin_dir = tempfile::tempdir().unwrap();
+    let mac_dir = tempfile::tempdir().unwrap();
+    trust_for(&zorin, &[("s-2", "Mac", &mac)])
+        .write(zorin_dir.path())
+        .unwrap();
+    trust_for(&mac, &[("s-1", "Zorin", &zorin)])
+        .write(mac_dir.path())
+        .unwrap();
+    let project = tempfile::Builder::new()
+        .prefix("multimarker")
+        .tempdir()
+        .unwrap();
+    let master = crate::master::Master::open(zorin_dir.path())
+        .unwrap()
+        .shared();
+    let rm = RelayMaster::open(zorin_dir.path());
+    rm.use_device_keys(zorin);
+    rm.relay_only();
+    rm.use_relays(zorin_list.clone(), Some("Asia/Dhaka"));
+    rm.configure(sg, "Zorin", false, master).unwrap();
+    let mac_master = crate::master::Master::open(mac_dir.path())
+        .unwrap()
+        .shared();
+    let mac_rm = RelayMaster::open(mac_dir.path());
+    mac_rm.use_device_keys(mac);
+    mac_rm.relay_only();
+    mac_rm.use_relays(mac_list.clone(), Some(mac_zone));
+    mac_rm.configure(sg, "Mac", false, mac_master).unwrap();
+    for e in &zorin_list {
+        wait_for("Zorin links on its relays", 15, || up(&rm, &e.name));
+    }
+    for e in &mac_list {
+        wait_for("the Mac links on its relays", 15, || up(&mac_rm, &e.name));
+    }
+    Two {
+        rm,
+        mac_rm,
+        project,
+        _dirs: (zorin_dir, mac_dir),
+    }
+}
+
+/// PLAN-MULTI-RELAY 5: the Mac (Dhaka's time zone: Bangladesh, Singapore, Germany) opens Zorin, which is not on the
+/// Bangladesh relay: that try is refused and the next is taken, so Singapore and Germany are raced; Singapore is slow
+/// (150 ms a message there), so the session is kept on Germany, carries Zorin's own relay table, and the spare one on
+/// Singapore ends quietly (one session on Zorin, one "connected"). With Germany slow instead, Singapore is kept.
+#[test]
+fn opening_keeps_the_faster_of_the_two_best_relays_the_other_device_is_on() {
+    let (sg, sg_server) = crate::relay_server::start_local_relay(PING_EVERY, SILENT).unwrap();
+    let (de, de_server) = crate::relay_server::start_local_relay(PING_EVERY, SILENT).unwrap();
+    let (bd, bd_server) = crate::relay_server::start_local_relay(PING_EVERY, SILENT).unwrap();
+    let all = vec![entry(&sg, "SG"), entry(&de, "DE"), entry(&bd, "BD")];
+    let t = two(
+        vec![entry(&sg, "SG"), entry(&de, "DE")],
+        all,
+        "Asia/Dhaka",
+        &sg,
+    );
+    assert_eq!(t.mac_rm.open_order(), [bd.clone(), sg.clone(), de.clone()]);
+    let connects = |r: &crate::relay_server::Relay| {
+        r.tap
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|t| t.contains(r#""t":"connect""#))
+            .count()
+    };
+    let bd_before = connects(&bd_server);
+
+    sg_server.delay_ms.store(150, Ordering::SeqCst);
+    let mut c = t.mac_rm.open_account_device("s-1").unwrap();
+    assert_eq!(c.relay_now().unwrap().name, "DE");
+    assert_eq!(
+        connects(&bd_server),
+        bd_before + 1,
+        "Bangladesh was not tried"
+    );
+    // Zorin's table came inside the session: its two relays, measured on its side.
+    let (table, rtt) = c.peer_table();
+    let mut names: Vec<String> = table.iter().map(|r| r.name.clone()).collect();
+    names.sort();
+    assert_eq!(names, ["DE", "SG"]);
+    assert!(
+        rtt.is_some_and(|d| d < Duration::from_millis(300)),
+        "{rtt:?}"
+    );
+    assert!(works(&mut c, 1, t.project.path()));
+    wait_for("the spare session ended on Zorin", 10, || {
+        t.rm.session_ids().len() == 1
+    });
+    let activity = t.rm.activity();
+    assert_eq!(
+        activity.iter().filter(|a| a.what == "connected").count(),
+        1,
+        "{activity:?}"
+    );
+    assert!(!activity.iter().any(|a| a.what == "disconnected"));
+    c.close();
+    wait_for("Zorin's session ended", 10, || {
+        t.rm.session_ids().is_empty()
+    });
+
+    sg_server.delay_ms.store(0, Ordering::SeqCst);
+    de_server.delay_ms.store(150, Ordering::SeqCst);
+    let mut c = t.mac_rm.open_account_device("s-1").unwrap();
+    assert_eq!(c.relay_now().unwrap().name, "SG");
+    assert!(works(&mut c, 2, t.project.path()));
+    c.close();
+    de_server.delay_ms.store(0, Ordering::SeqCst);
+}
+
+/// PLAN-MULTI-RELAY 5: the relay under a session keeps its links (its pings are answered) but loses what the session
+/// carries. A call waits past CALL_LATE, so the session asks Zorin for its table at once; that ask, which Zorin used
+/// to answer, goes unanswered too, so the relay counts as stalled and the session moves: the call is answered there,
+/// the connection never ends, and the window is told the new road (the relay's place).
+#[test]
+fn a_call_left_unanswered_moves_the_session_although_its_relay_still_answers_pings() {
+    let (sg, sg_server) = crate::relay_server::start_local_relay(PING_EVERY, SILENT).unwrap();
+    let (de, de_server) = crate::relay_server::start_local_relay(PING_EVERY, SILENT).unwrap();
+    let (bd, bd_server) = crate::relay_server::start_local_relay(PING_EVERY, SILENT).unwrap();
+    let all = vec![entry(&sg, "SG"), entry(&de, "DE"), entry(&bd, "BD")];
+    let t = two(all.clone(), all, "Europe/Berlin", &sg);
+
+    let remotes = Arc::new(crate::remote::Remotes::default());
+    let roads = Arc::new(Mutex::new(Vec::<(String, bool, Option<String>)>::new()));
+    {
+        let (roads, weak) = (roads.clone(), Arc::downgrade(&remotes));
+        remotes.set_on_road(Arc::new(move |id: &str, direct: bool| {
+            let place = weak.upgrade().and_then(|r| r.relay_place(id));
+            roads.lock().unwrap().push((id.to_string(), direct, place));
+        }));
+    }
+    let ends = Arc::new(AtomicU64::new(0));
+    let opener: crate::remote::AccountOpener = {
+        let mac_rm = t.mac_rm.clone();
+        Arc::new(move || mac_rm.open_account_device("s-1"))
+    };
+    let on_end: crate::remote::OnEnd = {
+        let ends = ends.clone();
+        Arc::new(move |_| {
+            ends.fetch_add(1, Ordering::SeqCst);
+        })
+    };
+    remotes
+        .connect(on_end, "zorin", crate::remote::Transport::Account(opener))
+        .unwrap();
+    let conn = remotes.get("zorin").unwrap();
+    let path = t.project.path().to_string_lossy().to_string();
+    let call = || conn.call("projects_add", serde_json::json!({"path": path}), None);
+    assert!(call().unwrap().to_string().contains("multimarker"));
+    let first = conn.relay_now().unwrap().name;
+    assert_eq!(
+        remotes.relay_place("zorin").as_deref(),
+        Some(first.as_str())
+    );
+    // Zorin answered an ask already (at the opening, and the first look asks again).
+    std::thread::sleep(Duration::from_secs(2));
+
+    let server = match first.as_str() {
+        "SG" => &sg_server,
+        "DE" => &de_server,
+        _ => &bd_server,
+    };
+    server.drop_data.store(true, Ordering::SeqCst);
+    let at = Instant::now();
+    let got = call();
+    let took = at.elapsed();
+    server.drop_data.store(false, Ordering::SeqCst);
+    assert!(got.unwrap().to_string().contains("multimarker"));
+    let now = conn.relay_now().unwrap().name;
+    assert_ne!(now, first, "the session did not move");
+    assert!(
+        took >= CALL_LATE && took < Duration::from_secs(20),
+        "answered after {took:?}"
+    );
+    assert_eq!(ends.load(Ordering::SeqCst), 0, "the connection ended");
+    // The window heard the road: through the relay, at the new relay's place.
+    assert!(
+        roads
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(id, direct, place)| id == "zorin"
+                && !direct
+                && place.as_deref() == Some(now.as_str())),
+        "{:?}",
+        roads.lock().unwrap()
+    );
+    assert_eq!(remotes.relay_place("zorin").as_deref(), Some(now.as_str()));
+    remotes.disconnect("zorin");
+    wait_for("Zorin's session ended", 10, || {
+        t.rm.session_ids().is_empty()
+    });
+}

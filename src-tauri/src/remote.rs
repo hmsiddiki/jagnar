@@ -32,8 +32,9 @@ pub struct Connection {
     /// sl1 S3: the direct link a relay connection's lines take while one is up (always empty for SSH and local).
     direct: crate::direct::Slot,
     /// PLAN-MULTI-RELAY 4: an account device's calls still waiting for their answer, as sent (None: not kept, any
-    /// other connection): after its session moved to another relay they are sent again.
-    unanswered: Mutex<Option<HashMap<u64, String>>>,
+    /// other connection): after its session moved to another relay they are sent again. PLAN-MULTI-RELAY 5: with
+    /// when each went, so a call left unanswered too long has the session check its road.
+    unanswered: Mutex<Option<HashMap<u64, (String, Instant)>>>,
     /// PLAN-MULTI-RELAY 4 (for step 5): the relay an account device's session is on now.
     relay: Mutex<Option<crate::relay_list::RelayEntry>>,
 }
@@ -378,7 +379,7 @@ impl Connection {
             .unwrap_or_else(|e| e.into_inner())
             .as_mut()
         {
-            kept.insert(id, msg.to_string());
+            kept.insert(id, (msg.to_string(), Instant::now()));
         }
         self.send(&msg)?;
         rx.recv()
@@ -458,12 +459,37 @@ impl Connection {
             .unwrap_or_else(|e| e.into_inner())
             .iter()
             .flatten()
-            .map(|(id, line)| (*id, line.clone()))
+            .map(|(id, (line, _))| (*id, line.clone()))
             .collect();
         again.sort();
         for (_, line) in again {
             let _ = out.send_line(&line);
         }
+    }
+
+    /// PLAN-MULTI-RELAY 5: a call has waited longer than `limit` for its answer.
+    fn call_late(&self, limit: Duration) -> bool {
+        self.unanswered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .flatten()
+            .any(|(_, (_, at))| at.elapsed() > limit)
+    }
+
+    /// PLAN-MULTI-RELAY 5: where the relay an account device's session is on stands (its place, else its name), for
+    /// the window's status line; None when it is not on a relay or goes straight over the home network.
+    pub fn relay_place(&self) -> Option<String> {
+        if crate::direct::is_up(&self.direct) {
+            return None;
+        }
+        let r = self.relay_now()?;
+        // A relay known only by its address (a paired machine's) is not named.
+        let name = (r.name != r.address).then_some(r.name);
+        [Some(r.region.place), name]
+            .into_iter()
+            .flatten()
+            .find(|s| !s.is_empty())
     }
 
     /// PLAN-MULTI-RELAY 4 (for step 5): the relay an account device's session is on now (None: not on a relay).
@@ -901,11 +927,15 @@ impl Remotes {
                     break;
                 }
                 // PLAN-MULTI-RELAY 4: an account device's session moves to a better relay when its own gets bad.
+                // PLAN-MULTI-RELAY 5: a call unanswered too long has it check its road at once; the window hears of
+                // a move (the status line names the relay).
                 if paired.is_none()
-                    && let Some(fresh) = conversation.look_road(false)
+                    && let Some(fresh) =
+                        conversation.look_road(false, c.call_late(crate::relay_client::CALL_LATE))
                 {
                     conversation = fresh;
                     c.moved(&mut conversation, &relay_out);
+                    road(conversation.is_home());
                     continue;
                 }
                 match conversation.poll_line() {
@@ -917,11 +947,12 @@ impl Remotes {
                     },
                     Ok(None) => {}
                     // PLAN-ACCOUNT-DEVICES 1: a direct link carries on; a new relay session goes underneath.
-                    Err(_) if paired.is_none() => match conversation.look_road(true) {
+                    Err(_) if paired.is_none() => match conversation.look_road(true, false) {
                         // PLAN-MULTI-RELAY 4: its relay session ended: it goes on on the next best relay.
                         Some(fresh) => {
                             conversation = fresh;
                             c.moved(&mut conversation, &relay_out);
+                            road(conversation.is_home());
                         }
                         None => break,
                     },
@@ -969,6 +1000,15 @@ impl Remotes {
     /// S3: who hears about road changes (the master's server watchers).
     pub fn set_on_road(&self, f: OnRoad) {
         *self.on_road.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+    }
+
+    /// PLAN-MULTI-RELAY 5: where the relay the connection to `id` goes through stands (None: not on a relay now).
+    pub fn relay_place(&self, id: &str) -> Option<String> {
+        self.map
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .and_then(|c| c.relay_place())
     }
 
     /// S3: whether the connection to `id` goes straight over the home network now (not through the relay).

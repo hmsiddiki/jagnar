@@ -283,3 +283,64 @@ fn a_clearly_slow_relay_is_left_after_a_sustained_spell_only() {
     }
     assert_eq!(moved.as_deref(), Some("wss://bd"));
 }
+
+fn peer_row(address: &str, up: bool, score: Option<u64>) -> Row {
+    Row {
+        address: address.into(),
+        up,
+        score_ms: score,
+        ..Default::default()
+    }
+}
+
+/// PLAN-MULTI-RELAY 5: both sides' measurements pick the relay: here Singapore is the best for this device alone, but
+/// the other device is far from it, so Germany (good for both) comes first; a relay the other device is not on comes
+/// after every usable one, and a stall moves there only when nothing else is left. No table: this device's alone.
+#[test]
+fn both_sides_tables_are_combined_and_a_relay_the_other_device_is_not_on_comes_last() {
+    let t0 = Instant::now();
+    let mut t = three(t0);
+    for i in 0..4 {
+        ping(&mut t, t0 + secs(i), Some(60), Some(20), Some(90));
+    }
+    let now = t0 + secs(4);
+    let mut c = Chooser::new("wss://sg");
+    assert_eq!(c.order(&t, now), t.order(now), "no table: the same order");
+    assert_eq!(c.order(&t, now)[0], "wss://sg");
+
+    // The other device: Germany 30 ms, Singapore 400 ms, not on Bangladesh.
+    c.set_peer(vec![
+        peer_row("wss://de/", true, Some(30)),
+        peer_row("wss://sg", true, Some(400)),
+        peer_row("wss://bd", false, Some(10)),
+    ]);
+    assert_eq!(c.score_both(&t, "wss://de", now), Some(ms(120)));
+    assert_eq!(c.score_both(&t, "wss://sg", now), Some(ms(420)));
+    assert!(!c.peer_there("wss://bd"));
+    assert_eq!(c.order(&t, now), ["wss://de", "wss://sg", "wss://bd"]);
+    // Singapore is clearly slow for the pair (420 > 2 x 120 + 150): left after the sustained spell for Germany.
+    assert_eq!(c.next(&t, now, false), None);
+    assert_eq!(
+        c.next(&t, now + SLOW_FOR, false),
+        Some("wss://de".to_string())
+    );
+
+    // A relay the other device has no score for counts as its worst known one.
+    let mut d = Chooser::new("wss://de");
+    d.set_peer(vec![
+        peer_row("wss://de", true, Some(30)),
+        peer_row("wss://sg", true, None),
+    ]);
+    assert_eq!(d.score_both(&t, "wss://sg", now), Some(ms(50)));
+
+    // On Germany, which stalls: Singapore (the other device is there) before Bangladesh (it is not).
+    let mut e = Chooser::new("wss://de");
+    e.set_peer(vec![
+        peer_row("wss://de", true, Some(30)),
+        peer_row("wss://sg", true, Some(400)),
+    ]);
+    assert_eq!(e.next(&t, now, true), Some("wss://sg".to_string()));
+    // Singapore down too: Bangladesh is all that is left, so it is tried (the other device's table may be behind).
+    t.set_up("wss://sg", false, now);
+    assert_eq!(e.next(&t, now, true), Some("wss://bd".to_string()));
+}

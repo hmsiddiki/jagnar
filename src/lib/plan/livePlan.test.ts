@@ -11,6 +11,7 @@ import {
   POLL_MIN_MS,
   SOON_MS,
   machineRoad,
+  roadText,
   nextPollWait,
   planFiles,
   planPoll,
@@ -94,6 +95,16 @@ describe("how the machine on screen is reached", () => {
     expect(machineRoad(true, { state: "on" })).toBe("relay");
     expect(machineRoad(true, { state: "connecting" })).toBe("");
     expect(machineRoad(false, { state: "on", direct: true })).toBe("");
+  });
+
+  it("names the relay's place in the status line, following a move (PLAN-MULTI-RELAY 5)", () => {
+    expect(roadText(true, { state: "on", direct: true, relay: "Bangladesh" })).toBe("direct");
+    expect(roadText(true, { state: "on", relay: "Bangladesh" })).toBe("via relay (Bangladesh)");
+    expect(roadText(true, { state: "on", relay: "Germany" })).toBe("via relay (Germany)");
+    // An older master tells no relay.
+    expect(roadText(true, { state: "on" })).toBe("via relay");
+    expect(roadText(true, { state: "connecting", relay: "Germany" })).toBe("");
+    expect(roadText(false, { state: "on", relay: "Germany" })).toBe("");
   });
 });
 

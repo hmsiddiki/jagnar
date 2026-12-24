@@ -278,7 +278,9 @@ impl Master {
                 // Its hello is not in yet (finding n3): it is still connecting, not on with nothing known of it.
                 (Some(info), _) if info.is_null() => json!({"state": "connecting"}),
                 (Some(info), _) => {
-                    json!({"state": "on", "info": info, "direct": self.remotes.is_direct(&id)})
+                    // PLAN-MULTI-RELAY 5: and where the relay it goes through stands.
+                    json!({"state": "on", "info": info, "direct": self.remotes.is_direct(&id),
+                        "relay": self.remotes.relay_place(&id)})
                 }
                 (None, Some(e)) => json!({"state": "error", "error": e}),
                 (None, None) => json!({"state": "off"}),
@@ -386,11 +388,13 @@ impl Master {
             return Err("A server needs an id.".into());
         }
         // S3: the window hears when a connection moves to a direct link at home and back to the relay.
+        // PLAN-MULTI-RELAY 5: also when it moves to another relay (named by its place).
         let watcher = self.me.get().cloned().unwrap_or_default();
         self.remotes
             .set_on_road(Arc::new(move |id: &str, direct: bool| {
                 if let Some(m) = watcher.upgrade() {
-                    m.servers_changed(json!({"road": id, "direct": direct}));
+                    let relay = m.remotes.relay_place(id);
+                    m.servers_changed(json!({"road": id, "direct": direct, "relay": relay}));
                 }
             }));
         let result = transport_for(server, &self.relay).and_then(|transport| {

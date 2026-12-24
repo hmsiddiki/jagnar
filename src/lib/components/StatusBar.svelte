@@ -34,7 +34,7 @@
   import { remoteAccess, usersText } from "$lib/stores/remoteAccess.svelte";
   import { shownPlace } from "$lib/remote";
   import { relayRoad } from "$lib/machineNames";
-  import { machineRoad } from "$lib/plan/livePlan";
+  import { roadText } from "$lib/plan/livePlan";
   import MonitorSmartphone from "@lucide/svelte/icons/monitor-smartphone";
 
   let menu = $state(false);
@@ -94,7 +94,8 @@
   /** The paired machine on screen, shown in its colour so it is never mistaken for This PC (which stays plain). */
   let shownMaster = $derived(projects.machine ? masters.find(projects.machine) : undefined);
   /** PLAN-LIVE-VIEW step 5: how the machine on screen is reached now (a paired one: directly, or by the relay). */
-  let shownRoad = $derived(shownMaster ? machineRoad(!!shownMaster.relay, masters.statusOf(shownMaster.id)) : "");
+  // PLAN-MULTI-RELAY 5: "direct", or "via relay (<place>)", following a move to another relay live.
+  let shownRoad = $derived(shownMaster ? roadText(!!shownMaster.relay, masters.statusOf(shownMaster.id)) : "");
   let connected = $derived(masters.list.filter((m) => masters.statusOf(m.id).state === "on").length);
   let serverProblem = $derived(masters.list.some((m) => masters.statusOf(m.id).state === "error"));
   let diskOn = $derived(settings.value.memoryDisk.mode !== "off");
@@ -169,7 +170,9 @@
     <button
       type="button"
       class="item machine"
-      title="On screen: {displayName(shownMaster)}{shownRoad ? `, reached ${relayRoad(shownRoad === 'direct')}` : ''}"
+      title="On screen: {displayName(shownMaster)}{shownRoad
+        ? `, reached ${shownRoad === 'direct' ? relayRoad(true) : shownRoad}`
+        : ''}"
       onclick={() => show("servers")}
     >
       <span class="swatch" style:background={shownMaster.color ?? "var(--qx-text-muted)"}></span>

@@ -71,6 +71,8 @@ export interface MasterStatus {
   twin?: string;
   /** sl1 S3: its calls go straight over the home network now (the relay only when that link drops). */
   direct?: boolean;
+  /** PLAN-MULTI-RELAY 5: where the relay its calls go through stands ("Bangladesh"); missing from older masters. */
+  relay?: string;
 }
 
 /** What a master says on its `remote_watch` stream when one of its servers comes or goes. */
@@ -83,6 +85,8 @@ export interface WatchEvent {
   /** S3: this server's connection moved to a direct link (direct) or back to the relay. */
   road?: string;
   direct?: boolean;
+  /** PLAN-MULTI-RELAY 5: the relay it goes through now (its place), when not direct. */
+  relay?: string | null;
   /** PLAN-ACCOUNT-DEVICES 5 (This PC's master only): your devices' list changed. */
   accountDevices?: AccountDevice[];
   /** PLAN-ACCOUNT-DEVICES 9: this entry changed how it is reached (a pairing moved over to your account's device keys). */
@@ -236,7 +240,7 @@ class MastersStore {
   /** One of a followed master's servers came or went. */
   async #watched(parent: string, e: WatchEvent): Promise<void> {
     if (this.statusOf(parent).state !== "on") return;
-    if (e.road) return this.#road(`${parent}/${e.road}`, !!e.direct);
+    if (e.road) return this.#road(`${parent}/${e.road}`, !!e.direct, e.relay ?? undefined);
     if (e.connected && e.info) {
       await this.#readNested(parent).catch(() => {});
       const key = `${parent}/${e.connected}`;
@@ -352,7 +356,8 @@ class MastersStore {
   }
 
   #set(id: string, s: MasterStatus) {
-    if (s.state === "on" && s.direct === undefined && this.#roads.has(id)) s = { ...s, direct: this.#roads.get(id) };
+    const road = this.#roads.get(id);
+    if (s.state === "on" && s.direct === undefined && road) s = { ...s, direct: road.direct, relay: road.relay };
     if (s.state === "off" || s.state === "error") this.#roads.delete(id);
     const was = this.status[id]?.state;
     this.status = { ...this.status, [id]: s };
@@ -621,11 +626,13 @@ class MastersStore {
   }
 
   /** S3: a connected machine's road changed (direct at home, or the relay again). */
-  #road(key: string, direct: boolean): void {
+  #road(key: string, direct: boolean, relay?: string): void {
     // Kept also when it comes before this window marks the machine connected (the link is up a moment after hello).
-    this.#roads.set(key, direct);
+    this.#roads.set(key, { direct, relay });
     const now = this.statusOf(key);
-    if (now.state === "on" && !!now.direct !== direct) this.#set(key, { ...now, direct });
+    // PLAN-MULTI-RELAY 5: a move to another relay is news too (the status line names it).
+    if (now.state === "on" && (!!now.direct !== direct || now.relay !== relay))
+      this.#set(key, { ...now, direct, relay });
   }
 
   /**
@@ -644,19 +651,20 @@ class MastersStore {
         ? await callMaster<Record<string, MasterStatus>>(parent, "remote_states", {})
         : await callThisPc<Record<string, MasterStatus>>("remote_states", {});
       const st = states?.[parent ? key.slice(parent.length + 1) : key];
-      if (st?.state === "on" && typeof st.direct === "boolean" && !this.#roads.has(key)) this.#road(key, st.direct);
+      if (st?.state === "on" && typeof st.direct === "boolean" && !this.#roads.has(key))
+        this.#road(key, st.direct, st.relay ?? undefined);
     } catch {
       // An older master without remote_states: road news still comes as events.
     }
   }
 
   /** S3: each machine's last road news, for a connection this window marks "on" after the news came. */
-  #roads = new Map<string, boolean>();
+  #roads = new Map<string, { direct: boolean; relay?: string }>();
 
   /** One of This PC's servers came or went, as This PC's master says. */
   async #thisPcWatched(e: WatchEvent): Promise<void> {
     if (e.accountDevices) return accountDevices.set(e.accountDevices);
-    if (e.road) return this.#road(e.road, !!e.direct);
+    if (e.road) return this.#road(e.road, !!e.direct, e.relay ?? undefined);
     // The same machine, reached another way: the window's copy of the entry is read again, so a connect from here
     // asks for the new road (the old pairing's key is gone).
     if (e.changed) return this.load();

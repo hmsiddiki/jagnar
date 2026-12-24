@@ -1028,6 +1028,9 @@ pub struct Conversation {
     /// PLAN-MULTI-RELAY 4: how an account session this device opened moves to another relay (relay_links.rs).
     #[cfg(not(phone_core))]
     road: Option<Box<links::Road>>,
+    /// PLAN-MULTI-RELAY 5: what the other device told about its relays, and the ask for it under way.
+    #[cfg(not(phone_core))]
+    ends: links::Ends,
 }
 
 /// PLAN-ACCOUNT-DEVICES 11: what a session cut off by a sign-out answers.
@@ -1128,6 +1131,8 @@ impl Conversation {
             cut: Arc::default(),
             #[cfg(not(phone_core))]
             road: None,
+            #[cfg(not(phone_core))]
+            ends: Default::default(),
         }
     }
 
@@ -1152,6 +1157,7 @@ impl Conversation {
             early: Default::default(),
             cut: Arc::default(),
             road: None,
+            ends: Default::default(),
         })
     }
 
@@ -1213,7 +1219,14 @@ impl Conversation {
                 Duration::ZERO
             };
             match home.recv_timeout(wait) {
-                Ok(line) => return Ok(Some(String::from_utf8_lossy(&line).to_string())),
+                Ok(line) => {
+                    let line = String::from_utf8_lossy(&line).to_string();
+                    #[cfg(not(phone_core))]
+                    if self.took_relays(&line) {
+                        return Ok(None);
+                    }
+                    return Ok(Some(line));
+                }
                 Err(Wait::Disconnected) => {
                     self.home = None;
                     if self.link.is_none() {
@@ -1260,7 +1273,13 @@ impl Conversation {
                     self.packing.store(true, Ordering::SeqCst);
                     return Ok(None);
                 }
-                Ok(Some(String::from_utf8_lossy(&unpack(line)?).to_string()))
+                let line = String::from_utf8_lossy(&unpack(line)?).to_string();
+                // PLAN-MULTI-RELAY 5: the other device's relay table, asked for by this side, is kept here.
+                #[cfg(not(phone_core))]
+                if self.took_relays(&line) {
+                    return Ok(None);
+                }
+                Ok(Some(line))
             }
             Some(Msg::Close { session }) if session == self.session => {
                 Err("The other computer ended the connection.".into())
@@ -1420,7 +1439,8 @@ pub fn open_account_device(
     open_account_device_on(dir, &[relay.to_string()], keys, device)
 }
 
-/// PLAN-MULTI-RELAY 3: the same through the first of `relays` the device answers on (in their order).
+/// PLAN-MULTI-RELAY 3: the same through `relays` (best first). PLAN-MULTI-RELAY 5: it opens on the first two the
+/// device answers on and keeps the one whose round trip through the other device is faster.
 #[cfg(not(phone_core))]
 pub fn open_account_device_on(
     dir: &Path,
@@ -1441,17 +1461,10 @@ pub fn open_account_device_on(
             return Conversation::at_home(slot, lines, session);
         }
     }
-    let mut last = "There is no relay to reach that device through.".to_string();
-    for relay in relays {
-        match open_account_session(relay, keys, &sign, &known.seal) {
-            Ok(mut c) => {
-                c.take_home_road(keys, &sign, &known.seal);
-                return Ok(c);
-            }
-            Err(e) => last = e,
-        }
-    }
-    Err(last)
+    // PLAN-MULTI-RELAY 5: the best two relays the device is on, the faster round trip kept.
+    let mut c = links::open_on_best(relays, keys, &sign, &known.seal)?;
+    c.take_home_road(keys, &sign, &known.seal);
+    Ok(c)
 }
 
 #[cfg(not(phone_core))]
@@ -1647,6 +1660,12 @@ pub const RESUME: &str = "\u{2}resume ";
 /// PLAN-MULTI-RELAY 4: the app's last line in a session it closes on purpose (not JSON: an older core leaves it).
 pub const BYE: &str = "\u{2}bye";
 pub const RESUMED: &str = "\u{2}resumed";
+/// PLAN-MULTI-RELAY 5: the app asks the other device for its measured relay table with this line alone; the answer is
+/// this, a space and the table (JSON rows, relay_quality::Row). Not JSON either: an older core leaves the ask.
+pub const RELAYS: &str = "\u{2}relays";
+/// PLAN-MULTI-RELAY 5: the app's last line in a session it opened beside another and did not keep (the other relay
+/// was faster): it ends at once and quietly.
+pub const SPARE: &str = "\u{2}spare";
 
 #[cfg(not(phone_core))]
 /// The relay road under a live session: its relay session id, the key state it is sealed with, where its messages go
@@ -3043,6 +3062,22 @@ impl RelayMaster {
                             });
                         }
                     }
+                    // PLAN-MULTI-RELAY 5: the app asks what this device measured about its relays (both sides count).
+                    Ok(Some(line)) if line == RELAYS.as_bytes() => {
+                        let out = live.out.clone();
+                        drop(i);
+                        let _ = out
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .write_all(format!("{}\n", self.relays_line()).as_bytes());
+                    }
+                    // PLAN-MULTI-RELAY 5: a session opened beside another and not kept: it ends quietly.
+                    Ok(Some(line)) if line == SPARE.as_bytes() => {
+                        if let Some(l) = i.sessions.remove(&session) {
+                            let device = l.end();
+                            links::unlog_connected(&mut i, &device);
+                        }
+                    }
                     // PLAN-MULTI-RELAY 4: the app closed the session on purpose: it ends now (no waiting for a move).
                     Ok(Some(line)) if line == BYE.as_bytes() => {
                         if let Some(l) = i.sessions.remove(&session) {
@@ -3625,6 +3660,8 @@ const QUIET: [&str; 6] = [
 #[cfg(not(phone_core))]
 #[path = "relay_links.rs"]
 mod links;
+#[cfg(not(phone_core))]
+pub use links::CALL_LATE;
 
 /// The tests run the master end too (phone_core: the phone's core compiles this file without the master).
 #[cfg(all(test, not(phone_core)))]

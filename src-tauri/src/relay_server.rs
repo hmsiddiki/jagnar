@@ -184,6 +184,12 @@ pub struct Relay {
     /// Tests: every text message the relay was handed, as it came (to show it never holds anything readable).
     #[cfg(test)]
     pub tap: Mutex<Vec<String>>,
+    /// Tests (PLAN-MULTI-RELAY 5): each message waits this long here before it goes on (a far relay), and session
+    /// data is dropped (a relay that keeps its links but loses what they carry).
+    #[cfg(test)]
+    pub delay_ms: AtomicU64,
+    #[cfg(test)]
+    pub drop_data: AtomicBool,
 }
 
 /// Mobile step 11: a phone's push token as a master hands it on: plain token characters, of a sane length.
@@ -247,6 +253,10 @@ impl Relay {
             pusher: Mutex::new(None),
             #[cfg(test)]
             tap: Mutex::default(),
+            #[cfg(test)]
+            delay_ms: AtomicU64::new(0),
+            #[cfg(test)]
+            drop_data: AtomicBool::new(false),
         })
     }
 
@@ -792,7 +802,21 @@ impl Relay {
                             if let Some(at) = self.charge(me, &msg, &master_of) {
                                 tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await;
                             }
-                            self.handle(me, msg, &mut master_of);
+                            #[cfg(test)]
+                            let msg = {
+                                let d = self.delay_ms.load(Ordering::SeqCst);
+                                if d > 0 {
+                                    tokio::time::sleep(Duration::from_millis(d)).await;
+                                }
+                                let dropped = self.drop_data.load(Ordering::SeqCst)
+                                    && matches!(msg, Msg::Data { .. });
+                                (!dropped).then_some(msg)
+                            };
+                            #[cfg(not(test))]
+                            let msg = Some(msg);
+                            if let Some(msg) = msg {
+                                self.handle(me, msg, &mut master_of);
+                            }
                         }
                     }
                     Some(Ok(Message::Close(frame))) => break closed_why(frame),

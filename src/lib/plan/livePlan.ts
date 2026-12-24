@@ -34,6 +34,16 @@ export function machineRoad(byRelay: boolean, status: MasterStatus): "" | "direc
   return status.direct ? "direct" : "relay";
 }
 
+/**
+ * PLAN-MULTI-RELAY 5: the status line's road for the machine on screen: "direct", "via relay (Bangladesh)" (the
+ * relay's place, when the master tells it), "via relay", or "" (not reached by relay, or not on).
+ */
+export function roadText(byRelay: boolean, status: MasterStatus): string {
+  const road = machineRoad(byRelay, status);
+  if (road !== "relay") return road;
+  return status.relay ? `via relay (${status.relay})` : "via relay";
+}
+
 /** Whether a note of the folder watch is about the open plan file of this project (or too many changes to list). */
 export function touchesPlan(
   last: { projectId: string; paths: string[]; all: boolean },

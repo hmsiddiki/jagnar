@@ -248,6 +248,21 @@ describe("This PC's servers are held by This PC's master", () => {
     expect(masters.statusOf("vps").direct).toBeUndefined();
   });
 
+  it("follows a move to another relay: the road names the relay's place (PLAN-MULTI-RELAY 5)", async () => {
+    await masters.followThisPc();
+    await masters.connect(vps);
+    thisPcWatch!({ road: "vps", direct: false, relay: "Germany" });
+    await flush();
+    expect(masters.statusOf("vps")).toMatchObject({ state: "on", direct: false, relay: "Germany" });
+    thisPcWatch!({ road: "vps", direct: false, relay: "Bangladesh" });
+    await flush();
+    expect(masters.statusOf("vps").relay).toBe("Bangladesh");
+    // Back home: direct, no relay named.
+    thisPcWatch!({ road: "vps", direct: true, relay: null });
+    await flush();
+    expect(masters.statusOf("vps")).toMatchObject({ direct: true, relay: undefined });
+  });
+
   it("This PC's own link ended: the servers its master held go with why, the window's own stay", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout"] });
     try {

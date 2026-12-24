@@ -12,7 +12,7 @@
 //! argument (the tests run a fake clock); relay_client.rs and relay_links.rs do the pinging and the moving.
 
 use crate::relay_list::{RelayEntry, same_key};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -91,9 +91,10 @@ struct Measured {
     probed: Option<Instant>,
 }
 
-/// One relay's line in the measured table (step 5 and the status show it).
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+/// One relay's line in the measured table (step 5 and the status show it). PLAN-MULTI-RELAY 5: the other device of a
+/// session tells its own table inside the session (`RELAYS`), so it is read back too (fields it lacks stay empty).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Row {
     pub address: String,
     pub name: String,
@@ -310,6 +311,8 @@ pub struct Chooser {
     current: String,
     /// Since when its relay has been clearly slower than the best.
     slow_since: Option<Instant>,
+    /// PLAN-MULTI-RELAY 5: the other device's measured table (empty: not known, not told yet, or an older device).
+    peer: Vec<Row>,
 }
 
 impl Chooser {
@@ -317,7 +320,63 @@ impl Chooser {
         Self {
             current: current.to_string(),
             slow_since: None,
+            peer: Vec::new(),
         }
+    }
+
+    /// PLAN-MULTI-RELAY 5: what the other device measured about its relays (empty: nothing known).
+    pub fn set_peer(&mut self, rows: Vec<Row>) {
+        self.peer = rows;
+    }
+
+    fn peer_row(&self, address: &str) -> Option<&Row> {
+        let key = same_key(address);
+        self.peer.iter().find(|r| same_key(&r.address) == key)
+    }
+
+    /// Whether the other device is on `address`, as its table tells (no table: taken as there).
+    pub fn peer_there(&self, address: &str) -> bool {
+        self.peer.is_empty() || self.peer_row(address).is_some_and(|r| r.up)
+    }
+
+    /// Both sides' score for `address`: this device's own plus the other device's there (the lines go app to relay
+    /// to the other device, so both halves count). A relay the other device has no score for yet counts as its worst
+    /// known one; no table at all adds nothing. None until this device has a score of its own.
+    pub fn score_both(&self, t: &Table, address: &str, now: Instant) -> Option<Duration> {
+        let own = t.score_of(address, now)?;
+        let worst = self.peer.iter().filter_map(|r| r.score_ms).max();
+        let theirs = self
+            .peer_row(address)
+            .and_then(|r| r.score_ms)
+            .or(worst)
+            .map(Duration::from_millis)
+            .unwrap_or_default();
+        Some(own + theirs)
+    }
+
+    /// The relays best first for this session: as `Table::order`, by both sides' score; a relay the other device is
+    /// not on comes after the usable ones (before the stalled and down ones, in case its table is behind).
+    pub fn order(&self, t: &Table, now: Instant) -> Vec<String> {
+        let mut keyed: Vec<(u8, u128, usize, String)> = t
+            .order(now)
+            .into_iter()
+            .enumerate()
+            .map(|(i, a)| {
+                let (rank, bucket) = if t.stalled(&a, now) {
+                    (3, 0)
+                } else if !self.peer_there(&a) {
+                    (2, 0)
+                } else {
+                    match self.score_both(t, &a, now) {
+                        Some(s) => (0, s.as_millis() / CLOSE.as_millis()),
+                        None => (1, 0),
+                    }
+                };
+                (rank, bucket, i, a)
+            })
+            .collect();
+        keyed.sort();
+        keyed.into_iter().map(|(_, _, _, a)| a).collect()
     }
 
     /// The relay the session is on.
@@ -327,19 +386,27 @@ impl Chooser {
 
     /// Where the session should move now (None: it stays). `stalled`: the session itself found its relay stalled
     /// (its own ping went unanswered, or its relay session ended).
+    /// PLAN-MULTI-RELAY 5: both sides' measurements count (`set_peer`), and a relay the other device is not on is
+    /// taken only when nothing else is left.
     pub fn next(&mut self, t: &Table, now: Instant, stalled: bool) -> Option<String> {
         let cur = same_key(&self.current);
-        let order = t.order(now);
+        let order = self.order(t, now);
         let usable = |a: &&String| same_key(a) != cur && !t.stalled(a, now);
         if stalled || t.stalled(&self.current, now) {
             return order.iter().find(usable).cloned();
         }
-        let Some(best) = t.preferred(now).filter(|b| same_key(b) != cur) else {
+        let Some(best) = order
+            .into_iter()
+            .next()
+            .filter(|b| same_key(b) != cur && !t.stalled(b, now) && self.peer_there(b))
+        else {
             self.slow_since = None;
             return None;
         };
-        if let (Some(c), Some(b)) = (t.score_of(&self.current, now), t.score_of(&best, now))
-            && clearly_slow(c, b)
+        if let (Some(c), Some(b)) = (
+            self.score_both(t, &self.current, now),
+            self.score_both(t, &best, now),
+        ) && clearly_slow(c, b)
         {
             let since = *self.slow_since.get_or_insert(now);
             if now.saturating_duration_since(since) >= SLOW_FOR {
