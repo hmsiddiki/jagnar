@@ -31,7 +31,8 @@ If Jagnar cannot reach it, open the port in your hosting panel's or cloud provid
 
 ## Update, remove
 
-- Update: unpack a newer kit and run `sudo ./setup.sh` again. The address stays the same.
+- Update: unpack a newer kit and run `sudo ./setup.sh` again. The options you gave before are kept, so the address
+  stays the same. To change one, give it again.
 - Remove: `sudo ./setup.sh --remove` (the data and certificate are kept, so setting up again gives the same address),
   or `--remove --purge` to remove everything.
 - Log: `journalctl -u jagnar-relay`.

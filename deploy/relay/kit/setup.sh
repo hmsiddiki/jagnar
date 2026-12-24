@@ -8,8 +8,9 @@
 #   sudo ./setup.sh --cap-per-day 2048    a daily share per computer in MB (slowed after it); none by default
 #   sudo ./setup.sh --remove [--purge]    stop and remove it (--purge also removes its data and user)
 #
-# Run it again with a newer jagnar-relay beside it to update; the address stays the same. Nothing else on the server
-# is touched: no web server, no port 80 or 443, no domain.
+# Run it again with a newer jagnar-relay beside it to update; the options given before are kept (in
+# /etc/jagnar-relay.conf), so the address stays the same. Nothing else on the server is touched: no web server, no
+# port 80 or 443, no domain.
 set -eu
 
 NAME=jagnar-relay
@@ -18,9 +19,12 @@ BIN=/usr/local/bin/$NAME
 UNIT=/etc/systemd/system/$NAME.service
 CERT_UNIT=/etc/systemd/system/$NAME-cert.service
 CERT_PATH=/etc/systemd/system/$NAME-cert.path
+CONF=/etc/$NAME.conf
 HERE=$(cd "$(dirname "$0")" && pwd)
 
-HOST="" PORT=47443 CERT="" KEY="" CAP="" REMOVE=0 PURGE=0
+# Unset = not given now, so what an earlier setup was given applies.
+unset HOST PORT CERT KEY CAP
+REMOVE=0 PURGE=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --host) HOST=${2:-}; shift 2 ;;
@@ -30,7 +34,7 @@ while [ $# -gt 0 ]; do
     --cap-per-day) CAP=${2:-}; shift 2 ;;
     --remove) REMOVE=1; shift ;;
     --purge) PURGE=1; shift ;;
-    -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $1 (see ./setup.sh --help)"; exit 1 ;;
   esac
 done
@@ -70,7 +74,7 @@ if [ "$REMOVE" = 1 ]; then
   systemctl daemon-reload
   [ -n "$OLD" ] && firewall_close "$OLD"
   if [ "$PURGE" = 1 ]; then
-    rm -rf "$DATA"
+    rm -rf "$DATA" "$CONF"
     id "$NAME" >/dev/null 2>&1 && userdel "$NAME" 2>/dev/null || true
     echo "The relay is removed, with its data and its certificate (its address will not work again)."
   else
@@ -78,6 +82,16 @@ if [ "$REMOVE" = 1 ]; then
   fi
   exit 0
 fi
+
+# The options of the setup before (read as plain text, never run).
+saved() { sed -n "s/^$1=//p" "$CONF" 2>/dev/null | head -n 1; }
+HOST=${HOST-$(saved HOST)}
+PORT=${PORT-$(saved PORT)}
+CERT=${CERT-$(saved CERT)}
+KEY=${KEY-$(saved KEY)}
+CAP=${CAP-$(saved CAP)}
+PORT=${PORT:-$(installed_port)}
+PORT=${PORT:-47443}
 
 [ -x "$HERE/$NAME" ] || stop "$NAME is not beside this script (unpack the whole kit and run it from there)."
 case "$PORT" in ''|*[!0-9]*) stop "--port needs a number." ;; esac
@@ -95,6 +109,8 @@ if ! systemctl is-active --quiet "$NAME" || [ "$(installed_port)" != "$PORT" ]; 
     stop "port $PORT is already in use here; pick another with --port."
   fi
 fi
+
+GIVEN_HOST=$HOST
 
 # The address devices use: given, or this server's own address from its routes (nothing is asked of anyone outside).
 is_private() {
@@ -122,6 +138,7 @@ id "$NAME" >/dev/null 2>&1 || useradd --system --home "$DATA" --shell /usr/sbin/
 install -d -o "$NAME" -g "$NAME" -m 0750 "$DATA"
 [ -f "$BIN" ] && cp -p "$BIN" "$BIN.prev"
 install -m 0755 "$HERE/$NAME" "$BIN"
+printf 'HOST=%s\nPORT=%s\nCERT=%s\nKEY=%s\nCAP=%s\n' "$GIVEN_HOST" "$PORT" "$CERT" "$KEY" "$CAP" > "$CONF"
 say "program: $BIN$( [ -f "$BIN.prev" ] && echo " (the one before kept as $NAME.prev)")"
 
 # Both IPv4 and IPv6 when the server has IPv6 ([::] takes both), else IPv4 only. (/proc files show size 0, so read it.)
