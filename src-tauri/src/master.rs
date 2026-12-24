@@ -378,6 +378,11 @@ impl Master {
         me
     }
 
+    /// PLAN-MULTI-RELAY 3: the relays this machine may use (Jagnar's own first, then the kept knowledge's list).
+    pub fn relay_list(&self) -> Vec<crate::relay_list::RelayEntry> {
+        crate::relay_list::relays(&self.db)
+    }
+
     /// O1 (f): this machine has a kept sign-in to its Jagnar account (the site is not asked: a site that cannot be
     /// reached never locks anyone out; a sign-out the site tells is forgotten here, and that ends it).
     pub fn signed_in(&self) -> bool {

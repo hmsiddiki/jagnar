@@ -1339,6 +1339,17 @@ pub fn open_account_device(
     keys: &crate::device_keys::DeviceKeys,
     device: &str,
 ) -> Result<Conversation, String> {
+    open_account_device_on(dir, &[relay.to_string()], keys, device)
+}
+
+/// PLAN-MULTI-RELAY 3: the same through the first of `relays` the device answers on (in their order).
+#[cfg(not(phone_core))]
+pub fn open_account_device_on(
+    dir: &Path,
+    relays: &[String],
+    keys: &crate::device_keys::DeviceKeys,
+    device: &str,
+) -> Result<Conversation, String> {
     let trust = crate::device_trust::Trust::read(dir);
     if trust.uid.is_empty() || trust.me != keys.public().sign_key {
         return Err("This device is not signed in to a Jagnar account yet.".into());
@@ -1352,9 +1363,17 @@ pub fn open_account_device(
             return Conversation::at_home(slot, lines, session);
         }
     }
-    let mut c = open_account_session(relay, keys, &sign, &known.seal)?;
-    c.take_home_road(keys, &sign, &known.seal);
-    Ok(c)
+    let mut last = "There is no relay to reach that device through.".to_string();
+    for relay in relays {
+        match open_account_session(relay, keys, &sign, &known.seal) {
+            Ok(mut c) => {
+                c.take_home_road(keys, &sign, &known.seal);
+                return Ok(c);
+            }
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
 }
 
 #[cfg(not(phone_core))]
@@ -1642,6 +1661,12 @@ pub struct RelayMaster {
     /// at the account's list when the last one is older than the quick check (master.rs), so a device signed out
     /// while no link was open is refused at once, not served until the next five-minute look.
     freshen: Mutex<Option<Freshen>>,
+    /// PLAN-MULTI-RELAY 3: the relays this device keeps its account side open on, nearest first (relay.json's among
+    /// them, tag 0), the generation their links run for, and the list and time zone a test gave instead of the kept
+    /// knowledge's and this computer's (relay_links.rs).
+    links: Mutex<Vec<links::RelayLink>>,
+    links_for: Mutex<Option<u64>>,
+    pick: Mutex<Option<(Vec<crate::relay_list::RelayEntry>, Option<String>)>>,
 }
 
 /// PLAN-ACCOUNT-DEVICES 13: a fresh look at the account (see `RelayMaster::freshen`).
@@ -1879,10 +1904,14 @@ impl RelayMaster {
         let pairing = format!("{ACCOUNT}{peer}");
         if session != 0 {
             let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let live = i
-                .sessions
-                .get(&session)
-                .filter(|s| s.pairing == pairing && s.proof.is_none())?;
+            let fits = |s: &&LiveSession| s.pairing == pairing && s.proof.is_none();
+            // PLAN-MULTI-RELAY 3: a session on another relay's link is kept under its relay id with that link's tag.
+            let live = i.sessions.get(&session).filter(fits).or_else(|| {
+                i.sessions
+                    .iter()
+                    .find(|(id, s)| links::relay_id(**id) == Some(session) && fits(s))
+                    .map(|(_, s)| s)
+            })?;
             return Some((session, self.attach_live(live)));
         }
         let master = self
@@ -1974,6 +2003,9 @@ impl RelayMaster {
             no_account_direct: AtomicBool::new(false),
             opened: Mutex::default(),
             freshen: Mutex::default(),
+            links: Mutex::default(),
+            links_for: Mutex::default(),
+            pick: Mutex::default(),
         })
     }
 
@@ -2080,11 +2112,8 @@ impl RelayMaster {
         let keys = self
             .device_keys()
             .ok_or("This device is not signed in to a Jagnar account yet.")?;
-        let relay = {
-            let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            check_relay_url(&i.config.relay).unwrap_or_else(|_| i.config.relay.clone())
-        };
-        let c = open_account_device(self.dir(), &relay, &keys, device)?;
+        // PLAN-MULTI-RELAY 3: the first relay (nearest first) whose link is up, then the others.
+        let c = open_account_device_on(self.dir(), &self.open_order(), &keys, device)?;
         // PLAN-ACCOUNT-DEVICES 11: kept, so the other device signing out cuts it.
         if let Some((peer, _)) = crate::device_trust::Trust::read(self.dir()).peer_named(device) {
             let mut opened = self.opened.lock().unwrap_or_else(|e| e.into_inner());
@@ -2351,7 +2380,10 @@ impl RelayMaster {
         self.beat();
         self.watch(&master);
         let me = self.clone();
+        let links_master = master.clone();
         std::thread::spawn(move || me.run(generation, master));
+        // PLAN-MULTI-RELAY 3: a signed-in device keeps its account side open on its nearest relays too.
+        self.start_links(generation, &links_master);
     }
 
     /// PLAN-ACCOUNT-DEVICES 15: after each look at the account: signed in just now (remote access off), the link
@@ -2363,6 +2395,14 @@ impl RelayMaster {
         if want && !had {
             self.note("signed in to the account: linked for its devices");
             self.start(master);
+        } else if want {
+            // PLAN-MULTI-RELAY 3: signed in while remote access kept the link: the other relays join now.
+            let generation = self
+                .inner
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .generation;
+            self.start_links(generation, &master);
         } else if !want && had {
             self.linked.store(false, Ordering::SeqCst);
             {
@@ -2473,7 +2513,8 @@ impl RelayMaster {
                         }
                         i.connected = false;
                         i.error = e;
-                        relay_forgot(&mut i, |_| true)
+                        // PLAN-MULTI-RELAY 3: the sessions of the other relays' links stay.
+                        relay_forgot(&mut i, |id| links::tag_of(id) == 0)
                     };
                     for device in ended {
                         self.log(&device, "disconnected");
@@ -2834,7 +2875,10 @@ impl RelayMaster {
                         let old = std::str::from_utf8(&line[RESUME.len()..])
                             .ok()
                             .and_then(|t| t.trim().parse::<u64>().ok());
-                        let joined = old.and_then(|old| resume(&mut i, session, old));
+                        // PLAN-MULTI-RELAY 3: the old id as the app knows it, on the same relay's link.
+                        let joined = old
+                            .map(|old| links::on_link_of(session, old))
+                            .and_then(|old| resume(&mut i, session, old));
                         drop(i);
                         if let Some((device, gone)) = joined {
                             if let Some(gone) = gone {
@@ -3386,6 +3430,11 @@ const QUIET: [&str; 6] = [
     "term_resize",
     "browser_agent_view",
 ];
+
+/// PLAN-MULTI-RELAY 3: the account side on several relays at once.
+#[cfg(not(phone_core))]
+#[path = "relay_links.rs"]
+mod links;
 
 /// The tests run the master end too (phone_core: the phone's core compiles this file without the master).
 #[cfg(all(test, not(phone_core)))]

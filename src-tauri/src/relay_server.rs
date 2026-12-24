@@ -1228,13 +1228,28 @@ fn start_test_relay(
     start_test_relay_with(ping_every, silent, max_queued, None)
 }
 
+/// PLAN-MULTI-RELAY 3: a test relay on a chosen local port (one that was down comes up there later).
+pub fn start_local_at(port: u16) -> Result<(String, Arc<Relay>), String> {
+    start_test_relay_on(port, PING_EVERY, SILENT, MAX_QUEUED, None)
+}
+
 fn start_test_relay_with(
     ping_every: Duration,
     silent: Duration,
     max_queued: usize,
     cap: Option<(u64, u64)>,
 ) -> Result<(String, Arc<Relay>), String> {
-    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())?;
+    start_test_relay_on(0, ping_every, silent, max_queued, cap)
+}
+
+fn start_test_relay_on(
+    port: u16,
+    ping_every: Duration,
+    silent: Duration,
+    max_queued: usize,
+    cap: Option<(u64, u64)>,
+) -> Result<(String, Arc<Relay>), String> {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port)).map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let mut relay = Relay::new(None);
     if let Some(r) = Arc::get_mut(&mut relay) {
