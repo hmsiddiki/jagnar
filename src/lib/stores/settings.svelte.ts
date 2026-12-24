@@ -92,6 +92,9 @@ export interface Settings {
   assistantLayer: boolean;
   /** PLAN-ASSISTANT 6c: the answer to "Move to the other screen?" (asked once with 2+ monitors): "", "yes" or "no". */
   assistantOtherScreen: "" | "yes" | "no";
+  /** Live mode (PLAN-LIVE-MODE step 6): the Gemini Live voice and model ("" = Jagnar's default). */
+  liveVoice: string;
+  liveModel: string;
   /** Owner 2026-12-22: the big face becomes the floating head while other apps hide Jagnar's window, and comes back
    * when the user does: "busy" only while it talks, listens or works (or a plan runs), "always", or "off". */
   assistantAutoFloat: "busy" | "always" | "off";
@@ -315,6 +318,8 @@ const DEFAULTS: Settings = {
   readReminders: true,
   assistantLayer: true,
   assistantOtherScreen: "",
+  liveVoice: "",
+  liveModel: "",
   assistantAutoFloat: "busy",
   setupOffer: "",
   rules: {},
@@ -492,6 +497,8 @@ export function parseSettings(json: string | null): Settings {
   else if (raw.assistantTabFirst === false) s.assistantLayer = false;
   if (raw.assistantOtherScreen === "yes" || raw.assistantOtherScreen === "no")
     s.assistantOtherScreen = raw.assistantOtherScreen;
+  if (typeof raw.liveVoice === "string") s.liveVoice = raw.liveVoice;
+  if (typeof raw.liveModel === "string") s.liveModel = raw.liveModel.trim();
   if (raw.assistantAutoFloat === "always" || raw.assistantAutoFloat === "off" || raw.assistantAutoFloat === "busy")
     s.assistantAutoFloat = raw.assistantAutoFloat;
   if (raw.setupOffer === "no" || raw.setupOffer === "done") s.setupOffer = raw.setupOffer;

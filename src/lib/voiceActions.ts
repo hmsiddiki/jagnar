@@ -70,6 +70,9 @@ export function actionsForVoice(): string {
         `machine:${m.id}: show the machine "${parentOf(m.id) ? masters.route(m.id) : displayName(m)}"${switcher.shown === m.id ? " (shown now)" : ""}`,
     ),
     ...ASSISTANT.map(([id, what]) => `assistant:${id}: ${what}`),
+    (voice.live?.state ?? "off") === "off"
+      ? "live:on: start live mode (watch my screen): Jagnar hears the user and watches the screen through Google Gemini Live until stopped"
+      : "live:off: stop live mode (stop watching my screen)",
     ...runLines(),
   ];
   return lines.join("\n");
@@ -149,6 +152,23 @@ export function runVoiceAction(action: string): boolean {
     if (!view) return false;
     voice.viewAsk = { view, at: Date.now() };
     return true;
+  }
+  if (kind === "live") {
+    if (arg === "on") {
+      // The first time the one-time notice shows; the user's yes there starts it.
+      // The notice is on the face: shown when hidden.
+      if (voice.live.state === "off")
+        void voice.startLive().then(() => {
+          if (voice.liveNoticeAsk) voice.viewAsk = { view: "show", at: Date.now() };
+        });
+      return true;
+    }
+    if (arg === "off") {
+      if (voice.live.state === "off" && !voice.liveNoticeAsk) return false;
+      void voice.stopLive().catch(() => {});
+      return true;
+    }
+    return false;
   }
   if (kind === "run") {
     if (arg === "pause" || arg === "stop") {

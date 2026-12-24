@@ -43,6 +43,8 @@
   import { paidAgent } from "$lib/agents/providers";
   import { automaticWords, paidModelChoices, reviewOffWarning } from "$lib/agents/paidVoice";
   import { PERSONALITIES, type Personality } from "$lib/voiceMood";
+  /** Gemini Live voices for live mode. */
+  const LIVE_VOICES = ["Kore", "Puck", "Charon", "Fenrir", "Aoede", "Leda", "Orus", "Zephyr"];
 
   // Teach it my voice: the user says "Hey Jagnar" five times (close, and from where they sit); how the listener writes
   // each one is kept, so their own way of saying the name wakes it.
@@ -498,6 +500,34 @@
           type="checkbox"
           checked={settings.value.readReminders !== false}
           onchange={(e) => void settings.set("readReminders", e.currentTarget.checked)}
+        />
+      </label>
+      <div class="row">
+        <span>
+          <strong>Live mode voice</strong>
+          <span class="muted"
+            >Live mode (the Live button on the face, or say "watch my screen") talks through Google Gemini Live with
+            your free Google AI Studio key; it hears you and sees your screen only while it is on.</span
+          >
+        </span>
+        <select
+          value={settings.value.liveVoice ?? ""}
+          onchange={(e) => void settings.set("liveVoice", e.currentTarget.value)}
+        >
+          <option value="">Automatic (Kore)</option>
+          {#each LIVE_VOICES as v (v)}<option value={v}>{v}</option>{/each}
+        </select>
+      </div>
+      <label class="row">
+        <span>
+          <strong>Live mode model</strong>
+          <span class="muted">Empty: Jagnar's default Gemini Live model.</span>
+        </span>
+        <input
+          type="text"
+          placeholder="gemini-4-live"
+          value={settings.value.liveModel ?? ""}
+          onchange={(e) => void settings.set("liveModel", e.currentTarget.value.trim())}
         />
       </label>
       <label class="row check">
