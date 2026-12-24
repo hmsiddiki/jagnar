@@ -27,7 +27,7 @@ const CHECKED: &str = "knowledge-checked";
 /// The Inbox line a taken release leaves.
 pub const INBOX_KEY: &str = "knowledge:";
 
-const PARTS: [&str; 8] = [
+const PARTS: [&str; 9] = [
     "claudeModels",
     "guides",
     "freeProviders",
@@ -35,6 +35,7 @@ const PARTS: [&str; 8] = [
     "modelNotes",
     "modelStrength",
     "paidRoles",
+    "relays",
     "responses",
 ];
 
@@ -131,6 +132,14 @@ impl Pack {
             .unwrap_or_default()
     }
 
+    /// PLAN-MULTI-RELAY 2: the relays it lists (stopped ones included; `relay_list` picks the usable ones).
+    pub fn relays(&self) -> Vec<crate::relay_list::RelayEntry> {
+        self.parts
+            .get("relays")
+            .and_then(|p| serde_json::from_value(p["items"].clone()).ok())
+            .unwrap_or_default()
+    }
+
     /// What it brings, for the Inbox line ("3 free providers, notes for 4 models, 2 smart responses").
     pub fn summary(&self) -> String {
         let n = |part: &str| {
@@ -152,6 +161,7 @@ impl Pack {
         say(n("modelStrength"), "model strength", "model strengths");
         say(n("responses"), "smart response", "smart responses");
         say(n("claudeModels"), "Claude model", "Claude models");
+        say(n("relays"), "relay", "relays");
         say(
             n("paidRoles"),
             "paid agent's voice roles",
@@ -218,8 +228,17 @@ fn check_items(part: &str, items: &[Value]) -> Result<(), String> {
             "localModels" => text(it, "name"),
             "modelNotes" | "modelStrength" => text(it, "model"),
             "paidRoles" => text(it, "agent"),
+            "relays" => text(it, "address"),
             _ => text(it, "id"),
         };
+        // PLAN-MULTI-RELAY 2: a relay is known by its address (it may carry #pin=), checked like a typed one.
+        if part == "relays" {
+            let address = crate::relay_list::check_item(it).map_err(|e| format!("{part}: {e}"))?;
+            if !ids.insert(crate::relay_list::same_key(&address)) {
+                return Err(format!("{part}: {address} appears twice."));
+            }
+            continue;
+        }
         let shown = if id.is_empty() { "(none)" } else { id };
         // PLAN-VOICE-HANDS 19: a strength row's pattern may have "*" anywhere ("gemini*pro").
         let bare = if part == "modelStrength" {

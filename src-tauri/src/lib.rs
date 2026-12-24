@@ -87,6 +87,7 @@ pub mod projects;
 pub mod read_aloud;
 pub mod relay;
 pub mod relay_client;
+pub mod relay_list;
 pub mod relay_server;
 pub mod relay_wire;
 pub mod remote;
