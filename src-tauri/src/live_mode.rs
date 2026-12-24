@@ -28,6 +28,31 @@ struct Running {
     paused: Arc<AtomicBool>,
 }
 
+/// Talking over Jagnar's speech. Gemini makes the speech faster than it is played: its turn often ends while seconds of
+/// it are still queued at the speaker, and the user's words after that are a new turn to it, with no "interrupted"
+/// (2026-12-24, Zorin: "stop" was heard and the story went on). The first words heard after its turn ended drop the
+/// speech still queued. Not before the turn ends: a late piece of the user's last words must not cut a fresh answer
+/// (while Gemini still makes the speech, its own "interrupted" stops it).
+#[derive(Default)]
+pub struct TalkOver(AtomicBool);
+
+impl TalkOver {
+    /// Speech of Jagnar's came: a turn being made.
+    pub fn speech(&self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+
+    /// Gemini's turn ended (its speech may still be playing).
+    pub fn turn_done(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    /// The user's words came: whether the speech still queued is to be dropped (once per ended turn).
+    pub fn heard(&self) -> bool {
+        self.0.swap(false, Ordering::SeqCst)
+    }
+}
+
 fn running() -> &'static Mutex<Option<Running>> {
     static RUNNING: Mutex<Option<Running>> = Mutex::new(None);
     &RUNNING
@@ -112,6 +137,7 @@ fn start_with(
     }
     let tools = Arc::new(Mutex::new(Tools::new(parts.screen)));
     let paused = Arc::new(AtomicBool::new(false));
+    let talk_over = Arc::new(TalkOver::default());
     let setup = Setup {
         model: model.to_string(),
         voice: voice_name.to_string(),
@@ -127,6 +153,7 @@ fn start_with(
     );
     let shoot = Arc::new(parts.shoot);
     let frame_every = parts.frame_every;
+    let over = talk_over.clone();
     let session = Session::start(&parts.url, parts.keys, setup, move |ev| {
         let session = on_slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
         on_event(
@@ -138,6 +165,7 @@ fn start_with(
             &frames_paused,
             &shoot,
             frame_every,
+            &over,
         );
     });
     *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(session.clone());
@@ -156,6 +184,7 @@ fn on_event(
     paused: &Arc<AtomicBool>,
     shoot: &Arc<Box<dyn Fn() -> Result<String, String> + Send + Sync>>,
     frame_every: Duration,
+    talk_over: &TalkOver,
 ) {
     match ev {
         Event::Ready { resumed } => {
@@ -173,6 +202,7 @@ fn on_event(
             }
         }
         Event::Audio(b64) => {
+            talk_over.speech();
             let _ = voice.play_pcm(&b64);
         }
         Event::Interrupted => {
@@ -182,6 +212,10 @@ fn on_event(
         Event::Heard(text) => {
             eprintln!("live: heard {} characters", text.chars().count());
             tools.lock().unwrap_or_else(|e| e.into_inner()).heard();
+            if talk_over.heard() {
+                eprintln!("live: the user talked over the speech: what was left of it is dropped");
+                let _ = voice.stop_pcm();
+            }
             voice.tell(&json!({"ev": "live_heard", "text": text}));
         }
         Event::Said(text) => {
@@ -189,6 +223,7 @@ fn on_event(
             voice.tell(&json!({"ev": "live_said", "text": text}));
         }
         Event::TurnDone => {
+            talk_over.turn_done();
             voice.tell(&json!({"ev": "live_turn"}));
         }
         Event::ToolCall { id, name, args } => {

@@ -155,3 +155,19 @@ fn a_live_session_runs_tools_and_ends() {
     assert!(has(&|e| e["ev"] == "live" && e["state"] == "off"));
     assert_eq!(state()["on"], false);
 }
+
+#[test]
+fn words_after_the_turn_ended_drop_the_queued_speech_once() {
+    let t = TalkOver::default();
+    // Words while the turn is being made: Gemini's own "interrupted" does it.
+    t.speech();
+    assert!(!t.heard());
+    // The turn ended, its speech still playing: the first words drop it, the next pieces of them do not again.
+    t.turn_done();
+    assert!(t.heard());
+    assert!(!t.heard());
+    // A new answer's speech starts the count again.
+    t.turn_done();
+    t.speech();
+    assert!(!t.heard());
+}
