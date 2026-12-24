@@ -31,6 +31,11 @@ pub struct Connection {
     pub info: Mutex<Value>,
     /// sl1 S3: the direct link a relay connection's lines take while one is up (always empty for SSH and local).
     direct: crate::direct::Slot,
+    /// PLAN-MULTI-RELAY 4: an account device's calls still waiting for their answer, as sent (None: not kept, any
+    /// other connection): after its session moved to another relay they are sent again.
+    unanswered: Mutex<Option<HashMap<u64, String>>>,
+    /// PLAN-MULTI-RELAY 4 (for step 5): the relay an account device's session is on now.
+    relay: Mutex<Option<crate::relay_list::RelayEntry>>,
 }
 
 #[derive(Default)]
@@ -366,7 +371,16 @@ impl Connection {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(id, tx);
-        self.send(&json!({"id": id, "cmd": cmd, "args": args}))?;
+        let msg = json!({"id": id, "cmd": cmd, "args": args});
+        if let Some(kept) = self
+            .unanswered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+        {
+            kept.insert(id, msg.to_string());
+        }
+        self.send(&msg)?;
         rx.recv()
             .unwrap_or_else(|_| Err("The connection to the master has ended.".into()))
     }
@@ -405,6 +419,14 @@ impl Connection {
                 streams.remove(stream);
             }
         } else if let Some(n) = msg["id"].as_u64() {
+            if let Some(kept) = self
+                .unanswered
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_mut()
+            {
+                kept.remove(&n);
+            }
             let tx = self
                 .pending
                 .lock()
@@ -420,6 +442,35 @@ impl Connection {
         }
     }
 
+    /// PLAN-MULTI-RELAY 4: an account device's session moved to another relay: what was still under way on the old
+    /// one is read first, then the calls whose answers have not come are sent again, in order (the other device runs
+    /// each call once and sends an answer it gave already again, so none is lost or answered twice).
+    fn moved(&self, conversation: &mut crate::relay_client::Conversation, relay_out: &RelayOut) {
+        *self.relay.lock().unwrap_or_else(|e| e.into_inner()) = conversation.relay_now();
+        let out = conversation.sender();
+        *relay_out.lock().unwrap_or_else(|e| e.into_inner()) = out.clone();
+        for line in conversation.take_early() {
+            self.on_line(&line);
+        }
+        let mut again: Vec<(u64, String)> = self
+            .unanswered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .flatten()
+            .map(|(id, line)| (*id, line.clone()))
+            .collect();
+        again.sort();
+        for (_, line) in again {
+            let _ = out.send_line(&line);
+        }
+    }
+
+    /// PLAN-MULTI-RELAY 4 (for step 5): the relay an account device's session is on now (None: not on a relay).
+    pub fn relay_now(&self) -> Option<crate::relay_list::RelayEntry> {
+        self.relay.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     fn ended(&self, on_end: &OnEnd, id: &str) {
         // What it streamed ends too (a language server there is told it stopped).
         self.streams
@@ -430,6 +481,14 @@ impl Connection {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+        if let Some(kept) = self
+            .unanswered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+        {
+            kept.clear();
+        }
         // Closed on purpose (disconnect, removed): nobody needs telling.
         if !self.closed.load(Ordering::SeqCst) {
             on_end(id);
@@ -727,6 +786,8 @@ impl Remotes {
             next: AtomicU64::new(0),
             info: Mutex::new(Value::Null),
             direct: Default::default(),
+            unanswered: Mutex::default(),
+            relay: Mutex::default(),
         });
         // What SSH or the master says on its error output explains a failed connection.
         std::thread::spawn(move || {
@@ -772,6 +833,8 @@ impl Remotes {
                 Some(_) => Default::default(),
                 None => conversation.direct_slot(),
             },
+            unanswered: Mutex::new(paired.is_none().then(HashMap::new)),
+            relay: Mutex::new(conversation.relay_now()),
         });
         // sl1: calls go out at once on their own thread; the reader below only reads (its wait held them before).
         let ended = Arc::new(AtomicBool::new(false));
@@ -781,6 +844,9 @@ impl Remotes {
         }
         let direct = conn.direct.clone();
         let relay_out: RelayOut = Arc::new(Mutex::new(conversation.sender()));
+        // PLAN-MULTI-RELAY 4: an account device's line that finds its relay gone is not the end: the reader moves
+        // the session to another relay and sends the unanswered calls again (or ends it when there is none).
+        let moves = paired.is_none();
         {
             let (relay_out, ended, direct) = (relay_out.clone(), ended.clone(), direct.clone());
             std::thread::spawn(move || {
@@ -792,7 +858,7 @@ impl Remotes {
                                 continue;
                             }
                             let out = relay_out.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                            if out.send_line(&line).is_err() {
+                            if out.send_line(&line).is_err() && !moves {
                                 ended.store(true, Ordering::SeqCst);
                             }
                         }
@@ -834,6 +900,14 @@ impl Remotes {
                 if ended.load(Ordering::SeqCst) {
                     break;
                 }
+                // PLAN-MULTI-RELAY 4: an account device's session moves to a better relay when its own gets bad.
+                if paired.is_none()
+                    && let Some(fresh) = conversation.look_road(false)
+                {
+                    conversation = fresh;
+                    c.moved(&mut conversation, &relay_out);
+                    continue;
+                }
                 match conversation.poll_line() {
                     Ok(Some(line)) => match (line.strip_prefix(crate::direct::OFFER), &paired) {
                         (Some(offer), Some(paired)) => {
@@ -843,6 +917,14 @@ impl Remotes {
                     },
                     Ok(None) => {}
                     // PLAN-ACCOUNT-DEVICES 1: a direct link carries on; a new relay session goes underneath.
+                    Err(_) if paired.is_none() => match conversation.look_road(true) {
+                        // PLAN-MULTI-RELAY 4: its relay session ended: it goes on on the next best relay.
+                        Some(fresh) => {
+                            conversation = fresh;
+                            c.moved(&mut conversation, &relay_out);
+                        }
+                        None => break,
+                    },
                     Err(_) => match paired
                         .as_ref()
                         .and_then(|p| under_direct(&c, &ended, p, conversation.session()))
@@ -1060,6 +1142,8 @@ mod tests {
             next: AtomicU64::new(0),
             info: Mutex::new(info),
             direct: Default::default(),
+            unanswered: Mutex::default(),
+            relay: Mutex::default(),
         })
     }
 

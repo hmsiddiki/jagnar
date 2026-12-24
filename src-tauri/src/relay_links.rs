@@ -8,10 +8,17 @@
 //! with that link's tag in bits 48..62 (relay.json's link has tag 0, home sessions have bit 63). The link's reader
 //! adds the tag, its writer takes it off again.
 //!
-//! Steps 4-5 build on `RelayLink` (its `quality` is the place for measured round trips) and `open_order`.
+//! PLAN-MULTI-RELAY 4: each link times a ping now and then (relay_quality.rs keeps the samples and orders the relays);
+//! an account session whose relay stalls or turns clearly slow moves to the next best relay (`Conversation::look_road`,
+//! the app's side), and the other device's master keeps such a session waiting a while (parked, its lines held) until
+//! it comes back on another relay (RESUME with the relay it was on). A call sent again after a move runs once (`Calls`).
+//!
+//! Step 5 builds on `RelayMaster::relay_table`, `relay_entry`, `open_order` and `Conversation::relay_now`.
 
 use super::*;
 use crate::relay_list::{RelayEntry, same_key};
+use crate::relay_quality::{Chooser, PROBE_LIMIT, Row, SESSION_PROBE};
+use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::AtomicU64;
 
 const LOW: u64 = (1 << 48) - 1;
@@ -21,6 +28,19 @@ const TAGS: u64 = 0x7fff;
 const RETRY_MAX: Duration = Duration::from_secs(60);
 /// How often a link looks whether this device is still signed in.
 const KEYS_LOOK: Duration = Duration::from_secs(5);
+/// How often a link looks at its timed ping (and sends the next when it is due).
+pub(super) const MEASURE_TICK: Duration = Duration::from_millis(500);
+/// The most an account session holds while it has no relay road (beyond it, lines are refused as before).
+pub(super) const HOLD_MAX: usize = 8 << 20;
+/// How long an account session whose relay forgot it waits to be brought onto another relay.
+pub(super) const PARK_FOR: Duration = Duration::from_secs(30);
+/// How long the app waits for the other device to take the session up on another relay.
+const MOVE_WAIT: Duration = Duration::from_secs(5);
+/// How long the app reads what was still under way on the old relay after a move.
+const DRAIN_WAIT: Duration = Duration::from_secs(2);
+/// The answers an account session keeps for calls that may be sent again (by count and by size).
+const ANSWERS_KEPT: usize = 64;
+const ANSWERS_BYTES: usize = 8 << 20;
 
 /// One relay this device keeps its account side open on.
 #[derive(Clone, Debug, PartialEq)]
@@ -34,11 +54,11 @@ pub struct RelayLink {
     /// Tries that failed since it was last up.
     pub tries: u32,
     pub error: String,
-    /// Step 4 fills it in.
+    /// What was measured (step 4).
     pub quality: Quality,
 }
 
-/// What is measured about a relay (step 4): its last round trip and the pings it dropped.
+/// What is measured about a relay (step 4): its median round trip and the pings it dropped, over the last minutes.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Quality {
     pub rtt: Option<Duration>,
@@ -135,26 +155,183 @@ impl RelayMaster {
         for l in links.iter_mut().filter(|l| l.tag == 0) {
             l.up = connected;
         }
+        let rows = self.relay_table();
+        for l in links.iter_mut() {
+            if let Some(r) = rows
+                .iter()
+                .find(|r| same_key(&r.address) == same_key(&l.entry.address))
+            {
+                l.quality = Quality {
+                    rtt: r.rtt_ms.map(Duration::from_millis),
+                    drops: r.drops,
+                };
+            }
+        }
         links
     }
 
-    /// The relays to open another account device through: the linked ones that are up, nearest first, then
-    /// relay.json's when it is not among them (step 5 picks the shared best one instead).
-    pub(super) fn open_order(&self) -> Vec<String> {
+    /// PLAN-MULTI-RELAY 4 (for step 5): the measured table of the linked relays, in the time-zone order.
+    pub fn relay_table(&self) -> Vec<Row> {
+        self.quality
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .rows(Instant::now())
+    }
+
+    /// PLAN-MULTI-RELAY 4 (for step 5): a linked relay's list entry (its name and region) by its address.
+    pub fn relay_entry(&self, address: &str) -> Option<RelayEntry> {
+        self.quality
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(address)
+    }
+
+    /// The relays to open another account device through: the linked ones that are up, best first (PLAN-MULTI-RELAY
+    /// 4: by what was measured, nearest first until then), then relay.json's when it is not among them (step 5 picks
+    /// the shared best one instead).
+    pub fn open_order(&self) -> Vec<String> {
         let primary = {
             let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             check_relay_url(&i.config.relay).unwrap_or_else(|_| i.config.relay.clone())
         };
-        let mut out: Vec<String> = self
-            .relay_links()
-            .into_iter()
-            .filter(|l| l.up)
-            .map(|l| l.entry.address)
-            .collect();
+        let links = self.relay_links();
+        let order = {
+            let now = Instant::now();
+            let mut q = self.quality.lock().unwrap_or_else(|e| e.into_inner());
+            for l in &links {
+                q.set_up(&l.entry.address, l.up, now);
+            }
+            q.order(now)
+        };
+        let up = |a: &str| {
+            links
+                .iter()
+                .any(|l| l.up && same_key(&l.entry.address) == same_key(a))
+        };
+        let mut out: Vec<String> = order.into_iter().filter(|a| up(a)).collect();
+        for l in links.iter().filter(|l| l.up) {
+            if !out
+                .iter()
+                .any(|a| same_key(a) == same_key(&l.entry.address))
+            {
+                out.push(l.entry.address.clone());
+            }
+        }
         if !out.iter().any(|a| same_key(a) == same_key(&primary)) {
             out.push(primary);
         }
         out
+    }
+
+    /// PLAN-MULTI-RELAY 4: a link's timed ping: its answer or loss is kept for `address`, and the next goes when due.
+    pub(super) fn measure(&self, link: &mut Link, address: &str, up: bool) -> Result<(), String> {
+        let now = Instant::now();
+        let probe = link.probe_result(PROBE_LIMIT);
+        let due = {
+            let mut q = self.quality.lock().unwrap_or_else(|e| e.into_inner());
+            q.set_up(address, up, now);
+            match probe {
+                Probe::Answered(rtt) => q.record(address, now, Some(rtt)),
+                Probe::Lost => q.record(address, now, None),
+                Probe::Idle | Probe::Waiting => {}
+            }
+            up && probe != Probe::Waiting && q.probe_due(address, now)
+        };
+        if due {
+            link.probe()?;
+        }
+        Ok(())
+    }
+
+    /// PLAN-MULTI-RELAY 4: the link to `address` ended.
+    pub(super) fn link_down(&self, address: &str) {
+        self.quality
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_up(address, false, Instant::now());
+    }
+
+    /// PLAN-MULTI-RELAY 4: a session's own ping on `address` (None: it went unanswered).
+    fn session_sample(&self, address: &str, rtt: Option<Duration>) {
+        self.quality
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .record(address, Instant::now(), rtt);
+    }
+
+    /// PLAN-MULTI-RELAY 4: the id the session `old` (as the relay `from` numbers it) is kept under here; None when
+    /// `from` is not one of this device's relays.
+    pub(super) fn on_relay(&self, i: &Inner, from: &str, old: u64) -> Option<u64> {
+        let primary = check_relay_url(&i.config.relay).unwrap_or_else(|_| i.config.relay.clone());
+        if same_key(from) == same_key(&primary) {
+            return Some(old);
+        }
+        let tag = self
+            .links
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|l| l.tag != 0 && same_key(&l.entry.address) == same_key(from))?
+            .tag;
+        tagged(tag, old)
+    }
+
+    /// PLAN-MULTI-RELAY 4: account sessions left waiting for a move longer than PARK_FOR end (one thread a master).
+    pub(super) fn keep_sweeping(self: &Arc<Self>) {
+        if self.sweeping.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let me = Arc::downgrade(self);
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                let Some(me) = me.upgrade() else {
+                    return;
+                };
+                let ended: Vec<String> = {
+                    let mut i = me.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    let over: Vec<u64> = i
+                        .sessions
+                        .iter()
+                        .filter(|(_, s)| {
+                            s.parked.is_some_and(|p| p.elapsed() >= PARK_FOR)
+                                && !crate::direct::is_up(&s.direct)
+                        })
+                        .map(|(id, _)| *id)
+                        .collect();
+                    over.into_iter()
+                        .filter_map(|id| i.sessions.remove(&id))
+                        .map(LiveSession::end)
+                        .collect()
+                };
+                for device in ended {
+                    me.note(&format!(
+                        "{device}: the session did not come back on another relay"
+                    ));
+                    me.log(&device, "disconnected");
+                }
+            }
+        });
+    }
+
+    /// PLAN-MULTI-RELAY 4: an account session opened by this device (on a relay, not the home network alone) learns
+    /// how to move: the relays' measurements, its keys and the other device's.
+    pub(super) fn give_road(&self, c: &mut Conversation, sign: &str, seal: &str) {
+        let (Some(link), Some(keys), Some(me)) =
+            (c.link.as_ref(), self.device_keys(), self.me.upgrade())
+        else {
+            return;
+        };
+        let relay = link.relay().to_string();
+        c.road = Some(Box::new(Road {
+            master: Arc::downgrade(&me),
+            keys,
+            sign: sign.to_string(),
+            seal: seal.to_string(),
+            chooser: Chooser::new(&relay),
+            probed: Instant::now(),
+            looked: Instant::now(),
+        }));
     }
 
     /// Links this device's account side to its chosen relays for `generation` (once per generation; a signed-out
@@ -191,6 +368,11 @@ impl RelayMaster {
             zone.as_deref(),
             crate::relay_pick::COMPUTER_RELAYS,
         );
+        // PLAN-MULTI-RELAY 4: measured in the same order (what was measured about relays kept stays).
+        self.quality
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_relays(&chosen);
         let links: Vec<RelayLink> = chosen
             .into_iter()
             .map(|entry| RelayLink {
@@ -312,12 +494,25 @@ impl RelayMaster {
             })
         };
         let mut looked = Instant::now();
+        let mut measured = Instant::now();
         let result = loop {
             if !self.current(generation) {
                 break Ok(());
             }
             if ended.load(Ordering::SeqCst) {
                 break Err("The connection to the relay ended.".to_string());
+            }
+            if measured.elapsed() >= MEASURE_TICK {
+                measured = Instant::now();
+                let up = self
+                    .links
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .any(|l| l.tag == tag && l.up);
+                if let Err(e) = self.measure(&mut link, address, up) {
+                    break Err(e);
+                }
             }
             if looked.elapsed() > KEYS_LOOK {
                 looked = Instant::now();
@@ -341,6 +536,7 @@ impl RelayMaster {
         };
         ended.store(true, Ordering::SeqCst);
         let _ = writer.join();
+        self.link_down(address);
         result
     }
 
@@ -448,6 +644,250 @@ impl RelayMaster {
                 let _ = std::fs::rename(&tmp, &file);
             }
         }
+    }
+}
+
+/// PLAN-MULTI-RELAY 4: an account session's master side parks (waits for a move) instead of ending when its relay
+/// forgets it: a proven session of one of the account's devices.
+pub(super) fn parks(s: &LiveSession) -> bool {
+    s.pairing.starts_with(ACCOUNT) && s.proof.is_none()
+}
+
+/// PLAN-MULTI-RELAY 4: the calls an account session took, by their ids: a call the app sends again after its session
+/// moved to another relay (its answer had not come) runs only once; when its answer was sent already (and lost with
+/// the old relay) that answer is sent again instead.
+#[derive(Default)]
+pub(super) struct Calls {
+    running: HashSet<u64>,
+    answers: VecDeque<(u64, Vec<u8>)>,
+    bytes: usize,
+}
+
+/// The parts of a line that tell a call from an answer (the rest is skipped unread).
+#[derive(serde::Deserialize)]
+struct Head {
+    id: Option<u64>,
+    cmd: Option<serde::de::IgnoredAny>,
+    stream: Option<serde::de::IgnoredAny>,
+}
+
+fn head(line: &[u8]) -> Option<Head> {
+    serde_json::from_slice(line).ok()
+}
+
+/// A call's id (a line with a command and a numeric id).
+pub(super) fn call_id(line: &[u8]) -> Option<u64> {
+    head(line).filter(|h| h.cmd.is_some()).and_then(|h| h.id)
+}
+
+/// An answer's id (a line with an id and no command or stream).
+pub(super) fn answer_id(line: &[u8]) -> Option<u64> {
+    head(line)
+        .filter(|h| h.cmd.is_none() && h.stream.is_none())
+        .and_then(|h| h.id)
+}
+
+impl Calls {
+    /// A line came in. None: pass it on (a new call, or not a call). Some(None): that call is running already (sent
+    /// again): dropped. Some(Some(answer)): answered already: the answer goes again.
+    pub(super) fn came(calls: &Mutex<Calls>, line: &[u8]) -> Option<Option<Vec<u8>>> {
+        let id = call_id(line)?;
+        let mut c = calls.lock().unwrap_or_else(|e| e.into_inner());
+        if c.running.contains(&id) {
+            return Some(None);
+        }
+        if let Some((_, answer)) = c.answers.iter().find(|(i, _)| *i == id) {
+            return Some(Some(answer.clone()));
+        }
+        c.running.insert(id);
+        None
+    }
+
+    /// A line the session sends: an answer to a running call is kept for a while.
+    pub(super) fn note_answer(calls: &Mutex<Calls>, line: &[u8]) {
+        if calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .running
+            .is_empty()
+        {
+            return;
+        }
+        let Some(id) = answer_id(line) else {
+            return;
+        };
+        let mut c = calls.lock().unwrap_or_else(|e| e.into_inner());
+        if !c.running.remove(&id) {
+            return;
+        }
+        c.bytes += line.len();
+        c.answers.push_back((id, line.to_vec()));
+        while c.answers.len() > ANSWERS_KEPT || c.bytes > ANSWERS_BYTES {
+            match c.answers.pop_front() {
+                Some((_, a)) => c.bytes -= a.len(),
+                None => break,
+            }
+        }
+    }
+}
+
+/// PLAN-MULTI-RELAY 4: what an account session this device opened needs to move to another relay.
+pub(super) struct Road {
+    master: std::sync::Weak<RelayMaster>,
+    keys: Arc<crate::device_keys::DeviceKeys>,
+    sign: String,
+    seal: String,
+    chooser: Chooser,
+    /// When the session last pinged its relay, and last looked at its road.
+    probed: Instant,
+    looked: Instant,
+}
+
+impl Conversation {
+    /// PLAN-MULTI-RELAY 4 (for step 5): the relay this session is on now (its list entry when it is a linked relay;
+    /// None on the home network alone).
+    pub fn relay_now(&self) -> Option<RelayEntry> {
+        let address = match &self.road {
+            Some(road) => road.chooser.current().to_string(),
+            None => self.link.as_ref()?.relay().to_string(),
+        };
+        let known = self
+            .road
+            .as_ref()
+            .and_then(|r| r.master.upgrade())
+            .and_then(|m| m.relay_entry(&address));
+        Some(known.unwrap_or(RelayEntry {
+            name: address.clone(),
+            address,
+            region: Default::default(),
+            stopped: false,
+        }))
+    }
+
+    /// PLAN-MULTI-RELAY 4: the reader calls this about once a second, and with `ended` when the relay session ended.
+    /// The session pings its relay now and then; when it should be on another relay (its relay stalled or ended,
+    /// stayed clearly slow, or the preferred relay has been good again for a while) it is opened there and the other
+    /// device takes it up (RESUME with the relay it was on): answered is the moved session, carrying what was still
+    /// under way on the old relay first. None: it stays (ended: there is nowhere to go, it ends as before). Nothing
+    /// moves while a home link carries the lines.
+    pub fn look_road(&mut self, ended: bool) -> Option<Conversation> {
+        if self.cut.load(Ordering::SeqCst) || (!ended && crate::direct::is_up(&self.direct)) {
+            return None;
+        }
+        if !ended
+            && self
+                .road
+                .as_ref()
+                .is_some_and(|r| r.looked.elapsed() < Duration::from_millis(900))
+        {
+            return None;
+        }
+        let mut road = self.road.take()?;
+        road.looked = Instant::now();
+        let fresh = self.next_road(&mut road, ended);
+        match fresh {
+            Some(mut fresh) => {
+                fresh.road = Some(road);
+                Some(fresh)
+            }
+            None => {
+                self.road = Some(road);
+                None
+            }
+        }
+    }
+
+    fn next_road(&mut self, road: &mut Road, ended: bool) -> Option<Conversation> {
+        let master = road.master.upgrade()?;
+        let current = road.chooser.current().to_string();
+        let mut stalled = ended;
+        if ended {
+            master.session_sample(&current, None);
+        } else {
+            let link = self.link.as_mut()?;
+            match link.probe_result(PROBE_LIMIT) {
+                Probe::Answered(rtt) => master.session_sample(&current, Some(rtt)),
+                Probe::Lost => {
+                    master.session_sample(&current, None);
+                    stalled = true;
+                }
+                Probe::Waiting => {}
+                Probe::Idle if road.probed.elapsed() >= SESSION_PROBE => {
+                    road.probed = Instant::now();
+                    stalled |= link.probe().is_err();
+                }
+                Probe::Idle => {}
+            }
+        }
+        let target = {
+            let q = master.quality.lock().unwrap_or_else(|e| e.into_inner());
+            road.chooser.next(&q, Instant::now(), stalled)
+        }?;
+        match self.move_to(road, &target, ended) {
+            Some(fresh) => {
+                master.note(&format!(
+                    "a session moved from {current} to {target}{}",
+                    if stalled { " (its relay stalled)" } else { "" }
+                ));
+                road.chooser.moved(&target);
+                Some(fresh)
+            }
+            None => {
+                // Not taken up there: it counts as a drop, so the next look tries another relay.
+                master.session_sample(&target, None);
+                None
+            }
+        }
+    }
+
+    /// Opens the session on `target` and has the other device take it up there.
+    fn move_to(&mut self, road: &Road, target: &str, ended: bool) -> Option<Conversation> {
+        let mut fresh = open_account_session(target, &road.keys, &road.sign, &road.seal).ok()?;
+        let from = road.chooser.current();
+        if fresh
+            .send_line(&format!("{RESUME}{} {from}", self.session))
+            .is_err()
+        {
+            fresh.close();
+            return None;
+        }
+        let until = Instant::now() + MOVE_WAIT;
+        loop {
+            if Instant::now() > until {
+                fresh.close();
+                return None;
+            }
+            match fresh.poll_line() {
+                Ok(Some(l)) if l == RESUMED => break,
+                Ok(Some(l)) => fresh.early.push_back(l),
+                Ok(None) => {}
+                Err(_) => return None,
+            }
+        }
+        // What was still under way on the old relay comes first (its relay session ends with the other device's
+        // close, which follows the last of it).
+        let mut first: VecDeque<String> = std::mem::take(&mut self.early);
+        if !ended {
+            let until = Instant::now() + DRAIN_WAIT;
+            while Instant::now() < until {
+                match self.poll_relay(true) {
+                    Ok(Some(l)) => first.push_back(l),
+                    Ok(None) => {}
+                    Err(_) => break,
+                }
+            }
+        }
+        first.extend(fresh.early.drain(..));
+        fresh.early = first;
+        fresh.direct = self.direct.clone();
+        fresh.home = self.home.take();
+        fresh.cut = self.cut.clone();
+        Some(fresh)
+    }
+
+    /// PLAN-MULTI-RELAY 4: the lines that came before the reader looked (after a move: the old relay's last ones).
+    pub fn take_early(&mut self) -> Vec<String> {
+        self.early.drain(..).collect()
     }
 }
 

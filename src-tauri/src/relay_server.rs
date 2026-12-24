@@ -172,6 +172,8 @@ pub struct Relay {
     /// Tests: masters' connections are cut (as when the relay restarts or their network drops).
     cut_masters: AtomicBool,
     cut_now: tokio::sync::Notify,
+    /// Tests (PLAN-MULTI-RELAY 4): every connection is cut, the apps' too (as when the relay dies).
+    cut_all: AtomicBool,
     /// Test relays write no log lines (rl3).
     quiet: bool,
     /// 24rl F3: relayed bytes a master may use a day at full speed (None = no cap), and the speed after (bytes/s).
@@ -238,6 +240,7 @@ impl Relay {
             direct: None,
             cut_masters: Default::default(),
             cut_now: Default::default(),
+            cut_all: Default::default(),
             quiet: false,
             cap: None,
             slow_to: SLOW_TO,
@@ -360,6 +363,14 @@ impl Relay {
     /// Tests: cut every master's connection (and keep cutting new ones) while `on`.
     pub fn cut_masters(&self, on: bool) {
         self.cut_masters.store(on, Ordering::SeqCst);
+        if on {
+            self.cut_now.notify_waiters();
+        }
+    }
+
+    /// Tests (PLAN-MULTI-RELAY 4): cut every connection, masters' and apps' (and keep cutting new ones) while `on`.
+    pub fn cut_all(&self, on: bool) {
+        self.cut_all.store(on, Ordering::SeqCst);
         if on {
             self.cut_now.notify_waiters();
         }
@@ -764,7 +775,9 @@ impl Relay {
         let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let why: String = loop {
-            if master_of.is_some() && self.cut_masters.load(Ordering::SeqCst) {
+            if (master_of.is_some() && self.cut_masters.load(Ordering::SeqCst))
+                || self.cut_all.load(Ordering::SeqCst)
+            {
                 break "cut by a test".into();
             }
             tokio::select! {
@@ -819,7 +832,8 @@ impl Relay {
                         }
                     }
                 }
-                _ = self.cut_now.notified(), if master_of.is_some() => {}
+                // Only tests notify: every link looks at the cuts again.
+                _ = self.cut_now.notified() => {}
             }
         };
         // A goodbye at most 2 s long: a link that stopped reading would never take it (its socket is full).

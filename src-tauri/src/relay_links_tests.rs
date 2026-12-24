@@ -197,3 +197,203 @@ fn an_account_device_is_reachable_on_each_of_its_relays_and_one_down_at_start_jo
         rm.relay_links().iter().all(|l| l.tag == 0 || !l.up)
     });
 }
+
+/// PLAN-MULTI-RELAY 4: a call sent again after a move runs once: while it runs the copy is dropped, once answered the
+/// answer goes again; answers are kept for a while only, and stream lines or plain text are no calls.
+#[test]
+fn a_call_sent_again_runs_once_and_its_answer_is_sent_again() {
+    let calls = Mutex::new(Calls::default());
+    let call = br#"{"id":7,"cmd":"projects_add","args":{"path":"/x"}}"#;
+    assert_eq!(Calls::came(&calls, call), None, "a new call runs");
+    assert_eq!(
+        Calls::came(&calls, call),
+        Some(None),
+        "a copy while it runs is dropped"
+    );
+    // A stream line and an answer to another call change nothing.
+    Calls::note_answer(&calls, br#"{"event":{"x":1},"stream":"s7"}"#);
+    Calls::note_answer(&calls, br#"{"id":8,"ok":true}"#);
+    assert_eq!(Calls::came(&calls, call), Some(None));
+    let answer = br#"{"id":7,"ok":{"path":"/x"}}"#;
+    Calls::note_answer(&calls, answer);
+    assert_eq!(Calls::came(&calls, call), Some(Some(answer.to_vec())));
+    // An error answer counts too.
+    let other = br#"{"id":9,"cmd":"nope","args":{}}"#;
+    assert_eq!(Calls::came(&calls, other), None);
+    Calls::note_answer(&calls, br#"{"err":"Unknown command","id":9}"#);
+    assert!(matches!(Calls::came(&calls, other), Some(Some(_))));
+    // Lines that are not calls pass.
+    assert_eq!(Calls::came(&calls, RESUMED.as_bytes()), None);
+    assert_eq!(Calls::came(&calls, br#"{"stream":"s1","event":1}"#), None);
+    // Only the last answers are kept.
+    for id in 100..100 + ANSWERS_KEPT as u64 + 5 {
+        let line = format!(r#"{{"id":{id},"cmd":"hello","args":{{}}}}"#);
+        assert_eq!(Calls::came(&calls, line.as_bytes()), None);
+        Calls::note_answer(&calls, format!(r#"{{"id":{id},"ok":1}}"#).as_bytes());
+    }
+    assert_eq!(
+        Calls::came(&calls, call),
+        None,
+        "an old answer is forgotten"
+    );
+}
+
+/// PLAN-MULTI-RELAY 4: the Mac (Berlin) works on Zorin (Dhaka) through the window's way in (remote.rs) over the German
+/// relay, calls going all the time; the German relay dies mid-session. The session moves to another relay at once:
+/// the connection never ends, every call is answered, and Zorin ran each call exactly once (none lost, none run
+/// twice), and its session lives on under the new relay with no "disconnected".
+#[test]
+fn a_session_moves_to_the_next_relay_when_its_relay_dies_and_no_call_is_lost_or_run_twice() {
+    let (sg, _) = crate::relay_server::start_local_relay(PING_EVERY, SILENT).unwrap();
+    let (de, de_server) = crate::relay_server::start_local_relay(PING_EVERY, SILENT).unwrap();
+    let (bd, _) = crate::relay_server::start_local_relay(PING_EVERY, SILENT).unwrap();
+    let list = vec![entry(&sg, "SG"), entry(&de, "DE"), entry(&bd, "BD")];
+
+    let zorin = Arc::new(DeviceKeys::for_test());
+    let mac = Arc::new(DeviceKeys::for_test());
+    let zorin_dir = tempfile::tempdir().unwrap();
+    let mac_dir = tempfile::tempdir().unwrap();
+    trust_for(&zorin, &[("s-2", "Mac", &mac)])
+        .write(zorin_dir.path())
+        .unwrap();
+    trust_for(&mac, &[("s-1", "Zorin", &zorin)])
+        .write(mac_dir.path())
+        .unwrap();
+    let project = tempfile::Builder::new()
+        .prefix("multimarker")
+        .tempdir()
+        .unwrap();
+
+    let master = crate::master::Master::open(zorin_dir.path())
+        .unwrap()
+        .shared();
+    let rm = RelayMaster::open(zorin_dir.path());
+    rm.use_device_keys(zorin.clone());
+    rm.relay_only();
+    rm.use_relays(list.clone(), Some("Asia/Dhaka"));
+    rm.configure(&sg, "Zorin", false, master.clone()).unwrap();
+
+    let mac_master = crate::master::Master::open(mac_dir.path())
+        .unwrap()
+        .shared();
+    let mac_rm = RelayMaster::open(mac_dir.path());
+    mac_rm.use_device_keys(mac.clone());
+    mac_rm.relay_only();
+    mac_rm.use_relays(list, Some("Europe/Berlin"));
+    mac_rm.configure(&sg, "Mac", false, mac_master).unwrap();
+    for name in ["SG", "DE", "BD"] {
+        wait_for("Zorin links on every relay", 15, || up(&rm, name));
+        wait_for("the Mac links on every relay", 15, || up(&mac_rm, name));
+    }
+    assert_eq!(mac_rm.open_order()[0], de);
+
+    let remotes = Arc::new(crate::remote::Remotes::default());
+    let ends = Arc::new(AtomicU64::new(0));
+    let opener: crate::remote::AccountOpener = {
+        let mac_rm = mac_rm.clone();
+        Arc::new(move || mac_rm.open_account_device("s-1"))
+    };
+    let on_end: crate::remote::OnEnd = {
+        let ends = ends.clone();
+        Arc::new(move |_| {
+            ends.fetch_add(1, Ordering::SeqCst);
+        })
+    };
+    remotes
+        .connect(on_end, "zorin", crate::remote::Transport::Account(opener))
+        .unwrap();
+    let conn = remotes.get("zorin").unwrap();
+    assert_eq!(conn.relay_now().unwrap().name, "DE");
+
+    // Calls all the time from three threads (a project each: adding one path at once from two threads clashes), 90
+    // in all (Zorin's activity shows its last 100 lines).
+    const CALLS: u64 = 90;
+    let made = Arc::new(AtomicU64::new(0));
+    let projects: Vec<_> = (0..3)
+        .map(|_| {
+            tempfile::Builder::new()
+                .prefix("multimarker")
+                .tempdir_in(project.path())
+                .unwrap()
+        })
+        .collect();
+    let workers: Vec<_> = projects
+        .iter()
+        .map(|p| {
+            let path = p.path().to_string_lossy().to_string();
+            let (conn, made) = (conn.clone(), made.clone());
+            std::thread::spawn(move || {
+                let mut failed = Vec::new();
+                while made.fetch_add(1, Ordering::SeqCst) < CALLS {
+                    let got = conn.call("projects_add", serde_json::json!({"path": path}), None);
+                    match got {
+                        Ok(v) if v.to_string().contains("multimarker") => {}
+                        other => failed.push(format!("{other:?}")),
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                failed
+            })
+        })
+        .collect();
+    std::thread::sleep(Duration::from_millis(150));
+
+    // The German relay dies.
+    de_server.cut_all(true);
+    let cut_at = Instant::now();
+    wait_for("the session moved off the German relay", 15, || {
+        conn.relay_now().is_some_and(|r| r.name != "DE")
+    });
+    let moved_in = cut_at.elapsed();
+    for w in workers {
+        let failed = w.join().unwrap();
+        assert!(
+            failed.is_empty(),
+            "calls failed across the move: {failed:?}"
+        );
+    }
+    let made = CALLS;
+    assert!(
+        moved_in < Duration::from_secs(10),
+        "moved after {moved_in:?}"
+    );
+    assert_eq!(ends.load(Ordering::SeqCst), 0, "the connection ended");
+    assert!(remotes.get("zorin").is_ok());
+
+    // Zorin ran each call once: as many projects_add as the Mac made, and its session never read "disconnected".
+    let activity = rm.activity();
+    let ran = activity.iter().filter(|a| a.what == "projects_add").count() as u64;
+    assert_eq!(ran, made, "calls made {made}, run {ran}");
+    assert!(
+        !activity.iter().any(|a| a.what == "disconnected"),
+        "{activity:?}"
+    );
+    // The session is on the relay it moved to: one session, no longer under the German link's tag.
+    let de_tag = rm
+        .relay_links()
+        .iter()
+        .find(|l| l.entry.name == "DE")
+        .unwrap()
+        .tag;
+    let ids = rm.session_ids();
+    assert_eq!(ids.len(), 1, "{ids:?}");
+    assert_ne!(tag_of(ids[0]), de_tag);
+    // The measured table step 5 shows has the three relays, with their round trips; Germany goes down in it.
+    assert_eq!(mac_rm.relay_table().len(), 3);
+    wait_for("the Mac timed the relays still up", 10, || {
+        mac_rm
+            .relay_table()
+            .iter()
+            .filter(|r| r.name != "DE")
+            .all(|r| r.rtt_ms.is_some())
+    });
+    wait_for("the Mac sees Germany down", 10, || {
+        mac_rm.relay_table().iter().any(|r| r.name == "DE" && !r.up)
+    });
+    assert_ne!(mac_rm.open_order()[0], de);
+
+    // Closing on purpose ends Zorin's session at once (no waiting for a move).
+    remotes.disconnect("zorin");
+    wait_for("Zorin's session ended", 10, || rm.session_ids().is_empty());
+    de_server.cut_all(false);
+}

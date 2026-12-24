@@ -18,7 +18,9 @@ pub struct Gone(pub String);
 /// What one read brought.
 pub enum Frame {
     Text(String),
-    /// A ping, a pong or another frame: the other side is there.
+    /// PLAN-MULTI-RELAY 4: a pong, with what its ping carried (a client times its own pings by it).
+    Pong(Vec<u8>),
+    /// A ping or another frame: the other side is there.
     Other,
     /// Nothing within the short wait.
     Nothing,
@@ -54,6 +56,7 @@ pub fn read_frame<S: std::io::Read + std::io::Write>(ws: &mut WebSocket<S>) -> R
     match ws.read() {
         Ok(Message::Text(t)) => Ok(Frame::Text(t.as_str().to_string())),
         Ok(Message::Close(frame)) => Err(Gone(closed_why(frame))),
+        Ok(Message::Pong(p)) => Ok(Frame::Pong(p.to_vec())),
         Ok(_) => Ok(Frame::Other),
         Err(tungstenite::Error::Io(e))
             if matches!(

@@ -89,6 +89,7 @@ pub mod relay;
 pub mod relay_client;
 pub mod relay_list;
 pub mod relay_pick;
+pub mod relay_quality;
 pub mod relay_server;
 pub mod relay_wire;
 pub mod remote;
