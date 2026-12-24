@@ -230,7 +230,29 @@ fn wrapped(command: &str) -> String {
     let (c, d) = START.split_at(8);
     format!(
         "printf '%s%s\\n' '{c}' '{d}'; ( {}\n); printf '\\n%s%s%d\\n' '{a}' '{b}' $?",
-        command.trim()
+        typed_body(command.trim())
+    )
+}
+
+/// Longer commands than this go as base64 lines: a terminal takes at most about 4 KB on one typed line and drops the
+/// rest without a word (Linux), so a long command would run cut.
+const LONG: usize = 1000;
+
+/// The command as it is typed: as it is when short; when long, its base64 in short lines of a here-document, put
+/// back together and run there, so no typed line is long.
+fn typed_body(command: &str) -> String {
+    if command.len() <= LONG {
+        return command.to_string();
+    }
+    let b64 = crate::relay::b64(command.as_bytes());
+    let lines: Vec<&str> = b64
+        .as_bytes()
+        .chunks(76)
+        .map(|c| std::str::from_utf8(c).unwrap_or(""))
+        .collect();
+    format!(
+        "eval \"$(base64 -d <<'__jagnar_b64__'\n{}\n__jagnar_b64__\n)\"",
+        lines.join("\n")
     )
 }
 
@@ -355,6 +377,24 @@ mod tests {
         assert!(!typed.contains(MARK) && !typed.contains(START), "{typed}");
         assert!(typed.contains("; ( make && echo ok\n);"));
         assert_eq!(plain("\u{1b}]0;title\u{7}a\u{1b}[1;2Hb"), "ab");
+    }
+
+    #[test]
+    fn a_long_command_is_typed_in_short_lines_and_comes_back_whole() {
+        let long = format!("echo start; {} echo end 'it''s'", "true; ".repeat(2000));
+        let typed = wrapped(&long);
+        assert!(typed.lines().all(|l| l.len() < 200), "a long line was typed");
+        let b64: String = typed
+            .lines()
+            .skip_while(|l| !l.contains("<<'__jagnar_b64__'"))
+            .skip(1)
+            .take_while(|l| *l != "__jagnar_b64__")
+            .collect();
+        let back = String::from_utf8(crate::relay::unb64(&b64).unwrap()).unwrap();
+        assert_eq!(back, long.trim());
+        assert!(!typed.contains(MARK) && !typed.contains(START));
+        // A short command is typed as it is.
+        assert!(wrapped("make").contains("( make\n)"));
     }
 
     #[test]
