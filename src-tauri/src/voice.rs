@@ -228,6 +228,11 @@ struct Inner {
     dictate_only: bool,
 }
 
+/// The helper command that turns live mode on or off.
+pub fn live_cmd(on: bool) -> Value {
+    json!({"cmd": "live", "on": on})
+}
+
 /// The core's handler for some helper events.
 pub type EventHook = Arc<dyn Fn(&Value) + Send + Sync>;
 
@@ -238,7 +243,13 @@ pub struct Voice {
     followers: Mutex<Vec<Sink<Value>>>,
     /// The core's own handling of some helper events (the device pair's settings, the live watch); set once.
     on_event: Mutex<Option<EventHook>>,
+    /// Live mode (docs/PLAN-LIVE-MODE.md): where the helper's microphone sound goes (base64 16-bit PCM, 16 kHz);
+    /// set while a live session runs. These pieces never go to the windows.
+    live_mic: Mutex<Option<LiveMic>>,
 }
+
+/// Live mode: takes the helper's microphone pieces.
+pub type LiveMic = Arc<dyn Fn(String) + Send + Sync>;
 
 impl Voice {
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -255,6 +266,23 @@ impl Voice {
         let mut all = self.followers.lock().unwrap_or_else(|e| e.into_inner());
         all.retain(|s| s.send(v.clone()).is_ok());
         all.len()
+    }
+
+    /// Live mode: the helper sends its microphone to `sink` and hears nothing itself (None: back to usual).
+    pub fn live(&self, sink: Option<LiveMic>) -> Result<(), String> {
+        let on = sink.is_some();
+        *self.live_mic.lock().unwrap_or_else(|e| e.into_inner()) = sink;
+        self.send(&live_cmd(on))
+    }
+
+    /// Live mode: plays speech (base64 16-bit PCM at 24 kHz).
+    pub fn play_pcm(&self, b64: &str) -> Result<(), String> {
+        self.send(&json!({"cmd": "pcm", "b64": b64, "rate": 24000}))
+    }
+
+    /// Live mode: drops the speech still queued.
+    pub fn stop_pcm(&self) -> Result<(), String> {
+        self.send(&json!({"cmd": "pcm_stop"}))
     }
 
     /// The core's handler for "mic" and "watch" events (docs/PLAN-VOICE-CHECK.md V5, V7).
@@ -522,6 +550,17 @@ impl Voice {
 
     fn on_line(&self, generation: u64, v: Value, on_heard_alone: &Arc<dyn Fn() + Send + Sync>) {
         let ev = v["ev"].as_str().unwrap_or("").to_string();
+        if ev == "pcm" {
+            let sink = self
+                .live_mic
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let (Some(sink), Some(b64)) = (sink, v["b64"].as_str()) {
+                sink(b64.to_string());
+            }
+            return;
+        }
         {
             let mut i = self.lock();
             if i.generation != generation {
@@ -1356,6 +1395,34 @@ pub fn speakable(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Live mode: the helper's microphone pieces go to the live sink only, never to the windows; other events still do.
+    #[test]
+    fn live_mic_pieces_go_to_the_sink_not_the_windows() {
+        let v = Voice::default();
+        let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let s2 = seen.clone();
+        v.follow(crate::sink::Sink::new(move |e| {
+            s2.lock().unwrap().push(e);
+            true
+        }));
+        seen.lock().unwrap().clear();
+        let got = Arc::new(Mutex::new(Vec::<String>::new()));
+        let g2 = got.clone();
+        // The helper is not running here, so the "live" command fails; the sink is set all the same.
+        let _ = v.live(Some(Arc::new(move |b| g2.lock().unwrap().push(b))));
+        let g = v.lock().generation;
+        let none: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        v.on_line(g, json!({"ev": "pcm", "b64": "AAEC"}), &none);
+        assert_eq!(*got.lock().unwrap(), vec!["AAEC".to_string()]);
+        assert!(seen.lock().unwrap().is_empty());
+        v.on_line(g, json!({"ev": "live", "on": true}), &none);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        let _ = v.live(None);
+        v.on_line(g, json!({"ev": "pcm", "b64": "AAEC"}), &none);
+        assert_eq!(got.lock().unwrap().len(), 1);
+        assert_eq!(live_cmd(true), json!({"cmd": "live", "on": true}));
+    }
 
     #[test]
     fn spoken_text_leaves_out_code_links_and_marks() {

@@ -19,8 +19,7 @@ fn setup_has_model_voice_tools_and_handle() {
     let m = setup_msg(&s, None);
     assert_eq!(m["setup"]["model"], "models/gemini-4-live");
     assert_eq!(
-        m["setup"]["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]
-            ["voiceName"],
+        m["setup"]["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"],
         "Puck"
     );
     assert_eq!(

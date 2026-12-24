@@ -3,10 +3,10 @@
 //! it sends and reads, and a thread that keeps the connection (next key on a refused key, reconnect with the
 //! resumption handle on goAway or a dropped link).
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Gemini Live's WebSocket (API key added as `?key=`).
@@ -432,14 +432,14 @@ fn connection(
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                 ) =>
             {
-                continue
+                continue;
             }
             Err(e) => {
                 return if ready {
                     End::Again(e.to_string())
                 } else {
                     End::Refused(e.to_string())
-                }
+                };
             }
         };
         let Ok(v) = serde_json::from_str::<Value>(&text) else {

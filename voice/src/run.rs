@@ -221,8 +221,49 @@ enum Cmd {
         #[serde(default)]
         set_db: Option<f32>,
     },
+    /// Live mode (docs/PLAN-LIVE-MODE.md): on = the cleaned microphone goes out as "pcm" events (16 kHz, 16-bit,
+    /// base64) and nothing is heard here; off = back to the usual listening.
+    Live {
+        on: bool,
+    },
+    /// Live mode: play this speech (16-bit PCM, base64) at `rate` (Gemini Live: 24000).
+    Pcm {
+        b64: String,
+        #[serde(default = "live_rate")]
+        rate: i32,
+    },
+    /// Live mode: drop the speech still queued (the user spoke over it).
+    PcmStop,
     Quit,
 }
+
+fn live_rate() -> i32 {
+    24000
+}
+
+/// Live mode: 16-bit little-endian PCM in base64, from samples in -1..1.
+pub(crate) fn pcm16_b64(samples: &[f32]) -> String {
+    use base64::Engine;
+    let mut b = Vec::with_capacity(samples.len() * 2);
+    for x in samples {
+        b.extend_from_slice(&((x.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes());
+    }
+    base64::engine::general_purpose::STANDARD.encode(b)
+}
+
+/// Live mode: samples from 16-bit little-endian PCM in base64 (empty when it is not base64).
+pub(crate) fn b64_pcm16(b64: &str) -> Vec<f32> {
+    use base64::Engine;
+    let b = base64::engine::general_purpose::STANDARD
+        .decode(b64.trim())
+        .unwrap_or_default();
+    b.chunks_exact(2)
+        .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)
+        .collect()
+}
+
+/// Live mode: microphone sound goes out in pieces of this many samples (100 ms), not one line per device callback.
+const LIVE_PIECE: usize = RATE as usize / 10;
 
 enum Msg {
     Audio(Vec<f32>),
@@ -478,6 +519,10 @@ pub fn run(opts: Options) -> Result<(), String> {
     }
 
     let mut out: Option<Out> = None;
+    // Live mode: on, the microphone sound not sent yet, and the live speech playing.
+    let mut live = false;
+    let mut live_buf: Vec<f32> = Vec::new();
+    let mut live_out: Option<Out> = None;
     let mut mode = Mode::Idle;
     let mut last_level = Instant::now();
     let mut level_acc: (f32, usize) = (0.0, 0);
@@ -549,7 +594,7 @@ pub fn run(opts: Options) -> Result<(), String> {
 
     loop {
         // The microphone is open only while it is needed.
-        let need_mic = !muted && (s.wake || !matches!(mode, Mode::Idle));
+        let need_mic = !muted && (s.wake || live || !matches!(mode, Mode::Idle));
         if !fake_mic {
             if need_mic && mic.is_none() {
                 match audio::start_mic(&s.mic, noise_of(&s, &models), atx.clone()) {
@@ -926,6 +971,50 @@ pub fn run(opts: Options) -> Result<(), String> {
                     }
                 }
             }
+            Msg::Cmd(Cmd::Live { on }) => {
+                live = on;
+                live_buf.clear();
+                if let Some(o) = live_out.as_mut() {
+                    o.stop();
+                }
+                live_out = None;
+                // Nothing of the usual voice goes on beside a live session (it does the hearing and the talking).
+                heard_parts = Default::default();
+                if let Some(o) = out.as_mut() {
+                    o.stop();
+                }
+                out = None;
+                vad.reset();
+                mode = idle();
+                emit(json!({"ev": "live", "on": on}));
+            }
+            Msg::Cmd(Cmd::Pcm { b64, rate }) => {
+                let samples = b64_pcm16(&b64);
+                if live && !muted && !samples.is_empty() {
+                    let o = live_out.get_or_insert_with(|| new_out(&s, opts.no_speaker, rate));
+                    o.push(&samples, rate);
+                    // The orb's mouth follows the live speech as it does its own.
+                    let start = play_clock.max(Instant::now());
+                    let step = (rate as usize * 80) / 1000;
+                    for (i, c) in samples.chunks(step.max(1)).enumerate() {
+                        let rms = (c.iter().map(|x| x * x).sum::<f32>() / c.len() as f32).sqrt();
+                        out_env.push_back((
+                            start + Duration::from_millis(80 * i as u64),
+                            (rms * 5.0).min(1.0),
+                        ));
+                    }
+                    play_clock =
+                        start + Duration::from_secs_f32(samples.len() as f32 / rate as f32);
+                }
+            }
+            Msg::Cmd(Cmd::PcmStop) => {
+                if let Some(o) = live_out.as_mut() {
+                    o.stop();
+                }
+                live_out = None;
+                out_env.clear();
+                play_clock = Instant::now();
+            }
             Msg::Cmd(Cmd::Stop) => {
                 heard_parts = Default::default();
                 if let Mode::Speaking { id, .. } = &mode {
@@ -992,6 +1081,14 @@ pub fn run(opts: Options) -> Result<(), String> {
             }
             Msg::Audio(a) => {
                 if muted {
+                    continue;
+                }
+                if live {
+                    live_buf.extend_from_slice(&a);
+                    while live_buf.len() >= LIVE_PIECE {
+                        let piece: Vec<f32> = live_buf.drain(..LIVE_PIECE).collect();
+                        emit(json!({"ev": "pcm", "b64": pcm16_b64(&piece)}));
+                    }
                     continue;
                 }
                 match &mut mode {
@@ -1889,6 +1986,30 @@ pub fn hear(models: &Path, wavs: &[std::path::PathBuf], s: &Settings) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_pcm_round_trip_and_commands() {
+        let s = [0.0f32, 0.5, -0.5, 1.0, -1.0, 2.0];
+        let back = b64_pcm16(&pcm16_b64(&s));
+        assert_eq!(back.len(), s.len());
+        for (a, b) in s.iter().zip(&back) {
+            assert!((a.clamp(-1.0, 1.0) - b).abs() < 0.001, "{a} {b}");
+        }
+        assert!(b64_pcm16("not base64!").is_empty());
+        assert_eq!(LIVE_PIECE, 1600);
+        assert!(matches!(
+            serde_json::from_str::<Cmd>(r#"{"cmd":"live","on":true}"#).unwrap(),
+            Cmd::Live { on: true }
+        ));
+        assert!(matches!(
+            serde_json::from_str::<Cmd>(r#"{"cmd":"pcm","b64":"AAA="}"#).unwrap(),
+            Cmd::Pcm { rate: 24000, .. }
+        ));
+        assert!(matches!(
+            serde_json::from_str::<Cmd>(r#"{"cmd":"pcm_stop"}"#).unwrap(),
+            Cmd::PcmStop
+        ));
+    }
 
     #[test]
     fn words_join_the_last_talk_only_within_a_few_seconds() {
