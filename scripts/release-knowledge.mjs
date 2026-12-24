@@ -173,5 +173,6 @@ function summary(r) {
     say(n("claudeModels"), "Claude model", "Claude models"),
     say(n("paidRoles"), "paid agent's voice roles", "paid agents' voice roles"),
     say(n("responses"), "smart response", "smart responses"),
+    say(n("relays"), "relay", "relays"),
   ].filter(Boolean);
 }
