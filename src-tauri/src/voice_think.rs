@@ -524,7 +524,7 @@ pub fn suggest(
     }
 }
 
-fn ollama_at(url: &str) -> crate::llm::Endpoint {
+pub fn ollama_at(url: &str) -> crate::llm::Endpoint {
     let url = if url.trim().is_empty() {
         "http://127.0.0.1:11434"
     } else {

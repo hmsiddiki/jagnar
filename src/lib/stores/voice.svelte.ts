@@ -2464,9 +2464,17 @@ class Voice {
     return callThisPc<{ path: string; secs: number }>("voice_picture", { prompt, dir });
   }
 
-  /** S6: a web search (Jagnar's own, or the user's service first); the results as lines for the model. */
-  search(query: string, weather = "", news = false): Promise<{ text: string; count: number }> {
-    return callThisPc<{ text: string; count: number }>("voice_search", { query, weather, news });
+  /** S6: a web search (Jagnar's own, or the user's service first); as facts for the model: the short answer a free
+   * model wrote from the first pages (PLAN-SEARCH 5), else the results as lines. */
+  async search(query: string, weather = "", news = false, question = ""): Promise<{ facts: string; count: number }> {
+    const r = await callThisPc<{ text: string; count: number; answerSpoken?: string | null }>("voice_search", {
+      query,
+      weather,
+      news,
+      answer: "spoken",
+      question,
+    });
+    return { facts: r.answerSpoken || r.text, count: r.count };
   }
 
   /** PLAN-SEARCH 4: how much of the web searches and pages read is kept on this computer. */

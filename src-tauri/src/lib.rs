@@ -132,6 +132,7 @@ pub mod voice_search;
 pub mod voice_study;
 pub mod voice_thin;
 pub mod voice_think;
+pub mod web_answer;
 pub mod web_find;
 pub mod web_outside;
 pub mod web_read;

@@ -22,7 +22,7 @@ pub const THIN: usize = 250;
 /// How many found pages a search may read, how much of each it gives, and how long it waits for them.
 const MOST_PAGES: usize = 3;
 const PAGE_START: usize = 4_000;
-const PAGES_LIMIT: Duration = Duration::from_secs(12);
+pub const PAGES_LIMIT: Duration = Duration::from_secs(12);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Page {
@@ -51,12 +51,21 @@ pub fn portion(page: &Page, from: usize) -> Value {
     })
 }
 
-/// The start of the first pages a search found, read at the same time; those that fail or are slow are left out.
+/// A page read for a search: the address the search gave, and the page.
+#[derive(Debug, Clone)]
+pub struct Found {
+    pub asked: String,
+    pub page: Page,
+}
+
+/// The first pages a search found, read at the same time (from the store when they were read a short while ago);
+/// those that fail or are slower than `limit` are left out.
 pub fn read_found(
     db: &crate::store::Db,
     hits: &[crate::voice_search::Hit],
     pages: usize,
-) -> Vec<Page> {
+    limit: Duration,
+) -> Vec<Found> {
     let urls: Vec<String> = hits
         .iter()
         .map(|h| h.url.clone())
@@ -65,32 +74,32 @@ pub fn read_found(
         .take(pages.min(MOST_PAGES))
         .collect();
     let (tx, rx) = std::sync::mpsc::channel();
-    for (i, u) in urls.into_iter().enumerate() {
+    for (i, asked) in urls.into_iter().enumerate() {
         let (tx, db) = (tx.clone(), db.clone());
         std::thread::spawn(move || {
-            let Ok(asked) = address(&u) else { return };
-            let read = || read_with(&u, &outside(), PAGES_LIMIT, false);
-            if let Ok(p) = crate::web_store::page(&db, &asked, false, read) {
-                let _ = tx.send((i, p));
+            let Ok(url) = address(&asked) else { return };
+            let read = || read_with(&url, &outside(), limit, false);
+            if let Ok(page) = crate::web_store::page(&db, &url, false, read) {
+                let _ = tx.send((i, Found { asked, page }));
             }
         });
     }
     drop(tx);
-    let deadline = Instant::now() + PAGES_LIMIT;
-    let mut got: Vec<(usize, Page)> = Vec::new();
+    let deadline = Instant::now() + limit;
+    let mut got: Vec<(usize, Found)> = Vec::new();
     while let Ok(p) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
         got.push(p);
     }
     got.sort_by_key(|(i, _)| *i);
-    got.into_iter()
-        .map(|(_, mut p)| {
-            if let Some((at, _)) = p.text.char_indices().nth(PAGE_START) {
-                p.text.truncate(at);
-                p.text.push('…');
-            }
-            p
-        })
-        .collect()
+    got.into_iter().map(|(_, f)| f).collect()
+}
+
+/// The start of a page's text, for the results of a search.
+pub fn start(text: &str) -> String {
+    match text.char_indices().nth(PAGE_START) {
+        Some((at, _)) => format!("{}…", &text[..at]),
+        None => text.to_string(),
+    }
 }
 
 fn read_with(url: &str, allow: &Allow, limit: Duration, browser: bool) -> Result<Page, String> {

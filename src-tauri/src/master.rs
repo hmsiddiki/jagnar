@@ -1835,7 +1835,10 @@ impl Master {
             c if c.starts_with("tasks_") => self.tasks(c, args, stream),
             c if c.starts_with("window_state") => self.window_state(c, args, stream),
             c if c.starts_with("skills_") => self.skills_cmd(c, args),
-            c if c.starts_with("voice_") => self.voice_cmd(c, args, stream),
+            // PLAN-SEARCH: reading pages and what is kept of the web stand with the voice's search.
+            c if c.starts_with("voice_") || c.starts_with("web_") => {
+                self.voice_cmd(c, args, stream)
+            }
             // Live mode (PLAN-LIVE-MODE) is answered with the voice's commands.
             "live_start" | "live_stop" | "live_state" | "live_pause" => {
                 self.voice_cmd(cmd, args, stream)
@@ -2521,9 +2524,11 @@ impl Master {
         Ok(self.voice.status(&self.dir, &now))
     }
 
-    /// O4: the voice_* commands (This PC's own Jagnar only).
+    /// O4: the voice_* commands (This PC's own Jagnar only). The web's (PLAN-SEARCH) are for the agents too, so a
+    /// server answers them.
     fn voice_cmd(&self, cmd: &str, args: &Value, stream: Streams) -> Result<Value, String> {
-        if !self.app_data {
+        let web = cmd == "voice_search" || cmd.starts_with("web_");
+        if !self.app_data && !web {
             return Err(
                 "The voice is only on a desktop computer's own Jagnar, not on a server.".into(),
             );
@@ -2810,23 +2815,45 @@ impl Master {
             "voice_search" => {
                 let provider = self.voice_settings()["search"].as_str().unwrap_or("").to_string();
                 // A place named for the weather: its weather is the whole answer; not known or no answer: a search.
-                let hits = match crate::web_weather::weather(&s(args, "weather")) {
-                    Ok(Some(w)) => vec![w],
-                    _ => {
-                        let (query, news) = (s(args, "query"), b(args, "news"));
+                let weather = crate::web_weather::weather(&s(args, "weather")).ok().flatten();
+                let whole = weather.is_some();
+                let query = s(args, "query");
+                let hits = match weather {
+                    Some(w) => vec![w],
+                    None => {
+                        let news = b(args, "news");
                         crate::web_store::search(&self.db, &provider, &query, news, || {
                             crate::voice_search::find(&provider, &query, news)
                         })?
                     }
                 };
+                // PLAN-SEARCH 5: the short answer a free model writes from the first pages ("spoken": quick, for the
+                // voice); none leaves the results as they are.
+                let wanted = match args["answer"].as_str() {
+                    Some("spoken") => Some(crate::web_answer::SPOKEN),
+                    Some("written") => Some(crate::web_answer::WRITTEN),
+                    _ => None,
+                };
+                let settings = crate::settings::get_all(&self.db).unwrap_or_default();
+                let answer = wanted.filter(|_| !whole && !hits.is_empty()).and_then(|l| {
+                    let models = crate::web_answer::free_models(&settings)?;
+                    let pages = crate::web_read::read_found(&self.db, &hits, l.pages, l.reading);
+                    let question = Some(s(args, "question")).filter(|q| !q.trim().is_empty()).unwrap_or(query);
+                    crate::web_answer::answer(&question, &hits, &pages, crate::web_answer::ask_free(models, l.model))
+                });
                 let read = args["read"].as_u64().unwrap_or(0) as usize;
+                let pages = crate::web_read::read_found(&self.db, &hits, read, crate::web_read::PAGES_LIMIT);
                 Ok(json!({
                     "text": crate::voice_search::as_text(&hits),
                     "withAddresses": crate::voice_search::with_addresses(&hits),
                     "count": hits.len(),
-                    "pages": crate::web_read::read_found(&self.db, &hits, read)
+                    "answer": answer.as_ref().map(|a| a.written()),
+                    "answerSpoken": answer.as_ref().map(|a| a.spoken()),
+                    "pages": pages
                         .iter()
-                        .map(|p| json!({"url": p.url, "title": p.title, "text": p.text}))
+                        .map(|f| {
+                            json!({"url": f.page.url, "title": f.page.title, "text": crate::web_read::start(&f.page.text)})
+                        })
                         .collect::<Vec<_>>(),
                 }))
             }
@@ -5731,6 +5758,23 @@ mod tests {
             let e = call(&m, "live_start", json!({})).unwrap_err();
             assert!(!e.contains("does not know the command"), "{e}");
         }
+    }
+
+    /// PLAN-SEARCH: the web commands reach their code through the master (the Mac test build of 2026-12-25 said
+    /// "does not know the command web_read").
+    #[test]
+    fn the_web_commands_are_answered_by_the_master() {
+        let data = tempfile::tempdir().unwrap();
+        let m = Master::open(data.path()).unwrap();
+        let e = call(&m, "web_read", json!({"url": "http://127.0.0.1/"})).unwrap_err();
+        assert!(!e.contains("does not know the command"), "{e}");
+        let e = call(&m, "voice_status", json!({})).unwrap_err();
+        assert!(e.contains("not on a server"), "{e}");
+        assert_eq!(call(&m, "web_store_info", json!({})).unwrap()["pages"], 0);
+        assert_eq!(
+            call(&m, "web_store_clear", json!({})).unwrap()["searches"],
+            0
+        );
     }
 
     /// ma1: turning synced memory on makes the account the memory disk, whoever asks (not only the window).

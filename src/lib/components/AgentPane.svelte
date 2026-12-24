@@ -691,9 +691,11 @@
       };
       if (off) return askBrowser();
       try {
-        const res = await voice.search(r.query, r.weather, r.news);
+        const res = await voice.search(r.query, r.weather, r.news, text);
+        // The user talked on while it searched: the whole talk is answered when it ends.
+        if (voice.turn !== turn) return;
         if (!res.count) return void voice.speak(`The search found nothing for ${r.query}.`, true).catch(() => {});
-        return spoken(text, res.text);
+        return spoken(text, res.facts);
       } catch {
         return askBrowser();
       }
