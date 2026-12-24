@@ -28,6 +28,8 @@ mod agent_job;
 mod cli;
 #[path = "master_cli_inbox.rs"]
 mod cli_inbox;
+#[path = "master_cli_on.rs"]
+mod cli_on;
 #[path = "master_cli_plan.rs"]
 mod cli_plan;
 #[path = "master_cli_skills.rs"]
@@ -59,6 +61,7 @@ pub mod watch;
 mod window_state_cmds;
 pub use cli::{call as service_call, guard_cli, pair_cli, servers_cli};
 pub use cli_inbox::inbox_cli;
+pub use cli_on::on_cli;
 pub use cli_plan::plan_cli;
 pub use cli_skills::skills_cli;
 pub use cli_status::{projects_cli, see_cli, status_cli, update_cli, update_notice};
