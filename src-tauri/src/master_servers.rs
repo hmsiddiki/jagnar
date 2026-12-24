@@ -753,6 +753,11 @@ mod tests {
         /// The Mac pairs with Zorin through the relay, keeps the pairing as a server entry and connects it (its key
         /// handed over directly: tests never use the credential store). Gives the pairing id.
         fn paired(&self) -> String {
+            self.paired_with().pairing
+        }
+
+        /// The same, giving the whole pairing (to connect with it again).
+        fn paired_with(&self) -> crate::relay_client::Paired {
             let code = self.z.relay.pair_start().unwrap();
             std::thread::sleep(Duration::from_millis(200));
             let paired = crate::relay_client::pair(&self.relay, &code, "Test Mac", "").unwrap();
@@ -764,12 +769,16 @@ mod tests {
                     "relay": {"url": self.relay, "masterId": paired.master_id, "pairing": pairing}}),
             )
             .unwrap();
+            self.connect(&paired);
+            paired
+        }
+
+        fn connect(&self, paired: &crate::relay_client::Paired) {
             let on_end: OnEnd = Arc::new(|_: &str| {});
             self.m
                 .remotes
-                .connect(on_end, "srv-zorin", Transport::Relay(paired))
+                .connect(on_end, "srv-zorin", Transport::Relay(paired.clone()))
                 .unwrap();
-            pairing
         }
 
         fn entry(&self, id: &str) -> Option<Value> {
@@ -912,8 +921,8 @@ mod tests {
     }
 
     /// PLAN-ACCOUNT-DEVICES 10: a paired computer reaches every project until it is limited; limited, it sees and
-    /// works on the chosen projects only (the others hidden and refused, and so is anything beyond a project), at once
-    /// on its open session; a session of one of your account's devices is never limited.
+    /// works on the chosen projects only (the others hidden and refused, and so is anything beyond a project), its open
+    /// session ended at once; a session of one of your account's devices is never limited.
     #[test]
     fn a_paired_computer_limited_to_a_project_sees_and_reaches_only_that_one() {
         let p = two_devices(true);
@@ -935,7 +944,8 @@ mod tests {
                 .clone()
         };
         let (shared, hidden) = (id_of("plainmarker"), id_of("othermarker"));
-        let pairing = p.paired();
+        let paired = p.paired_with();
+        let pairing = paired.pairing.clone();
         let ask = |cmd: &str, args: Value| {
             crate::pipes::Link::call(
                 &p.m.remotes.route("srv-zorin", vec![]).unwrap(),
@@ -961,6 +971,14 @@ mod tests {
             p.z.relay.status().limits.get(&pairing),
             Some(&vec![shared.clone()])
         );
+        // The open session ended with its new limit; the computer connects again, as its window does by itself.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while ask("projects_list", json!({})).is_ok() {
+            assert!(Instant::now() < deadline, "the session outlived its limit");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        p.m.remotes.disconnect("srv-zorin");
+        p.connect(&paired);
         let list = ask("projects_list", json!({})).unwrap().to_string();
         assert!(
             list.contains("plainmarker") && !list.contains("othermarker"),

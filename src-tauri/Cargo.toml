@@ -77,6 +77,8 @@ chacha20poly1305 = "0.11.0"
 getrandom = "0.4.3"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"], optional = true }
 ureq = { version = "3", features = ["platform-verifier"] }
+# PLAN-SEARCH 3: web pages in older letter sets than UTF-8.
+encoding_rs = "0.8"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # sl1 S4: long lines over the relay go packed (the same deflate the zip crate already brings).
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }

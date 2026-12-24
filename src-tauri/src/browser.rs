@@ -401,6 +401,11 @@ impl Browser {
     /// Starts a headless browser in a kept profile folder (its cookies and sign-ins stay for the next start), or with
     /// a new empty one removed again at the end (None).
     pub fn launch_in(kept: Option<&Path>) -> Result<Self, String> {
+        Self::launch_with(kept, &[])
+    }
+
+    /// The same with more program options (the page reader's proxy).
+    pub fn launch_with(kept: Option<&Path>, more: &[String]) -> Result<Self, String> {
         let exe = find_browser().ok_or(
             "No Chrome, Edge, Chromium or Brave browser was found on this machine. Install one, or set JAGNAR_BROWSER to its program file.",
         )?;
@@ -449,6 +454,7 @@ impl Browser {
         ])
         .arg(format!("--user-data-dir={}", profile.display()))
         .arg(format!("--window-size={WIDTH},{HEIGHT}"))
+        .args(more)
         .arg("about:blank")
         .stdin(Stdio::null())
         .stdout(Stdio::null())

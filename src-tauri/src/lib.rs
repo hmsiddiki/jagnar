@@ -133,6 +133,8 @@ pub mod voice_study;
 pub mod voice_thin;
 pub mod voice_think;
 pub mod web_find;
+pub mod web_outside;
+pub mod web_read;
 pub mod web_weather;
 pub mod window_cover;
 
