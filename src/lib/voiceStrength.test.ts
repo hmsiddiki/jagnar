@@ -50,7 +50,10 @@ describe("model strength for the voice", () => {
 
   it("a knowledge release's rows come before the built-in table", () => {
     expect(gradeOf("qwen3:8b", [{ model: "qwen3*8b", score: STRONG_BAR }]).grade).toBe("strong");
-    expect(gradeOf("brand-new-model", [{ model: "brandnew*", score: 80 }])).toMatchObject({ grade: "strong", score: 80 });
+    expect(gradeOf("brand-new-model", [{ model: "brandnew*", score: 80 }])).toMatchObject({
+      grade: "strong",
+      score: 80,
+    });
   });
 
   it("the check is scored in code: 7 of 8 right is strong, missing replies are wrong", () => {

@@ -31,7 +31,11 @@ export function isRisky(ask: Pick<Ask, "tool" | "input">): boolean {
   if (ALWAYS.has(ask.tool)) return true;
   if (ask.tool !== SCREEN_ACT) return false;
   const whys = acts(ask.input)
-    .map((a) => String(a.why ?? "").trim().toLowerCase())
+    .map((a) =>
+      String(a.why ?? "")
+        .trim()
+        .toLowerCase(),
+    )
     .filter(Boolean);
   return whys.some((w) => !ONCE.has(w));
 }

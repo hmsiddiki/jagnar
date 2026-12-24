@@ -757,6 +757,31 @@ describe("the talker passes every action to the judge (PLAN-VOICE-HANDS 14)", ()
     expect(calls.map((c) => c.who)).toEqual(["cloudflare", "gemini", "cloudflare"]);
   });
 
+  it("while a chat is followed a light talker is not asked: the judge decides the turn (PLAN-VOICE-HANDS 34)", async () => {
+    const { calls } = fakes(
+      () => '{"meant":"talk","do":"answer","say":"Got it, asking the chat now."}',
+      () => '{"do":"chat","message":"what is left to do"}',
+    );
+    voice.chatFollow = { window: "main|p1", read: true, voiceOf: "declined" };
+    try {
+      expect(await voice.respond("what is left to do", "")).toMatchObject({ do: "chat" });
+    } finally {
+      voice.chatFollow = null;
+    }
+    expect(calls.map((c) => c.who)).toEqual(["gemini"]);
+  });
+
+  it("an answer dropped because the user went on is logged as dropped, not as said (PLAN-VOICE-HANDS 35)", () => {
+    fakes(
+      () => "{}",
+      () => "{}",
+    );
+    (voice as unknown as { handle(e: object): void }).handle({ ev: "stale", id: "t2-1" });
+    const logged = callThisPc.mock.calls.filter((c) => c[0] === "voice_log_add").map((c) => c[1].turn);
+    expect(logged).toHaveLength(1);
+    expect(logged[0].route).toBe("dropped");
+  });
+
   it("a project named word for word but not looked up: the judge steps in and finds it; known or no name = no judge", async () => {
     const { calls } = fakes(
       () => '{"meant":"talk","do":"answer","say":"It is going well."}',

@@ -6,6 +6,7 @@ import {
   draftSaid,
   followAfterSend,
   followLine,
+  followWords,
   readOff,
   spokenAnswer,
   voiceOff,
@@ -37,6 +38,14 @@ describe("the voice follows the chat it started (PLAN-VOICE-HANDS J)", () => {
     expect(voiceOff(readOff(f))).toBeNull();
     expect(readOff({ ...f, voiceOf: "no" })).toBeNull();
     expect(readOff(null)).toBeNull();
+  });
+
+  it("the face says which chat work it follows, and nothing when it follows none (step 32)", () => {
+    expect(followWords(null)).toBe("");
+    const f = followAfterSend(null, "main");
+    expect(followWords(f)).toBe("Reading the chat's answers");
+    expect(followWords({ ...f, voiceOf: "yes" })).toBe("I am the chat's voice");
+    expect(followWords(readOff(f))).toBe("");
   });
 
   it("drafts add with one space and say when they are long", () => {

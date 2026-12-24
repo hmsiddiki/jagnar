@@ -72,6 +72,13 @@ export function voiceOff(f: Follow | null): Follow | null {
   return f.read ? { ...f, voiceOf: "declined" } : null;
 }
 
+/** What the face says while it only waits ("" when no chat is followed): the user sees that a chat is followed. */
+export function followWords(f: Follow | null): string {
+  if (!f) return "";
+  if (f.voiceOf === "yes") return "I am the chat's voice";
+  return f.read ? "Reading the chat's answers" : "";
+}
+
 /** Words added to what the chat box holds, with one space between. */
 export function withDraft(box: string, words: string): string {
   const a = box.trimEnd();
@@ -89,7 +96,12 @@ export function draftSaid(box: string): string {
 
 /** A table row as said aloud: its cells joined ("Photo: 5."); a separator row ("|---|") is dropped. */
 function tableRow(line: string): string | null {
-  const cells = line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+  const cells = line
+    .trim()
+    .replace(/^\|/, "")
+    .replace(/\|$/, "")
+    .split("|")
+    .map((c) => c.trim());
   if (cells.every((c) => /^:?-{2,}:?$/.test(c) || !c)) return null;
   return `${cells.filter(Boolean).join(": ")}.`;
 }

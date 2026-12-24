@@ -25,6 +25,7 @@
   import Eye from "@lucide/svelte/icons/eye";
   import { LIVE_NOTICE, liveLines, liveStatus } from "$lib/stores/liveMode";
   import { voice } from "$lib/stores/voice.svelte";
+  import { followWords } from "$lib/voiceFollow";
   import { runner } from "$lib/stores/runner.svelte";
   import { tasks } from "$lib/stores/tasks.svelte";
   import { ui, type OrganiserTab } from "$lib/stores/ui.svelte";
@@ -68,7 +69,7 @@
       ? run?.current
         ? `Plan run: ${run.current}`
         : "A plan is running"
-      : liveStatus(voice.live) || (WORDS[mode] ?? mode),
+      : liveStatus(voice.live) || (mode === "idle" && followWords(voice.chatFollow)) || (WORDS[mode] ?? mode),
   );
   /** Live mode (PLAN-LIVE-MODE step 6): the button starts or stops it; the red dot shows while it watches. */
   let liveOn = $derived(voice.live.state !== "off");

@@ -29,8 +29,18 @@ describe("a chat's ask read aloud", () => {
       tool: "AskUserQuestion",
       input: {
         questions: [
-          { question: "Which colour?", header: "Colour", multiSelect: false, options: [{ label: "Green" }, { label: "Blue" }] },
-          { question: "Publish now?", header: "When", multiSelect: false, options: [{ label: "Yes" }, { label: "Later" }] },
+          {
+            question: "Which colour?",
+            header: "Colour",
+            multiSelect: false,
+            options: [{ label: "Green" }, { label: "Blue" }],
+          },
+          {
+            question: "Publish now?",
+            header: "When",
+            multiSelect: false,
+            options: [{ label: "Yes" }, { label: "Later" }],
+          },
         ],
       },
     });

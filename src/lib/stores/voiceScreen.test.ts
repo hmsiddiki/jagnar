@@ -75,7 +75,9 @@ describe("who the voice is", () => {
     expect(TALKER_RULE).toContain("anything meant for the chat or the agent in it");
     expect(TALKER_RULE).toContain("was done or is being done now");
     // Windows log 2026-12-23: "tell the chat to check it" became a new worker job.
-    expect(VOICE_SYSTEM).toContain('Words to tell, ask or send to the chat open on the screen are "chat", never "work"');
+    expect(VOICE_SYSTEM).toContain(
+      'Words to tell, ask or send to the chat open on the screen are "chat", never "work"',
+    );
   });
 });
 

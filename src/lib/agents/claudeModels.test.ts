@@ -194,7 +194,9 @@ describe("Claude Code's models", () => {
     expect(choices[0]).toEqual({ id: "claude-haiku-5-5", label: "Haiku 5.5 · paid, $0.1 / $0.5 per M" });
     // Every row says it is paid, the cheapest too.
     expect(choices.every((c) => c.label.includes("paid"))).toBe(true);
-    expect(choices.find((c) => c.id === "claude-haiku-4-5")?.label).toBe("Haiku 4.5 · paid, $1 / $5 per M · earlier version");
+    expect(choices.find((c) => c.id === "claude-haiku-4-5")?.label).toBe(
+      "Haiku 4.5 · paid, $1 / $5 per M · earlier version",
+    );
     expect(priceWords([0.1, 0.5])).toBe("$0.1 / $0.5 per M");
   });
 

@@ -64,10 +64,18 @@ fn main() {
         ex.compute(&st)
     };
     let list = |f: &str| -> Vec<Vec<f32>> {
-        std::fs::read_to_string(f).unwrap().lines().filter(|l| !l.trim().is_empty()).map(read).collect()
+        std::fs::read_to_string(f)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(read)
+            .collect()
     };
     // At least 0.8 s of speech, as a talk-over check would have.
-    let owner: Vec<Vec<f32>> = list(&a[2]).into_iter().filter(|s| s.len() >= 12800).collect();
+    let owner: Vec<Vec<f32>> = list(&a[2])
+        .into_iter()
+        .filter(|s| s.len() >= 12800)
+        .collect();
     let bot = list(&a[3]);
     let (o_enroll, o_test) = owner.split_at(10);
     let (b_enroll, b_test) = bot.split_at(2);
@@ -87,20 +95,33 @@ fn main() {
             }
             sims.push(format!("{so:.2}/{sb:.2}"));
         }
-        println!("{name}: {user}/{} closer to the owner  (owner/assistant: {})", set.len(), sims.iter().take(12).cloned().collect::<Vec<_>>().join(" "));
+        println!(
+            "{name}: {user}/{} closer to the owner  (owner/assistant: {})",
+            set.len(),
+            sims.iter().take(12).cloned().collect::<Vec<_>>().join(" ")
+        );
     };
     show("owner alone", o_test.to_vec());
     show("assistant clean", b_test.to_vec());
-    show("assistant from speakers", b_test.iter().map(|s| from_speakers(s, 0.3)).collect());
+    show(
+        "assistant from speakers",
+        b_test.iter().map(|s| from_speakers(s, 0.3)).collect(),
+    );
     for gain in [0.15, 0.3, 0.6] {
         let mixed: Vec<Vec<f32>> = o_test
             .iter()
             .enumerate()
             .map(|(i, o)| {
                 let b = from_speakers(&b_test[i % b_test.len()], gain);
-                o.iter().enumerate().map(|(j, x)| x + b.get(j).copied().unwrap_or(0.0)).collect()
+                o.iter()
+                    .enumerate()
+                    .map(|(j, x)| x + b.get(j).copied().unwrap_or(0.0))
+                    .collect()
             })
             .collect();
-        show(&format!("owner over assistant (speaker gain {gain})"), mixed);
+        show(
+            &format!("owner over assistant (speaker gain {gain})"),
+            mixed,
+        );
     }
 }

@@ -10,7 +10,14 @@
    * it); only still frames are drawn when the system asks for reduced motion.
    */
   import { onMount } from "svelte";
-  import { drawFrame, FaceEngine, PLAIN_FRAME_MS, type FaceMotion, type FaceShape, type FaceState } from "$lib/assistant/faceEngine";
+  import {
+    drawFrame,
+    FaceEngine,
+    PLAIN_FRAME_MS,
+    type FaceMotion,
+    type FaceShape,
+    type FaceState,
+  } from "$lib/assistant/faceEngine";
   import { ownFace } from "$lib/assistant/ownFace.svelte";
 
   let {
@@ -59,7 +66,7 @@
   });
   // the voice, the user's voice or thinking wakes a settled face
   $effect(() => {
-    if ((level >= 0.02 || heard >= 0.02 || thinking)) wake();
+    if (level >= 0.02 || heard >= 0.02 || thinking) wake();
   });
   $effect(() => {
     engine.motion = motion;
@@ -127,8 +134,7 @@
   }
 
   /** Idle and quiet: while it settles (the rain fading out) 20 frames a second are enough; settled, none at all. */
-  const calm = () =>
-    engine.shown === "idle" && engine.wanted === "idle" && level < 0.02 && heard < 0.02 && !thinking;
+  const calm = () => engine.shown === "idle" && engine.wanted === "idle" && level < 0.02 && heard < 0.02 && !thinking;
   let drawnAt = 0;
 
   function loop(ms: number): void {

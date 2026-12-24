@@ -93,8 +93,11 @@ export async function seeStatus(id: string, status: string, title: string, open:
   if (!now && status !== "waiting" && ["ended", "failed", "stopped"].includes(status)) openAsks.delete(id);
   const ask = now ? nextAsk(id) : null;
   if (ask) for (const fn of listeners) fn({ kind: "ask", ask });
-  const did = await invoke<string>("chat_front", { session: id, waiting: now, screen: usedScreen.has(id), title }).catch(
-    () => "nothing",
-  );
+  const did = await invoke<string>("chat_front", {
+    session: id,
+    waiting: now,
+    screen: usedScreen.has(id),
+    title,
+  }).catch(() => "nothing");
   if (now && did === "forward") open(id);
 }

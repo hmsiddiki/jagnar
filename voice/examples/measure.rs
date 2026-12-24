@@ -41,7 +41,14 @@ fn far(x: &[f32]) -> Vec<f32> {
     for (i, &s) in x.iter().enumerate() {
         y[i] += s;
     }
-    let taps: Vec<(usize, f32)> = (1..40).map(|k| ((k * 160 + (k * 37) % 90) as usize, 0.6 * (-(k as f32) / 9.0).exp())).collect();
+    let taps: Vec<(usize, f32)> = (1..40)
+        .map(|k| {
+            (
+                (k * 160 + (k * 37) % 90) as usize,
+                0.6 * (-(k as f32) / 9.0).exp(),
+            )
+        })
+        .collect();
     let echo = std::env::var("NOECHO").is_err();
     let dry = y.clone();
     for (d, g) in taps.iter().filter(|_| echo) {
@@ -52,7 +59,12 @@ fn far(x: &[f32]) -> Vec<f32> {
     let speech_rms = (x.iter().map(|s| s * s).sum::<f32>() / x.len().max(1) as f32).sqrt();
     let gain = 0.125; // -18 dB
     let mut lp = 0.0f32;
-    let noise_rms = speech_rms * gain * std::env::var("NOISE").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.4);
+    let noise_rms = speech_rms
+        * gain
+        * std::env::var("NOISE")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .unwrap_or(0.4);
     for v in y.iter_mut() {
         lp = 0.9 * lp + 0.1 * rnd();
         *v = *v * gain + lp * noise_rms * 4.0;
@@ -71,7 +83,9 @@ fn hear(m: &Model, x: &[f32]) -> String {
             let s = r.create_stream();
             s.accept_waveform(RATE, x);
             r.decode(&s);
-            s.get_result().map(|r| r.text.trim().to_string()).unwrap_or_default()
+            s.get_result()
+                .map(|r| r.text.trim().to_string())
+                .unwrap_or_default()
         }
         Model::On(r) => {
             let s = r.create_stream();
@@ -81,7 +95,9 @@ fn hear(m: &Model, x: &[f32]) -> String {
             while r.is_ready(&s) {
                 r.decode(&s);
             }
-            r.get_result(&s).map(|r| r.text.trim().to_string()).unwrap_or_default()
+            r.get_result(&s)
+                .map(|r| r.text.trim().to_string())
+                .unwrap_or_default()
         }
     }
 }
@@ -138,19 +154,36 @@ fn main() {
         ] {
             let mut extra = std::collections::HashMap::new();
             extra.insert("lang".to_string(), serde_json::json!("en"));
-            let g = GenerationConfig { sid, num_steps: 6, speed: 1.0, extra: Some(extra), ..Default::default() };
-            let au = tts.generate_with_config(text, &g, None::<fn(&[f32], f32) -> bool>).expect("say");
-            clips.push((format!("wake{sid}"), resample(au.samples(), au.sample_rate())));
+            let g = GenerationConfig {
+                sid,
+                num_steps: 6,
+                speed: 1.0,
+                extra: Some(extra),
+                ..Default::default()
+            };
+            let au = tts
+                .generate_with_config(text, &g, None::<fn(&[f32], f32) -> bool>)
+                .expect("say");
+            clips.push((
+                format!("wake{sid}"),
+                resample(au.samples(), au.sample_rate()),
+            ));
         }
     }
     for f in a.iter().skip(3) {
         let w = Wave::read(f).expect("extra clip");
-        clips.push((f.rsplit(['/', '\\']).next().unwrap().into(), resample(w.samples(), w.sample_rate())));
+        clips.push((
+            f.rsplit(['/', '\\']).next().unwrap().into(),
+            resample(w.samples(), w.sample_rate()),
+        ));
     }
 
     let den = OfflineSpeechDenoiser::create(&OfflineSpeechDenoiserConfig {
         model: OfflineSpeechDenoiserModelConfig {
-            dpdfnet: OfflineSpeechDenoiserDpdfNetModelConfig { model: p(&m, "dpdfnet2.onnx"), attenuation_limit_db: 0.0 },
+            dpdfnet: OfflineSpeechDenoiserDpdfNetModelConfig {
+                model: p(&m, "dpdfnet2.onnx"),
+                attenuation_limit_db: 0.0,
+            },
             num_threads: 2,
             ..Default::default()
         },
@@ -167,7 +200,10 @@ fn main() {
         // Raise the cleaned far voice back up, as the helper does for a quiet microphone.
         let peak = d.iter().fold(0.0f32, |a, b| a.max(b.abs())).max(1e-4);
         let d: Vec<f32> = d.iter().map(|s| s * (0.5 / peak)).collect();
-        eprintln!("dpdfnet {n}: {dms} ms for {:.1} s", x.len() as f32 / RATE as f32);
+        eprintln!(
+            "dpdfnet {n}: {dms} ms for {:.1} s",
+            x.len() as f32 / RATE as f32
+        );
         let peakf = f.iter().fold(0.0f32, |a, b| a.max(b.abs())).max(1e-4);
         let fr: Vec<f32> = f.iter().map(|s| s * (0.5 / peakf)).collect();
         sets.push((n.clone(), "far".into(), fr));
@@ -181,9 +217,15 @@ fn main() {
 
     let mut models: Vec<(&str, Box<dyn Fn() -> Model>)> = Vec::new();
     let qm2 = qm.clone();
-    models.push(("whisper-base", Box::new(move || whisper(&format!("{qm2}/whisper"), threads))));
+    models.push((
+        "whisper-base",
+        Box::new(move || whisper(&format!("{qm2}/whisper"), threads)),
+    ));
     let qm3 = qm.clone();
-    models.push(("whisper-small", Box::new(move || whisper(&format!("{qm3}/whisper-small"), threads))));
+    models.push((
+        "whisper-small",
+        Box::new(move || whisper(&format!("{qm3}/whisper-small"), threads)),
+    ));
     let pk2 = pk.clone();
     models.push((
         "parakeet",
@@ -228,7 +270,10 @@ fn main() {
     ));
 
     for (name, make) in &models {
-        if only.as_ref().is_some_and(|o| !o.split(',').any(|x| x == *name)) {
+        if only
+            .as_ref()
+            .is_some_and(|o| !o.split(',').any(|x| x == *name))
+        {
             continue;
         }
         let t = Instant::now();
@@ -241,7 +286,11 @@ fn main() {
             let t = Instant::now();
             let text = hear(&model, x);
             let ms = t.elapsed().as_millis();
-            println!("{n:>8} {k:>9} {:>5} ms rtf {:.2} | {text}", ms, ms as f32 / 1000.0 / (x.len() as f32 / RATE as f32));
+            println!(
+                "{n:>8} {k:>9} {:>5} ms rtf {:.2} | {text}",
+                ms,
+                ms as f32 / 1000.0 / (x.len() as f32 / RATE as f32)
+            );
         }
     }
 }

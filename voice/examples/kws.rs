@@ -3,7 +3,9 @@
 //! kws <model dir> <positives list file> <negatives list file>
 //! KW: the names, "|"-separated ("HEY JAGNAR|HEY JAGNER"); SCORES and THRESHOLDS: comma lists to try.
 
-use sherpa_onnx::{KeywordSpotter, KeywordSpotterConfig, OnlineModelConfig, OnlineTransducerModelConfig, Wave};
+use sherpa_onnx::{
+    KeywordSpotter, KeywordSpotterConfig, OnlineModelConfig, OnlineTransducerModelConfig, Wave,
+};
 
 fn tokens(dir: &str) -> Vec<String> {
     std::fs::read_to_string(format!("{dir}/tokens.txt"))
@@ -80,7 +82,11 @@ fn scores(dir: &str) -> std::collections::HashMap<String, f32> {
 
 /// A name in the model's sound pieces, cut the way the model was trained (sentencepiece unigram: of all ways to
 /// cut a word into known pieces, the one with the best total score): "LIGHT UP" -> "▁ L IGHT ▁UP".
-fn pieces(text: &str, vocab: &[String], sc: &std::collections::HashMap<String, f32>) -> Option<String> {
+fn pieces(
+    text: &str,
+    vocab: &[String],
+    sc: &std::collections::HashMap<String, f32>,
+) -> Option<String> {
     let known: std::collections::HashSet<&str> = vocab.iter().map(|s| s.as_str()).collect();
     let mut out = Vec::new();
     for word in text.to_uppercase().split_whitespace() {
@@ -125,7 +131,12 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let dir = &a[1];
     let list = |f: &str| -> Vec<(String, Vec<f32>)> {
-        std::fs::read_to_string(f).unwrap().lines().filter(|l| !l.trim().is_empty()).map(|l| (l.to_string(), clip(l))).collect()
+        std::fs::read_to_string(f)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| (l.to_string(), clip(l)))
+            .collect()
     };
     let pos = list(&a[2]);
     let neg = list(&a[3]);
@@ -134,26 +145,47 @@ fn main() {
     let kw = std::env::var("KW").unwrap_or("HEY JAGNAR".into());
     let lines: Vec<String> = kw
         .split('|')
-        .map(|k| format!("{} @{}", pieces(k, &vocab, &sc).expect("pieces"), k.replace(' ', "_")))
+        .map(|k| {
+            format!(
+                "{} @{}",
+                pieces(k, &vocab, &sc).expect("pieces"),
+                k.replace(' ', "_")
+            )
+        })
         .collect();
     let lines: Vec<String> = match std::env::var("KW_FILE") {
-        Ok(f) => std::fs::read_to_string(f).unwrap().lines().filter(|l| !l.trim().is_empty()).map(String::from).collect(),
+        Ok(f) => std::fs::read_to_string(f)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(String::from)
+            .collect(),
         Err(_) => lines,
     };
     for l in &lines {
         println!("keyword: {l}");
     }
     let nums = |v: &str, d: &str| -> Vec<f32> {
-        std::env::var(v).unwrap_or(d.into()).split(',').map(|x| x.parse().unwrap()).collect()
+        std::env::var(v)
+            .unwrap_or(d.into())
+            .split(',')
+            .map(|x| x.parse().unwrap())
+            .collect()
     };
     for score in nums("SCORES", "1.0,2.0,3.0") {
         for thr in nums("THRESHOLDS", "0.1,0.15,0.25") {
             let c = KeywordSpotterConfig {
                 model_config: OnlineModelConfig {
                     transducer: OnlineTransducerModelConfig {
-                        encoder: Some(format!("{dir}/encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx")),
-                        decoder: Some(format!("{dir}/decoder-epoch-12-avg-2-chunk-16-left-64.onnx")),
-                        joiner: Some(format!("{dir}/joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx")),
+                        encoder: Some(format!(
+                            "{dir}/encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
+                        )),
+                        decoder: Some(format!(
+                            "{dir}/decoder-epoch-12-avg-2-chunk-16-left-64.onnx"
+                        )),
+                        joiner: Some(format!(
+                            "{dir}/joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
+                        )),
                     },
                     tokens: Some(format!("{dir}/tokens.txt")),
                     num_threads: 2,
@@ -191,7 +223,13 @@ fn main() {
             };
             let p = hits(&pos);
             let n = hits(&neg);
-            println!("score {score} threshold {thr}: woke {}/{} tries, false {}/{} ordinary", p.len(), pos.len(), n.len(), neg.len());
+            println!(
+                "score {score} threshold {thr}: woke {}/{} tries, false {}/{} ordinary",
+                p.len(),
+                pos.len(),
+                n.len(),
+                neg.len()
+            );
             if std::env::var("SHOW").is_ok() {
                 for x in &p {
                     println!("   woke: {x}");

@@ -19,11 +19,25 @@ describe("the fallback order", () => {
   it("a judge falls to the other judge first, then the talkers", () => {
     expect(talkChain("gemini", all)).toEqual(["gemini", "claude", "cloudflare", "nemotron", "free", "local"]);
     expect(talkChain("claude", all)).toEqual(["claude", "gemini", "cloudflare", "nemotron", "free", "local"]);
-    expect(talkChain("nemotron", all, "judge")).toEqual(["nemotron", "gemini", "claude", "cloudflare", "free", "local"]);
+    expect(talkChain("nemotron", all, "judge")).toEqual([
+      "nemotron",
+      "gemini",
+      "claude",
+      "cloudflare",
+      "free",
+      "local",
+    ]);
   });
 
   it("a talker falls to the other free talkers first, then the judges", () => {
-    expect(talkChain("cloudflare", all, "talk")).toEqual(["cloudflare", "nemotron", "free", "local", "gemini", "claude"]);
+    expect(talkChain("cloudflare", all, "talk")).toEqual([
+      "cloudflare",
+      "nemotron",
+      "free",
+      "local",
+      "gemini",
+      "claude",
+    ]);
     expect(talkChain("nemotron", all, "talk")).toEqual(["nemotron", "cloudflare", "free", "local", "gemini", "claude"]);
     expect(talkChain("gemini", all, "talk")).toEqual(["gemini", "cloudflare", "nemotron", "free", "local", "claude"]);
   });

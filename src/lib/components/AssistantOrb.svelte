@@ -13,6 +13,7 @@
    * or flying over the screen) this one is plain: only its eyes live. Otherwise it has the full movement.
    */
   import { voice } from "$lib/stores/voice.svelte";
+  import { followWords } from "$lib/voiceFollow";
   import { ui } from "$lib/stores/ui.svelte";
   import { runner } from "$lib/stores/runner.svelte";
   import { faceStateFor } from "$lib/assistant/faceEngine";
@@ -85,7 +86,7 @@
           ? `“${voice.heard}”`
           : stay && (mode === "listening" || mode === "idle")
             ? "Keeping listening: say stop to end"
-            : (WORDS[mode] ?? mode),
+            : (mode === "idle" && followWords(voice.chatFollow)) || (WORDS[mode] ?? mode),
   );
 
   function click() {
@@ -116,7 +117,15 @@
 >
   <span class="slot" aria-hidden="true">
     <span class="face-float" data-state={mode} use:spill>
-      <AssistantFace state={face} {level} {heard} {thinking} small breathe={false} plain={assistantLayer.bigFaceShown} />
+      <AssistantFace
+        state={face}
+        {level}
+        {heard}
+        {thinking}
+        small
+        breathe={false}
+        plain={assistantLayer.bigFaceShown}
+      />
     </span>
   </span>
   {#if !collapsed}

@@ -79,12 +79,27 @@ describe("appearance (15h)", () => {
 describe("notification settings (24u part 4, session B)", () => {
   it("defaults when missing and keeps good values", () => {
     expect(parseSettings(null).notifications).toEqual(DEFAULT_NOTIFICATIONS);
-    const kept = { desktop: false, what: "all", bundle: false, quiet: true, quietFrom: 60, quietTo: 420, chatPrompts: "notify" };
+    const kept = {
+      desktop: false,
+      what: "all",
+      bundle: false,
+      quiet: true,
+      quietFrom: 60,
+      quietTo: 420,
+      chatPrompts: "notify",
+    };
     expect(parseNotifications(kept)).toEqual(kept);
   });
 
   it("falls back on odd values", () => {
-    const n = parseNotifications({ desktop: "yes", what: "loud", quiet: 1, quietFrom: 5000, quietTo: -3, chatPrompts: "loud" });
+    const n = parseNotifications({
+      desktop: "yes",
+      what: "loud",
+      quiet: 1,
+      quietFrom: 5000,
+      quietTo: -3,
+      chatPrompts: "loud",
+    });
     expect(n).toEqual({ ...DEFAULT_NOTIFICATIONS, quietFrom: 1439, quietTo: 0 });
   });
 });

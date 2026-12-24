@@ -1118,6 +1118,7 @@ pub fn run(opts: Options) -> Result<(), String> {
                         }
                         turn += 1;
                         more_since = None;
+                        other_voice = false;
                         let (parts, lang) = std::mem::take(&mut heard_parts);
                         emit(json!({"ev": "more_talk", "turn": turn}));
                         emit(json!({"ev": "listening", "why": "more"}));
@@ -1349,6 +1350,7 @@ pub fn run(opts: Options) -> Result<(), String> {
                     Mode::Listening { .. } if Instant::now() < chime_until => {}
                     Mode::Listening {
                         spoke,
+                        why,
                         parts,
                         lang,
                         last_end,
@@ -1367,10 +1369,15 @@ pub fn run(opts: Options) -> Result<(), String> {
                             keep(&models, p, &s);
                         }
                         // Only my voice: pieces in another voice (a TV, other people) are let go before they are
-                        // heard.
-                        if s.only_me
+                        // heard. Step 35: words joined to a talk that had ended are the user's own too, "only my
+                        // voice" on or off (with their print ready).
+                        let others_out = others_left_out(s.only_me, why);
+                        if s.only_me && !pieces.is_empty() {
+                            load_prints(&mut prints, &mut prints_failed, &models);
+                        }
+                        if others_out
                             && !pieces.is_empty()
-                            && let Some(pr) = load_prints(&mut prints, &mut prints_failed, &models)
+                            && let Some(pr) = prints.as_ref()
                         {
                             let before = pieces.len();
                             pieces.retain(|p| pr.is_me(p) != Some(false));
@@ -1381,6 +1388,10 @@ pub fn run(opts: Options) -> Result<(), String> {
                             // Only the TV talked so far: the user has not spoken (the quiet end still comes).
                             if other_voice && parts.is_empty() {
                                 *spoke = false;
+                            }
+                            // Another voice after the user's talk: that talk stands as it was, and ends.
+                            if other_voice && !parts.is_empty() && last_end.is_none() {
+                                *last_end = Some(Instant::now());
                             }
                         }
                         if parts.is_empty() && !pieces.is_empty() {
@@ -1398,7 +1409,7 @@ pub fn run(opts: Options) -> Result<(), String> {
                                 talk_moods.push(warm_mood.hear(p));
                             }
                         }
-                        if vad.speaking() && !*spoke && !(s.only_me && other_voice) {
+                        if vad.speaking() && !*spoke && !(others_out && other_voice) {
                             *spoke = true;
                             emit(json!({"ev": "speech"}));
                         }
@@ -1428,7 +1439,7 @@ pub fn run(opts: Options) -> Result<(), String> {
                             unfinished_ms
                         });
                         if !parts.is_empty()
-                            && (!vad.speaking() || (s.only_me && other_voice))
+                            && (!vad.speaking() || (others_out && other_voice))
                             && last_end.is_some_and(|t| t.elapsed() >= wait)
                         {
                             turn += 1;
@@ -1679,6 +1690,12 @@ const JOIN_WINDOW: Duration = Duration::from_secs(6);
 /// Whether words heard this long after the last talk ended still belong to it.
 fn may_join(waited: Duration) -> bool {
     waited < JOIN_WINDOW
+}
+
+/// Whether speech in another voice is let go while listening: always with "only my voice", and when the words would be
+/// joined to a talk that had already ended ("more"): only the user carries their own talk on.
+fn others_left_out(only_me: bool, why: &str) -> bool {
+    only_me || why == "more"
 }
 
 /// An answer's id names the talk it answers ("t3-1733100000"): one for an older talk is stale. Other ids (greetings,
@@ -2016,6 +2033,15 @@ mod tests {
         assert!(may_join(Duration::from_millis(2500)));
         assert!(!may_join(Duration::from_secs(6)));
         assert!(!may_join(Duration::from_secs(120)));
+    }
+
+    #[test]
+    fn another_voice_is_never_joined_to_an_ended_talk() {
+        assert!(others_left_out(false, "more"));
+        assert!(others_left_out(true, "wake"));
+        // A new talk with "only my voice" off is anyone's.
+        assert!(!others_left_out(false, "wake"));
+        assert!(!others_left_out(false, "interrupt"));
     }
 
     #[test]

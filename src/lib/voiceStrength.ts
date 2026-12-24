@@ -116,11 +116,7 @@ export function rowFor(id: string, release: StrengthRow[] = []): StrengthRow | u
 }
 
 /** How strong a model is for the voice: the table first, then a saved check, else unknown. */
-export function gradeOf(
-  id: string,
-  release: StrengthRow[] = [],
-  checks: Record<string, StrengthCheck> = {},
-): Graded {
+export function gradeOf(id: string, release: StrengthRow[] = [], checks: Record<string, StrengthCheck> = {}): Graded {
   const row = rowFor(id, release);
   if (row) return { grade: row.score >= STRONG_BAR ? "strong" : "light", score: row.score, from: "table" };
   const c = checks[id];

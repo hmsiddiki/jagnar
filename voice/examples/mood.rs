@@ -7,7 +7,9 @@
 
 use ort::session::Session;
 use ort::value::Tensor;
-use sherpa_onnx::{LinearResampler, OfflineRecognizer, OfflineRecognizerConfig, OfflineSenseVoiceModelConfig};
+use sherpa_onnx::{
+    LinearResampler, OfflineRecognizer, OfflineRecognizerConfig, OfflineSenseVoiceModelConfig,
+};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -25,7 +27,13 @@ impl Ear for Sv {
         let s = self.0.create_stream();
         s.accept_waveform(RATE, samples);
         self.0.decode(&s);
-        s.get_result().map(|r| r.emotion.trim_matches(|c| c == '<' || c == '>' || c == '|').to_string()).unwrap_or_default()
+        s.get_result()
+            .map(|r| {
+                r.emotion
+                    .trim_matches(|c| c == '<' || c == '>' || c == '|')
+                    .to_string()
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -45,13 +53,19 @@ impl Ear for E8 {
         let t = Tensor::from_array(([1usize, x.len()], x)).unwrap();
         let out = self.session.run(ort::inputs!["input_values" => t]).unwrap();
         let (_, data) = out[0].try_extract_tensor::<f32>().unwrap();
-        let best = data.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map(|(i, _)| i).unwrap_or(0);
+        let best = data
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .map(|(i, _)| i)
+            .unwrap_or(0);
         self.labels[best].clone()
     }
 }
 
 fn load_e8(dir: &Path) -> E8 {
-    let cfg: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+    let cfg: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
     let map = cfg["id2label"].as_object().unwrap();
     let mut labels = vec![String::new(); map.len()];
     for (k, v) in map {
@@ -111,13 +125,20 @@ fn read_wav(path: &Path) -> Option<(Vec<f32>, i32)> {
                     (3, 64) => f64::from_le_bytes(s.try_into().unwrap()) as f32,
                     (1, 8) => (s[0] as f32 - 128.0) / 128.0,
                     (1, 16) => i16::from_le_bytes(s.try_into().unwrap()) as f32 / 32768.0,
-                    (1, 24) => ((i32::from_le_bytes([0, s[0], s[1], s[2]])) >> 8) as f32 / 8_388_608.0,
+                    (1, 24) => {
+                        ((i32::from_le_bytes([0, s[0], s[1], s[2]])) >> 8) as f32 / 8_388_608.0
+                    }
                     (1, 32) => i32::from_le_bytes(s.try_into().unwrap()) as f32 / 2_147_483_648.0,
                     _ => 0.0,
                 }
             };
             let out = (0..frames)
-                .map(|f| (0..ch as usize).map(|c| get(f * ch as usize + c)).sum::<f32>() / ch as f32)
+                .map(|f| {
+                    (0..ch as usize)
+                        .map(|c| get(f * ch as usize + c))
+                        .sum::<f32>()
+                        / ch as f32
+                })
                 .collect();
             return Some((out, rate as i32));
         }
@@ -148,11 +169,20 @@ fn main() {
     let (kind, model, test) = (&a[1], Path::new(&a[2]), Path::new(&a[3]));
     let per: usize = a.get(4).and_then(|s| s.parse().ok()).unwrap_or(30);
     let t = Instant::now();
-    let mut ear: Box<dyn Ear> = if kind == "sv" { Box::new(load_sv(model)) } else { Box::new(load_e8(model)) };
+    let mut ear: Box<dyn Ear> = if kind == "sv" {
+        Box::new(load_sv(model))
+    } else {
+        Box::new(load_e8(model))
+    };
     println!("model {kind}: loaded in {} ms", t.elapsed().as_millis());
     let mut table: BTreeMap<String, BTreeMap<String, u32>> = BTreeMap::new();
     let (mut ms_all, mut secs_all, mut n_all) = (0u128, 0f32, 0u32);
-    let mut folders: Vec<PathBuf> = std::fs::read_dir(test).unwrap().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    let mut folders: Vec<PathBuf> = std::fs::read_dir(test)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
     folders.sort();
     for f in folders {
         let name = f.file_name().unwrap().to_string_lossy().to_string();
@@ -171,7 +201,11 @@ fn main() {
             ms_all += t.elapsed().as_millis();
             secs_all += samples.len() as f32 / RATE as f32;
             n_all += 1;
-            *table.entry(mood.clone()).or_default().entry(heard).or_default() += 1;
+            *table
+                .entry(mood.clone())
+                .or_default()
+                .entry(heard)
+                .or_default() += 1;
         }
     }
     for (mood, heard) in &table {
