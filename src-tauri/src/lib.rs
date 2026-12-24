@@ -36,6 +36,7 @@ pub mod file_watch;
 pub mod files;
 pub mod free_relays;
 pub mod gate;
+pub mod gemini_live;
 pub mod guard;
 pub mod git;
 pub mod home;
