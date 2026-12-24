@@ -886,6 +886,7 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
         // Per microphone + speaker pair: the voice check's settings and numbers (docs/PLAN-VOICE-CHECK.md V5).
         "profiles": {},
     });
+    v["search_url"] = json!("");
     // Set here, not in the literal above: more keys there pass json!'s recursion limit.
     // PLAN-VOICE-HANDS 16: the judge's notes for the talker, newest first.
     v["notes"] = json!([]);

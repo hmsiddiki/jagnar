@@ -168,8 +168,9 @@ export type VoiceSettings = {
    * "local:<Ollama model>" or "online:<provider/model>" (Settings, Models). The model must read pictures. */
   screen_reader?: string;
   /** S6, PLAN-SEARCH: the web search for fresh facts: Jagnar's own (empty), the user's service first ("brave" or
-   * "tavily", with their key), or none ("off": the browser is offered). */
-  search?: "" | "brave" | "tavily" | "off";
+   * "tavily", with their key; "searxng", their own at `search_url`), or none ("off": the browser is offered). */
+  search?: "" | "brave" | "tavily" | "searxng" | "off";
+  search_url?: string;
   /** S5: simple things (stop, go on, open a part of the app, the time) decided on this computer, no model call. */
   decide_here?: boolean;
   /** What it calls the user when woken ("Yes, boss?"); also given to the thinking model (M1). */
@@ -260,6 +261,10 @@ export function loggedSaid(r: VoiceReply): string {
       return `web search: ${r.query}`;
     case "picture":
       return `picture: ${r.prompt}`;
+    case "research":
+      return `research: ${r.question}`;
+    case "research_stop":
+      return "stop the research";
     case "recall":
       return `looked back: ${r.query}`;
     case "find":
@@ -414,6 +419,16 @@ export type VoiceStatus = {
 };
 
 export type VoiceEvent = { ev: string; [k: string]: unknown };
+
+/** PLAN-SEARCH 6: how a research stands (web_research.rs). */
+export interface ResearchState {
+  id: string;
+  state: "working" | "done" | "stopped" | "failed";
+  note: string;
+  path?: string;
+  short?: string;
+  error?: string;
+}
 
 /** V3: a job on the screen (screen_loop.rs status). */
 export type ScreenJob = {
@@ -2477,6 +2492,37 @@ class Voice {
     return { facts: r.answerSpoken || r.text, count: r.count };
   }
 
+  /** PLAN-SEARCH 6: the research the voice started, while it works (what it does now is shown and can be told). */
+  researching = $state<{ id: string; question: string; note: string } | null>(null);
+
+  /** Has a question researched on the web in the background and answers how it ended; the report is in `dir`. */
+  async research(question: string, dir: string, every = 1500): Promise<ResearchState> {
+    if (this.researching)
+      throw new Error("I am still researching something else. Tell me to stop it, or wait until it is done.");
+    // Held at once: a second ask in the same moment starts none.
+    const mine = { id: "", question, note: "" };
+    this.researching = mine;
+    try {
+      let r = await callThisPc<ResearchState>("web_research_start", { question, dir });
+      while (r.state === "working") {
+        this.researching = { id: r.id, question, note: r.note };
+        await new Promise((done) => setTimeout(done, every));
+        r = await callThisPc<ResearchState>("web_research_status", { id: r.id });
+      }
+      return r;
+    } finally {
+      this.researching = null;
+    }
+  }
+
+  /** Stops the research under way; false when there is none. */
+  async stopResearch(): Promise<boolean> {
+    const id = this.researching?.id;
+    if (!id) return false;
+    await callThisPc("web_research_stop", { id });
+    return true;
+  }
+
   /** PLAN-SEARCH 4: how much of the web searches and pages read is kept on this computer. */
   webKept(): Promise<WebKept> {
     return callThisPc<WebKept>("web_store_info");
@@ -2871,7 +2917,7 @@ class Voice {
     const strong = asking ? `\nA stronger model can be asked: ${asking.name}.` : "";
     const prompt = `${manner}${mood}${stay}${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said; bring it up only when the user asks about it or about that work):\n${chat}\n` : ""}\nThe user's language: ${language}.\n${clockLine(new Date())}${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
 What you can open in the app (id: what it opens):
-${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? (this.pending.act === "question" ? `\nYou asked the user a question with choices (${(this.pending.options ?? []).join("; ") || "their own words"}): ${this.pending.question}` : `\nYou asked the user (yes/no): ${this.pending.question}`) : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${facts ? "" : searchLine(this.status?.settings.search)}${this.have.cloudflareUrl ? "\nPictures: set up (free through Cloudflare, saved in the project's pictures folder)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe}${misheardForVoice(this.status?.settings)}${this.placesLine()}${notesForVoice(this.status?.settings.notes)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${followLine(this.chatFollow, this.box)}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}${knownForVoice(known, foundNow)}${this.addedLine()}${foundNow ? `\nFound just now in Jagnar's lists for these words (answer from it; do not find it again): ${foundNow}` : ""}${strong}
+${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? (this.pending.act === "question" ? `\nYou asked the user a question with choices (${(this.pending.options ?? []).join("; ") || "their own words"}): ${this.pending.question}` : `\nYou asked the user (yes/no): ${this.pending.question}`) : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${this.researching ? `\nA web research is under way: ${this.researching.question} (${this.researching.note || "starting"})` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${facts ? "" : searchLine(this.status?.settings.search)}${this.have.cloudflareUrl ? "\nPictures: set up (free through Cloudflare, saved in the project's pictures folder)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe}${misheardForVoice(this.status?.settings)}${this.placesLine()}${notesForVoice(this.status?.settings.notes)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${followLine(this.chatFollow, this.box)}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}${knownForVoice(known, foundNow)}${this.addedLine()}${foundNow ? `\nFound just now in Jagnar's lists for these words (answer from it; do not find it again): ${foundNow}` : ""}${strong}
 The user says now: ${text}${
       recalled
         ? `
@@ -3313,6 +3359,8 @@ export type VoiceReply =
   | { do: "pick"; answer: string }
   | { do: "search"; query: string; weather?: string; news?: boolean }
   | { do: "picture"; prompt: string }
+  | { do: "research"; question: string }
+  | { do: "research_stop" }
   | { do: "recall"; query: string }
   | { do: "find"; name: string; kind: FindKind | ""; say: string }
   | { do: "end"; say: string; tone?: Tone }
@@ -3423,6 +3471,7 @@ While a lesson is on (below), the user's words are notes for it: reply {"do":"no
 {"do":"pick","answer":"..."} only when you asked the user a question with choices (below) and this is their answer: answer is the exact text of the choice they mean, by its meaning in any language, or their own words when they answer with something else; when it is unclear which they mean, ask again with {"do":"answer"}.
 For "what is running", answer from "Running now" below.
 {"do":"search","query":"..."} when the question needs fresh facts you cannot know (news, weather, prices, scores, today's events, anything recent); query is a short web search. For the weather add "weather":"..." with the place in English (city, country; the user's own place when they name none and it is known below); for news add "news":true. Never when "Fresh facts" are given below: answer from those, naming the source in a few words.
+{"do":"research","question":"..."} only when the user asks for research or a report on something from the web (look into it thoroughly, compare, find out everything about): it takes some minutes, works in the background and saves a report in the open project; question is the whole question with every detail they gave. For one quick fact use search. {"do":"research_stop"} when they want the research under way (below) stopped.
 {"do":"picture","prompt":"..."} when the user asks you to make, draw or create a picture or an image and "Pictures" below says they are set up; prompt describes it in English (what it shows, style, colours). When pictures are not set up, answer that they need a free Cloudflare account in Settings, Models.
 {"do":"recall","query":"..."} when the user asks about anything earlier than this talk: what they asked or said before, what you did or why you did it (earlier, before, yesterday, last week, last time); query is a few words to look for, or "" for the latest talks. You keep a log of your talks, so never say you have no record before looking back. When "Earlier talks" are given below, you have already looked back: answer from them with "answer", never "recall" again; if they do not show it, say so.
 {"do":"find","name":"...","kind":"...","say":"..."} when the user talks about one of their own projects, plans, tasks, reminders or memory notes by name and it is not in "Found just now" or "Known in this talk" below: Jagnar looks it up in its own lists. name is the name as the user said it (keep their words, never correct or translate them); kind is "project", "plan", "task", "reminder" or "note", or "" when unsure; say is a few words such as "Give me a moment." Never for files on the computer (that is pc find), the web or earlier talks. When "Found just now" or "Known in this talk" shows it, answer from that, never find it again.${ADD_RULES}
@@ -3629,6 +3678,8 @@ const PLAIN_DOS = new Set([
   "look",
   "search",
   "picture",
+  "research",
+  "research_stop",
   "find",
   ...ADD_DOS,
 ]);
@@ -3689,6 +3740,9 @@ export function parseReply(raw: string): VoiceReply {
       }
       const picture = typeof v.prompt === "string" ? v.prompt.trim() : "";
       if (v.do === "picture" && picture) return { do: "picture", prompt: picture };
+      const toResearch = typeof v.question === "string" ? v.question.trim() : "";
+      if (v.do === "research" && toResearch) return { do: "research", question: toResearch };
+      if (v.do === "research_stop") return { do: "research_stop" };
       if (v.do === "recall") return { do: "recall", query };
       const name = typeof v.name === "string" ? v.name.trim() : "";
       if (v.do === "find" && name)

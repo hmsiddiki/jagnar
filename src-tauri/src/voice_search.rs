@@ -129,11 +129,83 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
+/// The search service the user chose (Settings, Voice).
+#[derive(Debug, Clone, Default)]
+pub struct Service {
+    /// "brave", "tavily", "searxng"; anything else is Jagnar's own search.
+    pub name: String,
+    /// Where the user's own SearXNG is.
+    pub url: String,
+}
+
+impl Service {
+    pub fn of(voice: &Value) -> Service {
+        let text = |k: &str| voice[k].as_str().unwrap_or("").trim().to_string();
+        Service {
+            name: text("search"),
+            url: text("search_url"),
+        }
+    }
+}
+
+/// SearXNG's results ("results": title, url, content).
+pub fn searxng_hits(v: &Value) -> Vec<Hit> {
+    v["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            let url = r["url"].as_str().filter(|u| u.starts_with("http"))?;
+            Some(Hit {
+                title: cut(r["title"].as_str().unwrap_or(""), 120),
+                url: url.to_string(),
+                text: cut(r["content"].as_str().unwrap_or(""), 500),
+            })
+        })
+        .take(8)
+        .collect()
+}
+
+/// Searches through the user's own SearXNG (it may be on their home network: it is their address).
+fn searxng(url: &str, query: &str, news: bool) -> Result<Vec<Hit>, String> {
+    let base = url.trim().trim_end_matches('/');
+    if !base.starts_with("http://") && !base.starts_with("https://") {
+        return Err(
+            "No SearXNG address is set (Settings, Voice): it starts with http:// or https://."
+                .into(),
+        );
+    }
+    let mut r = agent()
+        .get(&format!("{base}/search"))
+        .query("q", query)
+        .query("format", "json")
+        .query("categories", if news { "news" } else { "general" })
+        .call()
+        .map_err(|e| format!("Your SearXNG could not be reached: {e}"))?;
+    match r.status().as_u16() {
+        200..300 => {}
+        403 => {
+            return Err(
+                "Your SearXNG refused: add json to \"formats\" under \"search\" in its settings.yml.".into(),
+            );
+        }
+        s => return Err(format!("Your SearXNG answered {s}.")),
+    }
+    let text = r.body_mut().read_to_string().unwrap_or_default();
+    let v: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("The answer of your SearXNG could not be read: {e}"))?;
+    Ok(searxng_hits(&v))
+}
+
 /// Searches the web: the user's own service first when one is set, else (or when it fails) Jagnar's own search.
-pub fn find(provider: &str, query: &str, news: bool) -> Result<Vec<Hit>, String> {
+pub fn find(service: &Service, query: &str, news: bool) -> Result<Vec<Hit>, String> {
+    let provider = service.name.as_str();
     find_with(
         provider,
         || {
+            if provider == "searxng" {
+                return searxng(&service.url, query, news);
+            }
             let key = crate::model_keys::get(provider).unwrap_or_default();
             search(provider, &key, query)
         },
@@ -146,7 +218,7 @@ fn find_with(
     own_service: impl FnOnce() -> Result<Vec<Hit>, String>,
     jagnars: impl FnOnce() -> Result<Vec<Hit>, String>,
 ) -> Result<Vec<Hit>, String> {
-    if !PROVIDERS.contains(&provider) {
+    if !PROVIDERS.contains(&provider) && provider != "searxng" {
         return jagnars();
     }
     match own_service() {
@@ -215,6 +287,55 @@ pub fn search(provider: &str, key: &str, query: &str) -> Result<Vec<Hit>, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Answers one request with `status` and `body`, and gives the request's first line.
+    fn one_answer(status: &str, body: &str) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{BufRead, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let answer = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let t = std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            let mut lines = std::io::BufReader::new(c.try_clone().unwrap()).lines();
+            let first = lines.next().unwrap().unwrap();
+            while lines.next().unwrap().unwrap() != "" {}
+            c.write_all(answer.as_bytes()).unwrap();
+            first
+        });
+        (url, t)
+    }
+
+    #[test]
+    fn the_users_own_searxng_answers() {
+        let body = r#"{"results": [
+            {"title": "A", "url": "https://a.org/x", "content": "about a"},
+            {"title": "no page", "url": "magnet:x", "content": ""}]}"#;
+        let (url, asked) = one_answer("200 OK", body);
+        let service = Service::of(&json!({"search": "searxng", "search_url": format!(" {url}/ ")}));
+        let hits = find(&service, "solar pump", true).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(
+            (hits[0].url.as_str(), hits[0].text.as_str()),
+            ("https://a.org/x", "about a")
+        );
+        let line = asked.join().unwrap();
+        assert!(
+            line.starts_with("GET /search?q=solar") && line.contains("format=json&categories=news"),
+            "{line}"
+        );
+        // JSON not allowed there: said with what to change; no address: said too.
+        let (url, asked) = one_answer("403 Forbidden", "");
+        assert!(searxng(&url, "x", false).unwrap_err().contains("formats"));
+        asked.join().unwrap();
+        assert!(
+            searxng("", "x", false)
+                .unwrap_err()
+                .contains("No SearXNG address")
+        );
+    }
 
     #[test]
     fn brave_results_become_plain_hits() {

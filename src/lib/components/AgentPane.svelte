@@ -660,6 +660,33 @@
     }
   }
 
+  /** PLAN-SEARCH 6: a research in the background; the talk goes on meanwhile, and its report opens when it is there. */
+  async function research(question: string) {
+    const at = project && !project.missing ? { id: project.id, path: project.path } : null;
+    if (!at) return void voice.speak("Open a project first: I save the report there.", true).catch(() => {});
+    if (voice.status?.settings.search === "off")
+      return void voice.speak("My web search is turned off in Settings, Voice.", false).catch(() => {});
+    try {
+      const work = voice.research(question, at.path);
+      if (voice.researching?.question === question && !voice.researching.id)
+        void voice.speak("I am looking into it. I will tell you when the report is there.", false).catch(() => {});
+      const r = await work;
+      if (r.state === "stopped") return void voice.speak("The research is stopped.", false).catch(() => {});
+      if (r.state === "failed" || !r.path) throw new Error(r.error || "The research did not work.");
+      // Opened only while its project is still the one shown: the user may have gone on elsewhere.
+      const rel = project?.id === at.id ? relPath(at.path, r.path) : null;
+      if (rel) {
+        if (!layout.state.workVisible) layout.toggleWork();
+        await editor.open(at.id, rel);
+      }
+      void voice
+        .speak(`The report is ready, in the project's research folder. ${r.short ?? ""}`.trim(), true)
+        .catch(() => {});
+    } catch (e) {
+      void voice.speak(e instanceof Error ? e.message : String(e), true).catch(() => {});
+    }
+  }
+
   async function spoken(text: string, facts = "") {
     const turn = voice.turn;
     // K4: during a lesson every word is a note for its steps (the model only decides whether it ends).
@@ -716,6 +743,13 @@
         return void voice.speak(e instanceof Error ? e.message : String(e), true).catch(() => {});
       }
     }
+    if (r.do === "research_stop") {
+      const stopped = await voice.stopResearch().catch(() => false);
+      // The research itself says that it stopped.
+      if (!stopped) void voice.speak("No research is under way.", false).catch(() => {});
+      return;
+    }
+    if (r.do === "research") return void research(r.question);
     // A yes/no question stands only for the next words (a reply that is something else drops it).
     if (await answerAsk(r)) return;
     const asked = voice.pending;

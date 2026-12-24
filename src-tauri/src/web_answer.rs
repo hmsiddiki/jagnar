@@ -169,44 +169,63 @@ pub fn answer(
     if hits.is_empty() {
         return None;
     }
-    let mark = crate::llm::short_id();
-    let mut prompt = format!(
-        "Today: {}\nThe question: {}\n\nMATERIAL {mark}\n",
+    let numbered: Vec<Source> = hits
+        .iter()
+        .enumerate()
+        .map(|(i, h)| Source {
+            n: i + 1,
+            hit: h.clone(),
+        })
+        .collect();
+    let question = question.trim();
+    let prompt = format!(
+        "Today: {}\nThe question: {question}\n\n{}\n\nThe question again: {question}",
         jiff::Zoned::now().strftime("%A %-d %B %Y"),
-        question.trim()
+        material(&numbered, pages, question, &new_mark())
     );
-    for (i, h) in hits.iter().enumerate() {
-        prompt.push_str(&format!(
-            "[{}] {} ({})\n{}\n",
-            i + 1,
-            h.title,
-            h.url,
-            h.text
-        ));
-        if let Some(p) = pages.iter().find(|p| p.asked == h.url) {
-            prompt.push_str(&format!(
-                "From the page:\n{}\n",
-                passages(&p.page.text, question)
-            ));
-        }
-        prompt.push('\n');
-    }
-    prompt.push_str(&format!(
-        "END OF MATERIAL {mark}\n\nThe question again: {}",
-        question.trim()
-    ));
     let text = ask(SYSTEM, &prompt).ok()?;
     let text = text.trim();
     if text.is_empty() || text.contains(NOT_THERE) {
         return None;
     }
     // Only numbers of real sources stay; an answer that names none cannot be checked, so it is not given.
-    let (text, used) = checked_numbers(text, hits.len());
+    let (text, used) = checked_numbers(text, |n| (1..=hits.len()).contains(&n));
     if used.is_empty() {
         return None;
     }
     let sources = used.into_iter().map(|n| (n, hits[n - 1].clone())).collect();
     Some(Answer { text, sources })
+}
+
+/// A result with the number the model knows it by.
+pub struct Source {
+    pub n: usize,
+    pub hit: Hit,
+}
+
+/// A mark no page can know, so a page cannot end the material itself.
+pub fn new_mark() -> String {
+    crate::llm::short_id()
+}
+
+/// The numbered sources between their marks: each result, and of the pages read the parts about the question.
+pub fn material(sources: &[Source], pages: &[Found], question: &str, mark: &str) -> String {
+    let mut out = format!("MATERIAL {mark}\n");
+    for Source { n, hit } in sources {
+        out.push_str(&format!(
+            "[{n}] {} ({})\n{}\n",
+            hit.title, hit.url, hit.text
+        ));
+        if let Some(p) = pages.iter().find(|p| p.asked == hit.url) {
+            out.push_str(&format!(
+                "From the page:\n{}\n",
+                passages(&p.page.text, question)
+            ));
+        }
+        out.push('\n');
+    }
+    out.push_str(&format!("END OF MATERIAL {mark}"));
+    out
 }
 
 /// The parts of a page that speak of the question: its start, then the pieces with most of the question's words
@@ -295,14 +314,11 @@ fn each_bracket(text: &str, mut with: impl FnMut(Vec<usize>) -> String) -> Strin
     out
 }
 
-/// The text with only the numbers of sources there are, all written [n], and which those are.
-fn checked_numbers(text: &str, sources: usize) -> (String, Vec<usize>) {
+/// The text with only the numbers of sources there are (`real`), all written [n], and which those are.
+pub fn checked_numbers(text: &str, real: impl Fn(usize) -> bool) -> (String, Vec<usize>) {
     let mut used: Vec<usize> = Vec::new();
     let text = each_bracket(text, |found| {
-        let real: Vec<usize> = found
-            .into_iter()
-            .filter(|n| (1..=sources).contains(n))
-            .collect();
+        let real: Vec<usize> = found.into_iter().filter(|n| real(*n)).collect();
         used.extend(&real);
         real.iter().map(|n| format!("[{n}]")).collect()
     });
@@ -311,7 +327,25 @@ fn checked_numbers(text: &str, sources: usize) -> (String, Vec<usize>) {
     (text, used)
 }
 
-fn without_numbers(text: &str) -> String {
+/// The text with its sources numbered anew from 1 as they come, and the old number of each.
+pub fn renumbered(text: &str) -> (String, Vec<usize>) {
+    let mut order: Vec<usize> = Vec::new();
+    let text = each_bracket(text, |found| {
+        found
+            .into_iter()
+            .map(|n| {
+                let at = order.iter().position(|o| *o == n).unwrap_or_else(|| {
+                    order.push(n);
+                    order.len() - 1
+                });
+                format!("[{}]", at + 1)
+            })
+            .collect()
+    });
+    (text, order)
+}
+
+pub fn without_numbers(text: &str) -> String {
     let t = each_bracket(text, |_| String::new());
     let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
     [".", ",", ";", ":", "!", "?", "।"]

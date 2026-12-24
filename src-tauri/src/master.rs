@@ -155,6 +155,8 @@ pub struct Master {
     signed: Mutex<Option<(Instant, bool)>>,
     /// O4: This PC's voice (the jagnar-voice helper and the windows that follow it). Never on a server.
     voice: Arc<crate::voice::Voice>,
+    /// PLAN-SEARCH 6: the researches under way, and the last ended ones.
+    research: crate::web_research::Jobs,
     /// Step 56 on Linux: the chat's speaker through the system's speech.
     reader: crate::read_aloud::Reader,
 }
@@ -366,6 +368,7 @@ impl Master {
             lives: Arc::default(),
             signed: Mutex::default(),
             voice: Arc::default(),
+            research: Default::default(),
             reader: Default::default(),
         })
     }
@@ -2813,7 +2816,7 @@ impl Master {
             // S6, PLAN-SEARCH 1: a web search for the voice and the agents: the service and key the user chose
             // (Settings, Voice), else Jagnar's own search, which needs none.
             "voice_search" => {
-                let provider = self.voice_settings()["search"].as_str().unwrap_or("").to_string();
+                let service = crate::voice_search::Service::of(&self.voice_settings());
                 // A place named for the weather: its weather is the whole answer; not known or no answer: a search.
                 let weather = crate::web_weather::weather(&s(args, "weather")).ok().flatten();
                 let whole = weather.is_some();
@@ -2822,8 +2825,8 @@ impl Master {
                     Some(w) => vec![w],
                     None => {
                         let news = b(args, "news");
-                        crate::web_store::search(&self.db, &provider, &query, news, || {
-                            crate::voice_search::find(&provider, &query, news)
+                        crate::web_store::search(&self.db, &service.name, &query, news, || {
+                            crate::voice_search::find(&service, &query, news)
                         })?
                     }
                 };
@@ -2866,6 +2869,31 @@ impl Master {
                 })?;
                 Ok(crate::web_read::portion(&page, from))
             }
+            // PLAN-SEARCH 6: a research in the background; its report is saved in the project `dir`.
+            "web_research_start" => {
+                let settings = crate::settings::get_all(&self.db).unwrap_or_default();
+                let models = crate::web_answer::free_models(&settings).ok_or(
+                    "A research needs a free model: set one up in Settings, Models (Cloudflare or Nemotron cost nothing).",
+                )?;
+                let service = crate::voice_search::Service::of(&self.voice_settings());
+                let (db, question) = (self.db.clone(), s(args, "question"));
+                let asked = question.trim().to_string();
+                self.research.start(&question, std::path::Path::new(&s(args, "dir")), move |say, stop| {
+                    let search = |q: &str| {
+                        crate::web_store::search(&db, &service.name, q, false, || {
+                            crate::voice_search::find(&service, q, false)
+                        })
+                    };
+                    let read = |hits: &[crate::voice_search::Hit]| {
+                        crate::web_read::read_found(&db, hits, crate::web_research::PAGES, crate::web_read::PAGES_LIMIT)
+                    };
+                    let ask = crate::web_answer::ask_free(models.patient(), crate::web_research::MODEL);
+                    let tools = crate::web_research::Tools { search: &search, read: &read, ask: &ask };
+                    crate::web_research::research(&asked, &tools, say, stop)
+                })
+            }
+            "web_research_status" => self.research.status(&s(args, "id")),
+            "web_research_stop" => self.research.stop(&s(args, "id")),
             // PLAN-SEARCH 4: how much of the searches and pages is kept, and forgetting it (Settings, Voice).
             "web_store_info" => crate::web_store::info(&self.db),
             "web_store_clear" => {

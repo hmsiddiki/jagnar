@@ -86,7 +86,9 @@
           ? `“${voice.heard}”`
           : stay && (mode === "listening" || mode === "idle")
             ? "Keeping listening: say stop to end"
-            : (mode === "idle" && followWords(voice.chatFollow)) || (WORDS[mode] ?? mode),
+            : (mode === "idle" && voice.researching && (voice.researching.note || "Researching…")) ||
+              (mode === "idle" && followWords(voice.chatFollow)) ||
+              (WORDS[mode] ?? mode),
   );
 
   function click() {

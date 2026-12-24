@@ -62,6 +62,14 @@ pub struct Setup {
 }
 
 impl Setup {
+    /// The same models, given longer to begin an answer (long material, nobody waiting to hear it).
+    pub fn patient(mut self) -> Setup {
+        for m in &mut self.models {
+            m.idle_secs = Some(40);
+        }
+        self
+    }
+
     pub fn check(&self) -> Result<(), String> {
         for e in &self.endpoints {
             e.check()?;

@@ -114,7 +114,7 @@ pub fn save(project: &Path, prompt: &str, bytes: &[u8]) -> Result<PathBuf, Strin
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = dir.join(format!(
         "{}-{}.jpg",
-        slug(prompt),
+        slug(prompt, "picture"),
         jiff::Zoned::now().strftime("%Y%m%d-%H%M%S")
     ));
     std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -122,7 +122,8 @@ pub fn save(project: &Path, prompt: &str, bytes: &[u8]) -> Result<PathBuf, Strin
 }
 
 /// A short file name from the prompt's first words (letters and digits, joined by dashes).
-fn slug(prompt: &str) -> String {
+/// A file name from the first words of a text; `or` when it has none.
+pub fn slug(prompt: &str, or: &str) -> String {
     let words: Vec<String> = prompt
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -131,7 +132,7 @@ fn slug(prompt: &str) -> String {
         .collect();
     let s = words.join("-");
     if s.is_empty() {
-        "picture".into()
+        or.into()
     } else {
         s.chars().take(48).collect()
     }
@@ -199,7 +200,7 @@ mod tests {
             "{name}"
         );
         assert_eq!(std::fs::read(&p).unwrap(), b"jpg");
-        assert_eq!(slug("!!!"), "picture");
+        assert_eq!(slug("!!!", "picture"), "picture");
         std::fs::remove_dir_all(&dir).ok();
     }
 

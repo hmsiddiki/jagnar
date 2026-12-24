@@ -1218,8 +1218,8 @@
           <span class="muted">
             For news, weather, prices and today's events, the voice searches the web. Jagnar's own search is free and
             needs no key: the search words go to DuckDuckGo, Wikipedia, Google News and Mwmbl, a place name for the
-            weather to Open-Meteo, and only when a question needs fresh facts. With your own Brave or Tavily key, that
-            service is asked first.
+            weather to Open-Meteo, and only when a question needs fresh facts. With your own Brave or Tavily key, or
+            your own SearXNG, that is asked first. The agents' web search uses the same choice.
           </span>
         </span>
         <select
@@ -1229,6 +1229,7 @@
           <option value="">Jagnar's own search (free, no key)</option>
           <option value="brave">Brave Search (free plan)</option>
           <option value="tavily">Tavily (free credit)</option>
+          <option value="searxng">Your own SearXNG</option>
           <option value="off">Off</option>
         </select>
       </div>
@@ -1262,6 +1263,23 @@
               onclick={() => saveKey(search, searchKeyText).then(() => (searchKeyText = ""))}>Save</button
             >
           </span>
+        </div>
+      {/if}
+      {#if s.search === "searxng"}
+        <div class="row">
+          <span>
+            <strong>SearXNG address</strong>
+            <span class="muted">
+              Where yours runs, like http://192.168.0.10:8080. It must answer in JSON ("json" under "formats" in its
+              settings.yml). Until an address is set, or when it does not answer, Jagnar's own search is used.
+            </span>
+          </span>
+          <input
+            type="url"
+            placeholder="http://..."
+            value={s.search_url ?? ""}
+            onchange={(e) => set({ search_url: e.currentTarget.value.trim() })}
+          />
         </div>
       {/if}
       <div class="row">
