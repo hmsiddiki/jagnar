@@ -3007,7 +3007,8 @@ impl RelayMaster {
                                 .unwrap_or_else(|e| e.into_inner())
                                 .write_all(format!("{PROVEN}\n").as_bytes());
                             // PLAN-MULTI-RELAY 6: lines are counted from here on both sides.
-                            route.lock().unwrap_or_else(|e| e.into_inner()).sent = links::Sent::default();
+                            route.lock().unwrap_or_else(|e| e.into_inner()).sent =
+                                links::Sent::default();
                             self.note(&format!("{device}: an account device proved its key"));
                             return Ok(());
                         }

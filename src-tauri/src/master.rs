@@ -4351,6 +4351,13 @@ impl crate::device_trust::Site for DeviceSite<'_> {
     }
 }
 
+/// PLAN-ACCOUNT-DEVICES 20: every `jagnar-master` command works on this data folder from its start. `login` opens no
+/// master, so its device key was made in the fallback temp folder and the service made another one a minute later:
+/// the first approval card named keys the device no longer used. Absolute, so a later change of folder moves nothing.
+pub fn use_data_dir(dir: &Path) {
+    paths::set_data_dir(std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()));
+}
+
 pub fn report_device_at(dir: &Path) {
     let (site, client) = crate::account::home();
     let accounts = accounts_at(dir);
@@ -5030,6 +5037,72 @@ pub fn stop_service_because(dir: &Path, why: &str) -> bool {
         return true;
     }
     false
+}
+
+/// A screen job (V3) with the voice's mouth and the windows' events (Master::screen_job, and live mode's do_on_screen).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn screen_job_with(
+    voice: &Arc<crate::voice::Voice>,
+    dir: &Path,
+    db: &Db,
+    goal: &str,
+    language: &str,
+    thinker: crate::screen_loop::Thinker,
+    skill: Option<crate::skills::Skill>,
+    handoff: bool,
+    ended: Box<dyn Fn(&Value) + Send + Sync>,
+) -> Result<Value, String> {
+    let data = dir.to_path_buf();
+    let (speak_to, tell_to, dir, db) =
+        (voice.clone(), voice.clone(), dir.to_path_buf(), db.clone());
+    let (state_of, listen_to, db_wait) = (voice.clone(), voice.clone(), db.clone());
+    crate::screen_loop::set_voice_hooks(crate::screen_loop::VoiceHooks {
+        state: Box::new(move || state_of.state()),
+        listen: Box::new(move || {
+            let _ = listen_to.send(&json!({"cmd": "listen", "why": "answer"}));
+        }),
+        wait_secs: Box::new(move || {
+            crate::voice::settings_of(&crate::settings::get_all(&db_wait).unwrap_or_default())["answer_wait"]
+                .as_u64()
+                .unwrap_or(30)
+        }),
+    });
+    let hands = crate::screen_loop::Hands {
+        screen: Box::new(crate::screen::run),
+        speak: Box::new(move |text, listen| {
+            let _ = speak_to.send(
+                &json!({"cmd": "speak", "id": format!("do{}", crate::llm::short_id()),
+                "text": crate::voice::speakable(text), "then_listen": listen}),
+            );
+        }),
+        tell: Box::new(move |v| {
+            tell_to.tell(&v);
+        }),
+        admin_on: Box::new(move || service::screen_admin(&dir, Some(true))),
+        ended: Box::new(move |st| {
+            if st["state"] == "done"
+                && let Some(id) = st["skill"]["id"].as_str()
+            {
+                let _ = crate::skills::ran(&db, id);
+            }
+            ended(st);
+        }),
+    };
+    let sign_ins: Vec<String> = crate::skills::logins()
+        .iter()
+        .filter_map(|l| l["site"].as_str().map(str::to_string))
+        .collect();
+    crate::screen_loop::start(
+        data,
+        goal,
+        language,
+        thinker,
+        hands,
+        skill,
+        sign_ins,
+        crate::skills::card_names(),
+        handoff,
+    )
 }
 
 #[cfg(test)]
@@ -8701,70 +8774,4 @@ mod tests {
             "remote.ts keeps these on screen, but the app no longer answers them: {gone:?}"
         );
     }
-}
-
-/// A screen job (V3) with the voice's mouth and the windows' events (Master::screen_job, and live mode's do_on_screen).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn screen_job_with(
-    voice: &Arc<crate::voice::Voice>,
-    dir: &Path,
-    db: &Db,
-    goal: &str,
-    language: &str,
-    thinker: crate::screen_loop::Thinker,
-    skill: Option<crate::skills::Skill>,
-    handoff: bool,
-    ended: Box<dyn Fn(&Value) + Send + Sync>,
-) -> Result<Value, String> {
-    let data = dir.to_path_buf();
-    let (speak_to, tell_to, dir, db) =
-        (voice.clone(), voice.clone(), dir.to_path_buf(), db.clone());
-    let (state_of, listen_to, db_wait) = (voice.clone(), voice.clone(), db.clone());
-    crate::screen_loop::set_voice_hooks(crate::screen_loop::VoiceHooks {
-        state: Box::new(move || state_of.state()),
-        listen: Box::new(move || {
-            let _ = listen_to.send(&json!({"cmd": "listen", "why": "answer"}));
-        }),
-        wait_secs: Box::new(move || {
-            crate::voice::settings_of(&crate::settings::get_all(&db_wait).unwrap_or_default())["answer_wait"]
-                .as_u64()
-                .unwrap_or(30)
-        }),
-    });
-    let hands = crate::screen_loop::Hands {
-        screen: Box::new(crate::screen::run),
-        speak: Box::new(move |text, listen| {
-            let _ = speak_to.send(
-                &json!({"cmd": "speak", "id": format!("do{}", crate::llm::short_id()),
-                "text": crate::voice::speakable(text), "then_listen": listen}),
-            );
-        }),
-        tell: Box::new(move |v| {
-            tell_to.tell(&v);
-        }),
-        admin_on: Box::new(move || service::screen_admin(&dir, Some(true))),
-        ended: Box::new(move |st| {
-            if st["state"] == "done"
-                && let Some(id) = st["skill"]["id"].as_str()
-            {
-                let _ = crate::skills::ran(&db, id);
-            }
-            ended(st);
-        }),
-    };
-    let sign_ins: Vec<String> = crate::skills::logins()
-        .iter()
-        .filter_map(|l| l["site"].as_str().map(str::to_string))
-        .collect();
-    crate::screen_loop::start(
-        data,
-        goal,
-        language,
-        thinker,
-        hands,
-        skill,
-        sign_ins,
-        crate::skills::card_names(),
-        handoff,
-    )
 }

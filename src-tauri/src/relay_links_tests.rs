@@ -637,7 +637,9 @@ fn output_sent_into_a_stalled_relay_arrives_after_the_move() {
         let text = text.clone();
         crate::sink::Sink::new(move |e: serde_json::Value| {
             if e["kind"] == "data" {
-                text.lock().unwrap().push_str(e["data"].as_str().unwrap_or(""));
+                text.lock()
+                    .unwrap()
+                    .push_str(e["data"].as_str().unwrap_or(""));
             }
             true
         })
@@ -656,7 +658,9 @@ fn output_sent_into_a_stalled_relay_arrives_after_the_move() {
         None,
     )
     .unwrap();
-    wait_for("the ticks began", 10, || text.lock().unwrap().contains("tick 3\r\n"));
+    wait_for("the ticks began", 10, || {
+        text.lock().unwrap().contains("tick 3\r\n")
+    });
 
     let first = conn.relay_now().unwrap().name;
     let server = match first.as_str() {
@@ -667,10 +671,17 @@ fn output_sent_into_a_stalled_relay_arrives_after_the_move() {
     server.drop_data.store(true, Ordering::SeqCst);
     // A call waits, so the session checks its road soon and moves; the ticks went on meanwhile.
     std::thread::sleep(Duration::from_secs(2));
-    conn.call("projects_list", serde_json::json!({}), None).unwrap();
+    conn.call("projects_list", serde_json::json!({}), None)
+        .unwrap();
     server.drop_data.store(false, Ordering::SeqCst);
-    assert_ne!(conn.relay_now().unwrap().name, first, "the session did not move");
-    wait_for("the command ended", 30, || text.lock().unwrap().contains("end-42"));
+    assert_ne!(
+        conn.relay_now().unwrap().name,
+        first,
+        "the session did not move"
+    );
+    wait_for("the command ended", 30, || {
+        text.lock().unwrap().contains("end-42")
+    });
 
     let ticks: Vec<u32> = text
         .lock()

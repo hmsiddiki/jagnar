@@ -383,7 +383,10 @@ mod tests {
     fn a_long_command_is_typed_in_short_lines_and_comes_back_whole() {
         let long = format!("echo start; {} echo end 'it''s'", "true; ".repeat(2000));
         let typed = wrapped(&long);
-        assert!(typed.lines().all(|l| l.len() < 200), "a long line was typed");
+        assert!(
+            typed.lines().all(|l| l.len() < 200),
+            "a long line was typed"
+        );
         let b64: String = typed
             .lines()
             .skip_while(|l| !l.contains("<<'__jagnar_b64__'"))

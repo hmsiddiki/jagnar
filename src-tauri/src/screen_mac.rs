@@ -1632,6 +1632,28 @@ fn window(
     }
 }
 
+/// The windows on screen, front first, as (owner's pid, place in points), for the face's "is Jagnar covered" check
+/// (window_cover.rs). Only plain app windows (layer 0, not see-through); no names are read, so no permission is needed.
+pub fn front_windows() -> Option<Vec<(u32, Rect)>> {
+    let mut out = Vec::new();
+    for info in window_list(ON_SCREEN_ONLY | EXCLUDE_DESKTOP, 0) {
+        let num = |k: &str| {
+            info.find(cfs(k))
+                .and_then(|v| v.downcast::<CFNumber>())
+                .and_then(|n| n.to_f64())
+        };
+        if num("kCGWindowLayer") != Some(0.0) || num("kCGWindowAlpha").is_some_and(|a| a <= 0.05) {
+            continue;
+        }
+        let r = bounds_of(&info);
+        if r.width <= 1 || r.height <= 1 {
+            continue;
+        }
+        out.push((num("kCGWindowOwnerPID").unwrap_or(0.0) as u32, r));
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1726,26 +1748,4 @@ mod tests {
         eprintln!("cursor {c}");
         assert!(!s.screens.is_empty());
     }
-}
-
-/// The windows on screen, front first, as (owner's pid, place in points), for the face's "is Jagnar covered" check
-/// (window_cover.rs). Only plain app windows (layer 0, not see-through); no names are read, so no permission is needed.
-pub fn front_windows() -> Option<Vec<(u32, Rect)>> {
-    let mut out = Vec::new();
-    for info in window_list(ON_SCREEN_ONLY | EXCLUDE_DESKTOP, 0) {
-        let num = |k: &str| {
-            info.find(cfs(k))
-                .and_then(|v| v.downcast::<CFNumber>())
-                .and_then(|n| n.to_f64())
-        };
-        if num("kCGWindowLayer") != Some(0.0) || num("kCGWindowAlpha").is_some_and(|a| a <= 0.05) {
-            continue;
-        }
-        let r = bounds_of(&info);
-        if r.width <= 1 || r.height <= 1 {
-            continue;
-        }
-        out.push((num("kCGWindowOwnerPID").unwrap_or(0.0) as u32, r));
-    }
-    Some(out)
 }

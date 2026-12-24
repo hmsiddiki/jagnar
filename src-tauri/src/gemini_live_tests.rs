@@ -147,6 +147,8 @@ fn no_key_closes_at_once() {
     }
 }
 
+// The error type is the handshake library's own.
+#[allow(clippy::result_large_err)]
 fn accept(l: &TcpListener) -> (tungstenite::WebSocket<std::net::TcpStream>, String) {
     let (s, _) = l.accept().unwrap();
     let uri = Arc::new(Mutex::new(String::new()));

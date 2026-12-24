@@ -149,10 +149,9 @@ pub fn parse(v: &Value) -> Vec<Event> {
         if let Some(t) = c
             .pointer("/inputTranscription/text")
             .and_then(Value::as_str)
+            && !t.is_empty()
         {
-            if !t.is_empty() {
-                out.push(Event::Heard(t.to_string()));
-            }
+            out.push(Event::Heard(t.to_string()));
         }
         if c.get("interrupted").and_then(Value::as_bool) == Some(true) {
             out.push(Event::Interrupted);
@@ -175,10 +174,9 @@ pub fn parse(v: &Value) -> Vec<Event> {
         if let Some(t) = c
             .pointer("/outputTranscription/text")
             .and_then(Value::as_str)
+            && !t.is_empty()
         {
-            if !t.is_empty() {
-                out.push(Event::Said(t.to_string()));
-            }
+            out.push(Event::Said(t.to_string()));
         }
         if c.get("turnComplete").and_then(Value::as_bool) == Some(true) {
             out.push(Event::TurnDone);
@@ -607,18 +605,14 @@ pub fn feed_frames(
         .spawn(move || {
             let mut gate = FrameGate::default();
             while session.running() {
-                if !paused.load(Ordering::SeqCst) {
-                    if let Ok(png) = shoot() {
-                        let sent = crate::screen::Frame::of_png(&png)
-                            .is_ok_and(|f| gate.take(f, Instant::now()));
-                        if sent {
-                            if let Ok(jpeg) = png_to_jpeg(&png, FRAME_SIDE) {
-                                if !session.send(Out::Frame(jpeg)) {
-                                    return;
-                                }
-                            }
-                        }
-                    }
+                if !paused.load(Ordering::SeqCst)
+                    && let Ok(png) = shoot()
+                    && crate::screen::Frame::of_png(&png)
+                        .is_ok_and(|f| gate.take(f, Instant::now()))
+                    && let Ok(jpeg) = png_to_jpeg(&png, FRAME_SIDE)
+                    && !session.send(Out::Frame(jpeg))
+                {
+                    return;
                 }
                 std::thread::sleep(every);
             }

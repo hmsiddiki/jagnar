@@ -142,7 +142,9 @@ for (const [name, local] of [
 console.log(`Online: ${liveUrl} (version ${release.version}), checked from outside.`);
 if (noPost) {
   fs.rmSync(work, { recursive: true, force: true });
-  console.log(`Knowledge ${release.version} released without a post. Every Jagnar takes it with its next update check.`);
+  console.log(
+    `Knowledge ${release.version} released without a post. Every Jagnar takes it with its next update check.`,
+  );
   process.exit(0);
 }
 

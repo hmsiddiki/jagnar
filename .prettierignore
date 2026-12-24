@@ -14,3 +14,5 @@ voice/aec/target
 mobile
 # Vendored crate patches, kept as they came
 voice/patches
+# Design drafts and their data, not app code
+docs/mockups

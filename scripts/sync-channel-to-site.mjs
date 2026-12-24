@@ -80,7 +80,18 @@ if (dry) {
 }
 
 // A dead connection ends a copy after about a minute (a 420-byte copy once hung for good, 2026-12-17).
-const ssh = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4", "-i", key];
+const ssh = [
+  "-o",
+  "BatchMode=yes",
+  "-o",
+  "ConnectTimeout=15",
+  "-o",
+  "ServerAliveInterval=15",
+  "-o",
+  "ServerAliveCountMax=4",
+  "-i",
+  key,
+];
 const remote = (script) => {
   const r = spawnSync("ssh", [...ssh, host, "bash -s"], {
     input: script,
