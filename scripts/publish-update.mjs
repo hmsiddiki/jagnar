@@ -314,7 +314,7 @@ function windowsApp(host, version, name) {
     "if (!(Test-Path node_modules) -or ((Get-Content .lock-hash -ErrorAction SilentlyContinue) -ne $lock)) {",
     "  npm ci; if ($LASTEXITCODE) { exit 1 }; Set-Content .lock-hash $lock",
     "}",
-    "$env:CARGO_BUILD_JOBS = '4'",
+    `$env:CARGO_BUILD_JOBS = '${process.env.JAGNAR_WINDOWS_JOBS || 4}'`, // JAGNAR_WINDOWS_JOBS: fewer when that PC is short of memory
     "npx tauri build --bundles nsis",
     "if ($LASTEXITCODE) { exit 1 }",
     `Copy-Item "src-tauri\\target\\release\\bundle\\nsis\\${name}" "$HOME\\${name}" -Force`,
