@@ -159,6 +159,7 @@ fn on_event(
 ) {
     match ev {
         Event::Ready { resumed } => {
+            eprintln!("live: ready (resumed: {resumed})");
             voice.tell(&json!({"ev": "live", "state": "watching", "resumed": resumed}));
             if let (false, Some(s)) = (resumed, session.clone()) {
                 let shoot = shoot.clone();
@@ -175,19 +176,23 @@ fn on_event(
             let _ = voice.play_pcm(&b64);
         }
         Event::Interrupted => {
+            eprintln!("live: interrupted by the user");
             let _ = voice.stop_pcm();
         }
         Event::Heard(text) => {
+            eprintln!("live: heard {} characters", text.chars().count());
             tools.lock().unwrap_or_else(|e| e.into_inner()).heard();
             voice.tell(&json!({"ev": "live_heard", "text": text}));
         }
         Event::Said(text) => {
+            eprintln!("live: said {} characters", text.chars().count());
             voice.tell(&json!({"ev": "live_said", "text": text}));
         }
         Event::TurnDone => {
             voice.tell(&json!({"ev": "live_turn"}));
         }
         Event::ToolCall { id, name, args } => {
+            eprintln!("live: tool call {name} {}", short(&args.to_string()));
             let Some(s) = session else { return };
             let (tools, job, voice) = (tools.clone(), job.clone(), voice.clone());
             // Tools take time (a look reads every control): never on the session's own thread.
@@ -198,10 +203,12 @@ fn on_event(
                     .call(&name, &args);
                 voice.tell(&json!({"ev": "live_tool", "name": name}));
                 let result = act_on(action, &s, &job);
+                eprintln!("live: tool {name} gave {}", short(&result.to_string()));
                 s.send(Out::ToolResult { id, name, result });
             });
         }
         Event::Closed(why) => {
+            eprintln!("live: closed: {why}");
             let _ = voice.live(None);
             let _ = voice.stop_pcm();
             // A session that ended by itself is no longer the running one.
@@ -211,7 +218,18 @@ fn on_event(
             }
             voice.tell(&json!({"ev": "live", "state": "off", "why": why}));
         }
-        Event::ToolCancel(_) | Event::GoAway | Event::Handle(_) => {}
+        Event::ToolCancel(ids) => eprintln!("live: tool calls cancelled: {ids:?}"),
+        Event::GoAway => eprintln!("live: goAway (resuming)"),
+        Event::Handle(_) => {}
+    }
+}
+
+/// A log line's piece of text: at most 160 characters, on one line.
+fn short(t: &str) -> String {
+    let one = t.replace('\n', " ");
+    match one.char_indices().nth(160) {
+        Some((i, _)) => format!("{}…", &one[..i]),
+        None => one,
     }
 }
 

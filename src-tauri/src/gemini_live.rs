@@ -344,6 +344,10 @@ fn run(
         match end {
             End::Stopped => return "stopped".into(),
             End::Again(why) => {
+                eprintln!(
+                    "live: connection ended, again: {}",
+                    why.replace(&keys[key], "…")
+                );
                 // A connection that was set up resets the count; a goAway is no failure at all.
                 fails = if why == "goAway" { 0 } else { fails + 1 };
                 if fails >= TRIES {
@@ -352,6 +356,7 @@ fn run(
             }
             End::Refused(why) => {
                 let why = why.replace(&keys[key], "…");
+                eprintln!("live: connection refused: {why}");
                 if key_trouble(&why) && key + 1 < keys.len() {
                     key += 1;
                     continue;
