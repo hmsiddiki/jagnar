@@ -26,6 +26,8 @@ pub struct Connection {
     stdin: Mutex<Box<dyn Write + Send>>,
     closed: AtomicBool,
     pending: Mutex<HashMap<u64, mpsc::Sender<Reply>>>,
+    /// The connection has ended: set and read under `pending`'s lock, so no call is left waiting after it.
+    over: AtomicBool,
     streams: Mutex<HashMap<String, Sink<Value>>>,
     next: AtomicU64,
     pub info: Mutex<Value>,
@@ -368,10 +370,18 @@ impl Connection {
             args["onEvent"] = json!(name);
         }
         let (tx, rx) = mpsc::channel();
-        self.pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(id, tx);
+        {
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if self.over.load(Ordering::SeqCst) {
+                drop(pending);
+                self.streams
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&format!("s{id}"));
+                return Err("The connection to the master has ended.".into());
+            }
+            pending.insert(id, tx);
+        }
         let msg = json!({"id": id, "cmd": cmd, "args": args});
         if let Some(kept) = self
             .unanswered
@@ -498,12 +508,13 @@ impl Connection {
     }
 
     fn ended(&self, on_end: &OnEnd, id: &str) {
+        {
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            self.over.store(true, Ordering::SeqCst);
+            pending.clear();
+        }
         // What it streamed ends too (a language server there is told it stopped).
         self.streams
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
-        self.pending
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
@@ -808,6 +819,7 @@ impl Remotes {
             stdin: Mutex::new(Box::new(stdin)),
             closed: AtomicBool::new(false),
             pending: Mutex::default(),
+            over: AtomicBool::new(false),
             streams: Mutex::default(),
             next: AtomicU64::new(0),
             info: Mutex::new(Value::Null),
@@ -850,6 +862,7 @@ impl Remotes {
             })),
             closed: AtomicBool::new(false),
             pending: Mutex::default(),
+            over: AtomicBool::new(false),
             streams: Mutex::default(),
             next: AtomicU64::new(0),
             info: Mutex::new(Value::Null),
@@ -1178,6 +1191,7 @@ mod tests {
             stdin: Mutex::new(Box::new(std::io::sink())),
             closed: AtomicBool::new(false),
             pending: Mutex::default(),
+            over: AtomicBool::new(false),
             streams: Mutex::default(),
             next: AtomicU64::new(0),
             info: Mutex::new(info),
@@ -1185,6 +1199,22 @@ mod tests {
             unanswered: Mutex::default(),
             relay: Mutex::default(),
         })
+    }
+
+    /// A call made just as the connection ended (its lines still go into the outbox then) waited for ever.
+    #[test]
+    fn a_call_on_an_ended_connection_fails_at_once() {
+        let c = idle_connection(Value::Null);
+        let on_end: OnEnd = Arc::new(|_| {});
+        c.ended(&on_end, "srv");
+        let (tx, rx) = mpsc::channel();
+        let (c2, sink) = (c.clone(), Sink::new(|_: Value| true));
+        std::thread::spawn(move || tx.send(c2.call("projects_list", json!({}), Some(sink))));
+        let r = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the call waits for an answer that cannot come");
+        assert!(r.unwrap_err().contains("has ended"));
+        assert!(c.streams.lock().unwrap().is_empty());
     }
 
     #[test]
