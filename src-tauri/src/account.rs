@@ -409,7 +409,8 @@ struct Session {
     /// service runs), this session is not used any more.
     refresh: String,
     access: String,
-    expires: Instant,
+    /// Unix seconds: `Instant` stands still while a phone or laptop sleeps, so a pass that had run out looked good.
+    until: u64,
 }
 
 /// A browser sign-in waiting for its code.
@@ -747,7 +748,7 @@ impl Accounts {
             site: site.to_string(),
             refresh: tokens.refresh_token.clone(),
             access: tokens.access_token.clone(),
-            expires: Instant::now() + Duration::from_secs(pass_life(tokens.expires_in)),
+            until: unix_now() + pass_life(tokens.expires_in),
         });
     }
 
@@ -755,7 +756,7 @@ impl Accounts {
     fn current(&self, site: &str, refresh: &str) -> Option<String> {
         let s = self.session.lock().unwrap_or_else(|e| e.into_inner());
         s.as_ref()
-            .filter(|s| s.site == site && s.refresh == refresh && s.expires > Instant::now())
+            .filter(|s| s.site == site && s.refresh == refresh && s.until > unix_now())
             .map(|s| s.access.clone())
     }
 
@@ -826,23 +827,74 @@ impl Accounts {
         Ok(tokens.access_token)
     }
 
+    /// A new access token after the site refused `used`: that token is dropped here and in the kept sign-in, and the
+    /// refresh token asks for the next one. Only a refused renewal ends the sign-in (`access` forgets it then).
+    fn access_after_refusal(
+        &self,
+        site: &str,
+        client_id: &str,
+        used: &str,
+    ) -> Result<String, String> {
+        let refresh = {
+            let _one = REFRESHING.lock().unwrap_or_else(|e| e.into_inner());
+            let _all = self.keep.renew_lock();
+            let mut session = self.session.lock().unwrap_or_else(|e| e.into_inner());
+            if session.as_ref().is_some_and(|s| s.access == used) {
+                *session = None;
+            }
+            drop(session);
+            match self.keep.read(site) {
+                Some(Kept::Browser {
+                    refresh, access, ..
+                }) => {
+                    // Another process may have renewed meanwhile: its token stays.
+                    if access == used {
+                        self.keep.write(
+                            site,
+                            &Kept::Browser {
+                                refresh: refresh.clone(),
+                                access: String::new(),
+                                until: 0,
+                            },
+                        )?;
+                    }
+                    refresh
+                }
+                _ => return Err("Not signed in.".into()),
+            }
+        };
+        self.access(site, client_id, &refresh)
+    }
+
     /// Asks the site who an authorization header belongs to.
     fn ask_me(&self, site: &str, authorization: &str, via: &str) -> Result<Account, String> {
+        self.ask_me_status(site, authorization, via)
+            .map_err(|(_, why)| why)
+    }
+
+    /// `ask_me`, with the site's status beside the error (0: not reached).
+    fn ask_me_status(
+        &self,
+        site: &str,
+        authorization: &str,
+        via: &str,
+    ) -> Result<Account, (u16, String)> {
         let mut res = agent()
             .get(&format!("{site}/api/qlopy/v1/users/me"))
             .header("Authorization", authorization)
             .call()
-            .map_err(|e| format!("The site could not be reached: {e}"))?;
+            .map_err(|e| (0, format!("The site could not be reached: {e}")))?;
         let status = res.status().as_u16();
         let text = res.body_mut().read_to_string().unwrap_or_default();
         let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         if status != 200 {
             let why = token_error(&v);
-            return Err(if status == 401 && via == "password" {
+            let why = if status == 401 && via == "password" {
                 format!("The site did not accept this login name and application password: {why}")
             } else {
                 why
-            });
+            };
+            return Err((status, why));
         }
         let s = |k: &str| v[k].as_str().map(String::from).unwrap_or_default();
         let name = [s("name"), s("display_name"), s("username"), s("slug")]
@@ -873,7 +925,13 @@ impl Accounts {
             None => Err("Not signed in.".into()),
             Some(Kept::Browser { refresh, .. }) => {
                 let token = self.access(&site, client_id.trim(), &refresh)?;
-                self.ask_me(&site, &format!("Bearer {token}"), "browser")
+                match self.ask_me_status(&site, &format!("Bearer {token}"), "browser") {
+                    Err((401, _)) => {
+                        let token = self.access_after_refusal(&site, client_id.trim(), &token)?;
+                        self.ask_me(&site, &format!("Bearer {token}"), "browser")
+                    }
+                    r => r.map_err(|(_, why)| why),
+                }
             }
             Some(Kept::Password { login, password }) => {
                 match self.ask_me(&site, &basic(&login, &password), "password") {
@@ -914,6 +972,36 @@ impl Accounts {
             .unwrap_or("")
     }
 
+    /// One request to the site; its status and answer.
+    fn send_site(
+        url: &str,
+        method: &str,
+        auth: &str,
+        body: Option<&Value>,
+    ) -> Result<(u16, Value), String> {
+        let a = agent();
+        let sent = match (method, body) {
+            ("GET", _) => a.get(url).header("Authorization", auth).call(),
+            ("DELETE", _) => a.delete(url).header("Authorization", auth).call(),
+            (m, b) => {
+                let text = b.map(Value::to_string).unwrap_or_else(|| "{}".into());
+                let req = match m {
+                    "PUT" => a.put(url),
+                    "POST" => a.post(url),
+                    _ => a.patch(url),
+                };
+                req.header("Authorization", auth)
+                    .header("Content-Type", "application/json")
+                    .send(text)
+            }
+        };
+        let mut res = sent.map_err(|e| format!("The site could not be reached: {e}"))?;
+        let status = res.status().as_u16();
+        let text = res.body_mut().read_to_string().unwrap_or_default();
+        let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        Ok((status, v))
+    }
+
     /// O1-D: one call to the site's devices API (`/api/jagnar/v1/<path>`) as this machine's sign-in. A refused sign-in
     /// (signed out on the website or from another device) is forgotten here and answered as "Signed out by the site".
     pub(crate) fn call_site(
@@ -925,34 +1013,25 @@ impl Accounts {
         body: Option<&Value>,
     ) -> Result<Value, String> {
         let site = site_url(site)?;
-        let auth = match self.keep.read(&site) {
+        let url = format!("{site}/api/jagnar/v1/{path}");
+        let (status, v) = match self.keep.read(&site) {
             None => return Err("Not signed in.".into()),
             Some(Kept::Browser { refresh, .. }) => {
-                format!("Bearer {}", self.access(&site, client_id.trim(), &refresh)?)
+                let token = self.access(&site, client_id.trim(), &refresh)?;
+                let first = Self::send_site(&url, method, &format!("Bearer {token}"), body)?;
+                if first.0 == 401 {
+                    // A pass that ran out (the device slept, its clock is off) is refused like a sign-in that ended:
+                    // the renewal tells which it is. Signing out at once cost a phone its sign-in on 2026-12-25.
+                    let token = self.access_after_refusal(&site, client_id.trim(), &token)?;
+                    Self::send_site(&url, method, &format!("Bearer {token}"), body)?
+                } else {
+                    first
+                }
             }
-            Some(Kept::Password { login, password }) => basic(&login, &password),
-        };
-        let url = format!("{site}/api/jagnar/v1/{path}");
-        let a = agent();
-        let sent = match (method, body) {
-            ("GET", _) => a.get(&url).header("Authorization", &auth).call(),
-            ("DELETE", _) => a.delete(&url).header("Authorization", &auth).call(),
-            (m, b) => {
-                let text = b.map(Value::to_string).unwrap_or_else(|| "{}".into());
-                let req = match m {
-                    "PUT" => a.put(&url),
-                    "POST" => a.post(&url),
-                    _ => a.patch(&url),
-                };
-                req.header("Authorization", &auth)
-                    .header("Content-Type", "application/json")
-                    .send(text)
+            Some(Kept::Password { login, password }) => {
+                Self::send_site(&url, method, &basic(&login, &password), body)?
             }
         };
-        let mut res = sent.map_err(|e| format!("The site could not be reached: {e}"))?;
-        let status = res.status().as_u16();
-        let text = res.body_mut().read_to_string().unwrap_or_default();
-        let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         let why = v["error"]["message"]
             .as_str()
             .map(String::from)
@@ -1630,6 +1709,7 @@ mod tests {
             let mut redirect = REDIRECT.to_string();
             let mut refresh = "r1".to_string();
             let mut signed_out = false;
+            let mut stale = "none".to_string();
             for stream in l.incoming().flatten() {
                 let mut s = stream;
                 // The whole request: the headers, then as much body as Content-Length says.
@@ -1687,6 +1767,15 @@ mod tests {
                     } else {
                         (400, r#"{"error":"invalid_grant","error_description":"The code is not valid."}"#.to_string())
                     }
+                } else if let Some(token) = line.strip_prefix("STALE ") {
+                    // This access token has run out at the site; the sign-in itself goes on.
+                    stale = format!("Bearer {}", token.trim());
+                    (200, "{}".to_string())
+                } else if line.contains(" /api/") && req.contains(&stale) {
+                    (
+                        401,
+                        r#"{"error":{"message":"Authentication failed."}}"#.to_string(),
+                    )
                 } else if line.starts_with("GET /api/qlopy/v1/users/me") {
                     if req.contains("Bearer a1")
                         || req.contains("Bearer a2")
@@ -2259,6 +2348,55 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         let e = a.two_step(&site, "x").unwrap_err();
         assert!(is_signed_out_by_site(&e), "{e}");
+    }
+
+    /// A pass the site no longer takes (the phone slept past its end) is renewed and the call made again; the sign-in
+    /// is only forgotten when the site has ended it.
+    #[test]
+    fn a_pass_that_ran_out_is_renewed_and_does_not_sign_out() {
+        let say = |site: &str, what: &str| {
+            let mut s = std::net::TcpStream::connect(site.trim_start_matches("http://")).unwrap();
+            write!(s, "{what}\r\n\r\n").unwrap();
+            let _ = std::io::Read::read(&mut s, &mut [0u8; 256]);
+        };
+        for who in [false, true] {
+            let (site, log) = fake_site();
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join(KEPT_FILE);
+            let a = Accounts::in_file(file.clone());
+            let kept = Kept::Browser {
+                refresh: "r1".into(),
+                access: "a1".into(),
+                until: unix_now() + 800,
+            };
+            a.keep.write(&site, &kept).unwrap();
+            say(&site, "STALE a1");
+            if who {
+                assert_eq!(a.me_at(&site, "x").unwrap().name, "Test Owner");
+            } else {
+                assert_eq!(a.devices(&site, "x").unwrap().as_array().unwrap().len(), 2);
+            }
+            assert!(
+                matches!(a.keep.read(&site), Some(Kept::Browser { refresh, access, .. }) if refresh == "r2" && access == "a2")
+            );
+            let renewals = |l: &[String]| l.iter().filter(|c| *c == "refresh_token").count();
+            assert_eq!(renewals(&log.lock().unwrap()), 1);
+            say(&site, "SIGNEDOUT");
+            let e = a.devices(&site, "x").unwrap_err();
+            assert!(is_signed_out_by_site(&e), "{e}");
+            assert!(!file.exists(), "ended at the site: forgotten here");
+        }
+        // The pass's end is by the clock on the wall, which goes on while the device sleeps.
+        let a = Accounts::in_file(tempfile::tempdir().unwrap().path().join(KEPT_FILE));
+        let tokens = |n| Tokens {
+            access_token: "a1".into(),
+            expires_in: n,
+            refresh_token: "r1".into(),
+        };
+        a.set_session("s", &tokens(900));
+        assert_eq!(a.current("s", "r1").as_deref(), Some("a1"));
+        a.session.lock().unwrap().as_mut().unwrap().until = unix_now() - 1;
+        assert_eq!(a.current("s", "r1"), None);
     }
 
     /// O1-D: signed out on the website, the machine finds out on its next call, forgets the sign-in and says so.

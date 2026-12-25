@@ -86,6 +86,69 @@ void main() {
     expect(d.machines, isEmpty);
   });
 
+  test(
+    'the next start shows the computers of the last look before the site answers; signed out forgets them',
+    () async {
+      final s = Secrets(MemoryBackend());
+      final before = YourDevices(look: () async => seen(), secrets: s);
+      await before.refresh();
+      await pumpEventQueue();
+
+      // Poor internet at the next start: the look fails, the list is there.
+      final d = YourDevices(look: () async => throw 'The site could not be reached: timed out', secrets: s);
+      await d.showKept();
+      expect(d.machines.map((m) => m.name), ['Office Mac', 'Zorin']);
+      expect(d.machineIds, {'account:s-1': 'machine-s-1', 'account:s-2': 'machine-s-2'});
+      await d.refresh();
+      expect(d.machines, hasLength(2));
+      expect(d.why, isNotNull);
+
+      d.clear();
+      await pumpEventQueue();
+      final after = YourDevices(look: () async => seen(), secrets: s);
+      await after.showKept();
+      expect(after.machines, isEmpty);
+    },
+  );
+
+  test('a look already done is not replaced by the kept list', () async {
+    final s = Secrets(MemoryBackend());
+    await YourDevices(look: () async => seen(), secrets: s).refresh();
+    await pumpEventQueue();
+    final d = YourDevices(look: () async => seen(approved: false), secrets: s);
+    await d.refresh();
+    await d.showKept();
+    expect(d.machines, isEmpty);
+    expect(d.waitingCode, '123 456');
+  });
+
+  testWidgets('a look that failed is made again soon while in front, not in the background', (tester) async {
+    var looks = 0;
+    var online = false;
+    final d = YourDevices(
+      look: () async {
+        looks++;
+        if (!online) throw 'The site could not be reached: timed out';
+        return seen();
+      },
+    );
+    d.keepLooking();
+    await d.refresh();
+    expect(d.machines, isEmpty);
+    online = true;
+    await tester.pump(lookAgain);
+    await tester.pump();
+    expect(d.machines, hasLength(2));
+    expect(d.why, isNull);
+    online = false;
+    await d.refresh();
+    d.toBackground();
+    final n = looks;
+    await tester.pump(lookAgain * 3);
+    expect(looks, n);
+    d.dispose();
+  });
+
   test('your devices come first; one you also paired keeps its pairing; the rest are other people\'s', () async {
     final secrets = Secrets(MemoryBackend());
     final machines = Machines(secrets, read: readFake);

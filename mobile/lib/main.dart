@@ -18,7 +18,8 @@ Future<void> main() async {
   final machines = Machines(secrets);
   final account = Account(secrets, version: coreVersion());
   // The account's devices are looked at once the phone told the site who it is (its device keys with it).
-  final devices = YourDevices();
+  final devices = YourDevices(secrets: secrets);
+  account.whenKept = devices.showKept;
   account.afterReport = devices.refresh;
   final lock = AppLock(secrets);
   final push = Push(FirebasePush(buildOptions()));

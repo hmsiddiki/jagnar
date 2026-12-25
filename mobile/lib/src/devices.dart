@@ -4,11 +4,13 @@
 // every few minutes while it is there, and shows what it says.
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 
 import 'rust/api/devices.dart' as core;
 import 'rust/api/machines.dart' show PairedMachine;
+import 'secrets.dart';
 
 /// One look at the account's devices (tests hand in their own).
 typedef LookDevices = Future<core.AccountDevices> Function();
@@ -24,13 +26,22 @@ Future<core.AccountDevices> answerWithCore(String signKey, String sealKey, bool 
 /// How often the list is looked at again while the app is in front (the computers look every five minutes too).
 const lookEvery = Duration(minutes: 5);
 
+/// How soon a look that failed (poor internet) is made again while the app is in front.
+const lookAgain = Duration(seconds: 20);
+
+/// The computers of the last look, kept so the next start shows them before jagnar.com answers. Only what the list
+/// shows: opening one still needs the core's own trust, which names the keys.
+const _keptList = '${prefPrefix}devices';
+
 class YourDevices extends ChangeNotifier {
-  YourDevices({LookDevices? look, AnswerDevice? answer})
+  YourDevices({LookDevices? look, AnswerDevice? answer, Secrets? secrets})
     : _look = look ?? lookWithCore,
+      _secrets = secrets,
       _answer = answer ?? answerWithCore;
 
   final LookDevices _look;
   final AnswerDevice _answer;
+  final Secrets? _secrets;
 
   /// The last answer (null: not signed in, or not looked at yet).
   core.AccountDevices? _seen;
@@ -40,6 +51,7 @@ class YourDevices extends ChangeNotifier {
   String? why;
 
   Timer? _timer;
+  Timer? _again;
   bool _gone = false;
   bool _looking = false;
 
@@ -66,6 +78,62 @@ class YourDevices extends ChangeNotifier {
         if (d.kept.isNotEmpty) PairedMachine(id: d.linkId, name: d.name, relay: '', keptName: '', kept: d.kept),
   ];
 
+  /// At start, signed in: the computers of the last look, until this start's first look is done.
+  Future<void> showKept() async {
+    try {
+      final text = await _secrets?.read(_keptList);
+      if (text == null || _seen != null || _gone) return;
+      final list = [
+        for (final d in jsonDecode(text) as List)
+          core.AccountDevice(
+            id: d['id'] as String,
+            name: d['name'] as String,
+            system: d['system'] as String,
+            kind: d['kind'] as String,
+            online: false,
+            seen: 0,
+            isThis: false,
+            machine: d['machine'] as String,
+            linkId: d['linkId'] as String,
+            kept: d['kept'] as String,
+          ),
+      ];
+      if (list.isEmpty || _seen != null || _gone) return;
+      _seen = core.AccountDevices(devices: list, approved: true, code: '', ask: const []);
+      notifyListeners();
+    } catch (_) {
+      // Not readable: the look brings the list.
+    }
+  }
+
+  String? _written;
+  Future<void> _writing = Future.value();
+
+  void _keepList() {
+    final secrets = _secrets;
+    if (secrets == null) return;
+    final text = approved
+        ? jsonEncode([
+            for (final d in _seen!.devices)
+              if (d.kept.isNotEmpty)
+                {
+                  'id': d.id,
+                  'name': d.name,
+                  'system': d.system,
+                  'kind': d.kind,
+                  'machine': d.machine,
+                  'linkId': d.linkId,
+                  'kept': d.kept,
+                },
+          ])
+        : '';
+    if (text == _written) return;
+    _written = text;
+    _writing = _writing
+        .then((_) => text.isEmpty ? secrets.delete(_keptList) : secrets.write(_keptList, text))
+        .catchError((_) {});
+  }
+
   /// One look now (a look already going is not started twice).
   Future<void> refresh() async {
     if (_looking || _gone) return;
@@ -79,6 +147,8 @@ class YourDevices extends ChangeNotifier {
         _set(null, null);
       } else {
         why = text;
+        _again?.cancel();
+        if (_timer != null) _again = Timer(lookAgain, refresh);
         if (!_gone) notifyListeners();
       }
     } finally {
@@ -115,6 +185,7 @@ class YourDevices extends ChangeNotifier {
   }
 
   void toBackground() {
+    _again?.cancel();
     _timer?.cancel();
     _timer = null;
   }
@@ -123,12 +194,14 @@ class YourDevices extends ChangeNotifier {
     if (_gone) return;
     _seen = seen;
     this.why = why;
+    _keepList();
     notifyListeners();
   }
 
   @override
   void dispose() {
     _gone = true;
+    _again?.cancel();
     _timer?.cancel();
     super.dispose();
   }

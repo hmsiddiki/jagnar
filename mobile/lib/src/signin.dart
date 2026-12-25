@@ -72,6 +72,10 @@ class Account extends ValueNotifier<SignInState> {
   /// (PLAN-ACCOUNT-DEVICES 8), so a new phone shows up on the computers' cards at once.
   Future<void> Function()? afterReport;
 
+  /// At start, once the core has a kept sign-in and before the site is asked: the account's devices of the last time
+  /// are shown.
+  Future<void> Function()? whenKept;
+
   /// Hands the kept sign-in (and this phone's device key and trust) to the core and writes back every change it
   /// makes; then asks the site who is signed in (a kept sign-in shows at once, before the site answers).
   Future<void> start() async {
@@ -90,7 +94,9 @@ class Account extends ValueNotifier<SignInState> {
           _writing = _writing.then((_) => _secrets.apply(c.name, c.value)).catchError((_) {});
         });
     await ready.future;
-    if (core.accountIsKept()) await refresh();
+    if (!core.accountIsKept()) return;
+    await whenKept?.call();
+    await refresh();
   }
 
   /// Asks the site who is signed in.
@@ -102,6 +108,12 @@ class Account extends ValueNotifier<SignInState> {
       final why = _text(e);
       // Offline: the kept sign-in stays; only the site's own "no" signs the phone out.
       value = core.accountIsKept() ? Unreached(why) : SignedOut(why == 'Not signed in.' ? null : why);
+      // The devices are looked at all the same: that look is made again until it gets through.
+      if (value is Unreached) {
+        try {
+          await afterReport?.call();
+        } catch (_) {}
+      }
     }
   }
 

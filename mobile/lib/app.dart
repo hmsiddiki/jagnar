@@ -272,7 +272,9 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     switch (state) {
       case AppLifecycleState.resumed:
         _links.toFront(widget.machines.value);
-        if (widget.account.value is SignedInAs) widget.devices?.toFront();
+        final account = widget.account.value;
+        if (account is SignedInAs || account is Unreached) widget.devices?.toFront();
+        if (account is Unreached) widget.account.refresh();
       case AppLifecycleState.paused || AppLifecycleState.hidden:
         _links.toBackground();
         widget.devices?.toBackground();
@@ -518,6 +520,18 @@ class MachineList extends StatelessWidget {
                 ),
               ),
         ];
+        if (devices?.why != null) {
+          top.add(
+            Padding(
+              key: const Key('devices-why'),
+              padding: const EdgeInsets.fromLTRB(Space.edge, Space.s3, Space.edge, 0),
+              child: Text(
+                'Your device list could not be updated just now. Trying again.',
+                style: t.bodySmall?.copyWith(color: Theme.of(context).colorScheme.error),
+              ),
+            ),
+          );
+        }
         if (list.isEmpty && top.isEmpty) return empty;
         final mine = [
           for (final m in list)
