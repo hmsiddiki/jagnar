@@ -168,6 +168,9 @@ fn this(v: &Value, id: &str) -> Value {
 fn an_approved_phone_reaches_the_mac_over_an_account_link_and_a_stranger_is_refused() {
     use jagnar_lib::device_trust as desk_trust;
     use jagnar_phone::device_trust as phone_trust;
+    // Direct links stay on this computer's own address (no firewall question, no other machine reached).
+    // SAFETY: set before this test starts any thread; the other test in this file reads no environment.
+    unsafe { std::env::set_var("JAGNAR_DIRECT_LOOPBACK", "1") };
     let relay = jagnar_lib::relay_server::start_local().unwrap();
     let data = tempfile::tempdir().unwrap();
     let project = tempfile::Builder::new()
@@ -175,8 +178,8 @@ fn an_approved_phone_reaches_the_mac_over_an_account_link_and_a_stranger_is_refu
         .tempdir()
         .unwrap();
     let mac = Arc::new(jagnar_lib::device_keys::load_or_make(&Mem::new(), "").unwrap());
-    let phone = load_or_make(&Mem::new(), "").unwrap();
-    let stranger = load_or_make(&Mem::new(), "").unwrap();
+    let phone = Arc::new(load_or_make(&Mem::new(), "").unwrap());
+    let stranger = Arc::new(load_or_make(&Mem::new(), "").unwrap());
     let list = site_list(&mac, &phone, &stranger);
 
     // The Mac's trust, as its five-minute look keeps it in its data folder.
@@ -214,7 +217,7 @@ fn an_approved_phone_reaches_the_mac_over_an_account_link_and_a_stranger_is_refu
 
     // The Mac's key reaches the relay just after its welcome: the phone asks until it is there.
     let deadline = Instant::now() + Duration::from_secs(10);
-    let conversation = loop {
+    let (conversation, peer) = loop {
         match devices::open_link(&relay, &phone, &pt, "s-1") {
             Ok(c) => break c,
             Err(e) => {
@@ -224,7 +227,7 @@ fn an_approved_phone_reaches_the_mac_over_an_account_link_and_a_stranger_is_refu
         }
     };
     let (tx, changes) = mpsc::channel();
-    let m = Master::connect_account(conversation, move |c| {
+    let m = Master::connect_account(conversation, peer, move |c| {
         let _ = tx.send(c);
     });
     let added = m
@@ -244,6 +247,28 @@ fn an_approved_phone_reaches_the_mac_over_an_account_link_and_a_stranger_is_refu
     );
     // The push token line goes over the account link too (the Mac keeps it by the phone's key).
     m.push_token("tok-phone").unwrap();
+    // The Mac offers its address on this network; the phone takes the direct road, proven by both device keys, and
+    // calls still work on it.
+    assert_eq!(
+        changes.recv_timeout(Duration::from_secs(15)),
+        Ok(jagnar_phone::Change::Road { direct: true })
+    );
+    assert!(m.is_direct());
+    let direct_on_mac = || rm.status().sessions.iter().any(|s| s.direct);
+    wait_until("the Mac answers on the direct link", direct_on_mac);
+    let listed = m.call("projects_list", json!({}), None).unwrap();
+    assert!(listed.to_string().contains("phonemarker"));
+    assert!(m.is_direct(), "the call went over the direct link");
+    // The direct link drops: the app is told, and calls go on over the relay.
+    m.drop_direct();
+    assert_eq!(
+        changes.recv_timeout(Duration::from_secs(15)),
+        Ok(jagnar_phone::Change::Road { direct: false })
+    );
+    assert!(!m.is_direct() && m.is_open());
+    wait_until("the Mac answers over the relay again", || !direct_on_mac());
+    let listed = m.call("projects_list", json!({}), None).unwrap();
+    assert!(listed.to_string().contains("phonemarker"));
     m.close();
     assert!(
         changes.try_recv().is_err(),

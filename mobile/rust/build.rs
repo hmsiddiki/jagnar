@@ -11,6 +11,7 @@ fn main() {
         "device_keys.rs",
         "device_trust.rs",
         "account_list.rs",
+        "home.rs",
     ] {
         println!("cargo::rerun-if-changed=../../src-tauri/src/{f}");
     }

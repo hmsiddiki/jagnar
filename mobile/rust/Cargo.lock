@@ -1285,7 +1285,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jagnar"
-version = "0.1.120"
+version = "0.1.121"
 dependencies = [
  "argon2",
  "base64",
@@ -1329,7 +1329,7 @@ dependencies = [
 
 [[package]]
 name = "jagnar_phone"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "base64",
  "chacha20poly1305",

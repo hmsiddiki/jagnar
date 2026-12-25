@@ -165,22 +165,37 @@ pub fn answer(
     refresh(site, keys, keep, at)
 }
 
+/// What proves this phone and the other device to each other on a direct link: the phone's keys and the device's two
+/// public keys, from what the phone trusts.
+#[derive(Clone)]
+pub struct AccountPeer {
+    pub keys: Arc<DeviceKeys>,
+    pub sign: String,
+    pub seal: String,
+}
+
 /// Opens a sealed account link with the device `device` (its id on the account or its signing key) through `relay`.
 /// Only a device this phone trusts and saw on the account's list at the last look; its keys come from what the phone
 /// trusts, never from the app.
 pub fn open_link(
     relay: &str,
-    keys: &DeviceKeys,
+    keys: &Arc<DeviceKeys>,
     trust: &Trust,
     device: &str,
-) -> Result<Conversation, String> {
+) -> Result<(Conversation, AccountPeer), String> {
     if trust.uid.is_empty() || trust.me != keys.public().sign_key {
         return Err("This phone is not signed in to a Jagnar account yet.".into());
     }
     let (sign, known) = trust
         .peer_named(device)
         .ok_or("That device is not one of your approved devices on this account.")?;
-    crate::relay_client::open_account_session(relay, keys, &sign, &known.seal)
+    let conversation = crate::relay_client::open_account_session(relay, keys, &sign, &known.seal)?;
+    let peer = AccountPeer {
+        keys: keys.clone(),
+        sign,
+        seal: known.seal,
+    };
+    Ok((conversation, peer))
 }
 
 // The Keystore through the app's kept items ----------------------------------------------------------------------------
@@ -287,8 +302,8 @@ impl crate::device_trust::Site for Live {
 }
 
 /// Opens an account link now, with the phone's keys and trust.
-pub fn open_link_now(relay: &str, device: &str) -> Result<Conversation, String> {
-    open_link(relay, &*keys()?, &KeystoreTrust.read(), device)
+pub fn open_link_now(relay: &str, device: &str) -> Result<(Conversation, AccountPeer), String> {
+    open_link(relay, &keys()?, &KeystoreTrust.read(), device)
 }
 
 #[cfg(test)]
@@ -427,7 +442,7 @@ mod tests {
         assert!(seen.devices[0].this);
 
         // A second phone signs in on an account whose Mac is approved: it waits, shows its code, opens nothing.
-        let (mac, phone2) = (fresh(), fresh());
+        let (mac, phone2) = (fresh(), Arc::new(fresh()));
         let site = FakeSite {
             rows: RefCell::new(vec![
                 device("s-1", "Mac", "desktop", &mac, Some(&mac)),

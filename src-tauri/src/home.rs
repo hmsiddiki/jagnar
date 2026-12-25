@@ -14,15 +14,21 @@
 //! sessions (relay_client.rs, PLAN-ACCOUNT-DEVICES 6): a device on the network that cannot sign as an approved device
 //! of the account is refused, whatever it holds. The same handshake joins an account session that started on the
 //! relay to a direct link (`session` names it).
+//!
+//! The phone's core compiles this file too (phone_core): the opening device's side only.
 
 use crate::device_keys::{DeviceKeys, verify};
+#[cfg(not(phone_core))]
 use crate::device_trust::Trust;
-use crate::direct::{Attach, HANDSHAKE_LIMIT, HELLO_MAX, Hello, HelloBack, Slot};
+#[cfg(not(phone_core))]
+use crate::direct::Attach;
+use crate::direct::{HANDSHAKE_LIMIT, HELLO_MAX, Hello, HelloBack, Slot};
 use crate::relay::{Session, b64, random_bytes, unb64};
 use crate::relay_client::{ACCOUNT, LINK_CONTEXT, PROOF, PROVEN, proof_checks, proof_message};
 use serde::{Deserialize, Serialize};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
 use std::sync::mpsc::{Receiver, channel};
+#[cfg(not(phone_core))]
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
@@ -74,6 +80,7 @@ fn now() -> i64 {
         .unwrap_or(0)
 }
 
+#[cfg(not(phone_core))]
 /// What the answering side needs: its keys (None while not signed in), its trust, and its direct-link port.
 pub trait Home: Send + Sync {
     fn home_keys(&self) -> Option<Arc<DeviceKeys>>;
@@ -81,6 +88,7 @@ pub trait Home: Send + Sync {
     fn link_port(&self) -> Option<u16>;
 }
 
+#[cfg(not(phone_core))]
 /// The signed answer to `packet`, or None when it is not an ask for this device from a trusted device of its account
 /// made just now.
 fn answer(packet: &[u8], keys: &DeviceKeys, trust: &Trust, port: u16, at: i64) -> Option<Vec<u8>> {
@@ -131,6 +139,7 @@ fn heard(packet: &[u8], me: &str, peer: &str, nonce: &str, at: i64) -> Option<u1
 #[cfg(test)]
 static TEST_PORTS: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
 
+#[cfg(not(phone_core))]
 /// Answers asks from `from` on (0 = any free port on this computer, for tests). Answers the port, None when it could
 /// not be had (then this device is found through the relay only). The answering stops when `home` is gone.
 pub fn serve(home: Weak<dyn Home>, from: u16) -> Option<u16> {
@@ -166,6 +175,7 @@ pub fn serve(home: Weak<dyn Home>, from: u16) -> Option<u16> {
     Some(port)
 }
 
+#[cfg(not(phone_core))]
 /// The home port on every address, shared with another master on this computer where the system allows it (a test
 /// copy beside the installed one): broadcasts reach both.
 fn bind_shared(port: u16) -> Option<UdpSocket> {
@@ -335,6 +345,7 @@ pub fn link(
 
 // The answering device's side -------------------------------------------------------------------------------------------
 
+#[cfg(not(phone_core))]
 /// A direct link whose hello names an account device: refused unless this device (`keys`, signed in) is the one asked
 /// for and trusts the device as another of its account, and the device proves its signing key on this link; this side
 /// then proves its own. `take` gives the session the link carries (peer key, its name here, the session asked for);
@@ -409,6 +420,6 @@ pub fn accept(
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(phone_core)))]
 #[path = "home_tests.rs"]
 mod tests;

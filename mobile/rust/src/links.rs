@@ -126,7 +126,8 @@ pub fn open(
     let master = match account(kept) {
         Some(a) => {
             let relay = crate::relay_client::check_relay_url(&a.relay)?;
-            Master::connect_account(crate::devices::open_link_now(&relay, &a.device)?, changed)
+            let (conversation, peer) = crate::devices::open_link_now(&relay, &a.device)?;
+            Master::connect_account(conversation, peer, changed)
         }
         None => Master::connect(&paired(kept)?, changed)?,
     };

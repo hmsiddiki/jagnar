@@ -3,6 +3,7 @@
 //! the direct link while one is up, else over the relay session, which stays open quietly and takes them again the
 //! moment the direct link drops.
 
+use crate::devices::AccountPeer;
 use crate::relay_client::{Conversation, Paired};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -40,6 +41,13 @@ pub fn pair(relay: &str, code: &str, phone_name: &str, phone_id: &str) -> Result
     crate::relay_client::pair(relay, code, phone_name, phone_id)
 }
 
+/// What proves both sides on a direct link: the pairing key, or both devices' keys on the account.
+#[derive(Clone)]
+enum Proof {
+    Pairing(Paired),
+    Account(AccountPeer),
+}
+
 struct Inner {
     /// Lines to the master (one sender thread takes them to the direct link or the relay).
     out: Mutex<Option<mpsc::Sender<String>>>,
@@ -69,22 +77,27 @@ impl Master {
         on_change: impl Fn(Change) + Send + Sync + 'static,
     ) -> Result<Self, String> {
         let conversation = crate::relay_client::open_session(paired)?;
-        Ok(Self::start(conversation, Some(paired.clone()), on_change))
+        Ok(Self::start(
+            conversation,
+            Proof::Pairing(paired.clone()),
+            on_change,
+        ))
     }
 
     /// PLAN-ACCOUNT-DEVICES 8: a computer of this phone's Jagnar account, over a sealed account link that is already
-    /// open (devices.rs `open_link`). The same lines as with a paired master; it stays on the relay (the direct road
-    /// is sealed with a pairing key, which an account link has none of).
+    /// open (devices.rs `open_link`, which gives `peer` too). The same lines and the same direct road as with a paired
+    /// master.
     pub fn connect_account(
         conversation: Conversation,
+        peer: AccountPeer,
         on_change: impl Fn(Change) + Send + Sync + 'static,
     ) -> Self {
-        Self::start(conversation, None, on_change)
+        Self::start(conversation, Proof::Account(peer), on_change)
     }
 
     fn start(
         mut conversation: Conversation,
-        paired: Option<Paired>,
+        proof: Proof,
         on_change: impl Fn(Change) + Send + Sync + 'static,
     ) -> Self {
         let (tx, rx) = mpsc::channel::<String>();
@@ -100,9 +113,7 @@ impl Master {
             on_change: Arc::new(on_change),
         });
         // An older master leaves the ask, and everything stays on the relay.
-        if paired.is_some() {
-            let _ = conversation.send_line(crate::direct::ASK);
-        }
+        let _ = conversation.send_line(crate::direct::ASK);
         {
             let (out, ended, direct) = (
                 conversation.sender(),
@@ -140,10 +151,9 @@ impl Master {
                     break;
                 }
                 match conversation.poll_line() {
-                    Ok(Some(line)) => match (line.strip_prefix(crate::direct::OFFER), &paired) {
-                        (Some(offer), Some(paired)) => go_direct(&c, &conversation, paired, offer),
-                        (Some(_), None) => {}
-                        (None, _) => c.on_line(&line),
+                    Ok(Some(line)) => match line.strip_prefix(crate::direct::OFFER) {
+                        Some(offer) => go_direct(&c, &conversation, &proof, offer),
+                        None => c.on_line(&line),
                     },
                     Ok(None) => {}
                     Err(_) => break,
@@ -186,6 +196,12 @@ impl Master {
     /// True while lines go straight to the master over the home network.
     pub fn is_direct(&self) -> bool {
         crate::direct::is_up(&self.inner.direct)
+    }
+
+    /// Ends the direct link only, as a network that went away does: lines go over the relay again (for the tests).
+    #[doc(hidden)]
+    pub fn drop_direct(&self) {
+        crate::direct::close_slot(&self.inner.direct);
     }
 
     pub fn is_open(&self) -> bool {
@@ -271,18 +287,12 @@ impl Inner {
 }
 
 /// The master offered a direct road: tried on a thread of its own (the relay session carries on meanwhile).
-fn go_direct(c: &Arc<Inner>, conversation: &Conversation, paired: &Paired, offer: &str) {
+fn go_direct(c: &Arc<Inner>, conversation: &Conversation, proof: &Proof, offer: &str) {
     let Ok(offer) = serde_json::from_str::<crate::direct::Offer>(offer) else {
         return;
     };
-    let Some(key) = crate::relay::unb64(&paired.key)
-        .ok()
-        .and_then(|k| <[u8; 32]>::try_from(k).ok())
-    else {
-        return;
-    };
     let (c, asker) = (c.clone(), conversation.sender());
-    let (pairing, session) = (paired.pairing.clone(), conversation.session());
+    let (proof, session) = (proof.clone(), conversation.session());
     std::thread::spawn(move || {
         let ask_later = |wait: Duration| {
             let (c, asker) = (c.clone(), asker.clone());
@@ -297,21 +307,71 @@ fn go_direct(c: &Arc<Inner>, conversation: &Conversation, paired: &Paired, offer
                 }
             }
         };
-        let lines = c.clone();
-        let tried = crate::direct::connect(
-            &offer,
-            &key,
-            &pairing,
-            session,
-            &c.direct,
-            move |l| lines.on_line(&String::from_utf8_lossy(&l)),
-            ask_later(ASK_AGAIN_AFTER_DROP),
-        );
+        let dropped = ask_later(ASK_AGAIN_AFTER_DROP);
+        let tried = match &proof {
+            Proof::Pairing(paired) => join_paired(&c, paired, &offer, session, dropped),
+            Proof::Account(peer) => join_account(&c, peer, &offer, session, dropped),
+        };
         match tried {
-            Ok(_) => (c.on_change)(Change::Road { direct: true }),
+            // Closed while the link was being made: it ends too.
+            Ok(()) if c.closed.load(Ordering::SeqCst) => crate::direct::close_slot(&c.direct),
+            Ok(()) => (c.on_change)(Change::Road { direct: true }),
             Err(_) => ask_later(ASK_AGAIN_AFTER_FAIL)(),
         }
     });
+}
+
+/// A direct link proven by the pairing key. `dropped` is called when it ends.
+fn join_paired(
+    c: &Arc<Inner>,
+    paired: &Paired,
+    offer: &crate::direct::Offer,
+    session: u64,
+    dropped: impl FnOnce() + Send + 'static,
+) -> Result<(), String> {
+    let key = crate::relay::unb64(&paired.key)?;
+    let key = <[u8; 32]>::try_from(key).map_err(|_| "This kept pairing is not whole.")?;
+    let lines = c.clone();
+    crate::direct::connect(
+        offer,
+        &key,
+        &paired.pairing,
+        session,
+        &c.direct,
+        move |l| lines.on_line(&String::from_utf8_lossy(&l)),
+        dropped,
+    )
+    .map(|_| ())
+}
+
+/// A direct link to a computer of the same account, proven by both device keys (home.rs), as between two computers.
+/// `dropped` is called when it ends.
+fn join_account(
+    c: &Arc<Inner>,
+    peer: &AccountPeer,
+    offer: &crate::direct::Offer,
+    session: u64,
+    dropped: impl FnOnce() + Send + 'static,
+) -> Result<(), String> {
+    let mut last = "no address offered".to_string();
+    for ip in offer.addrs.iter().filter_map(|a| a.parse().ok()) {
+        let addr = std::net::SocketAddr::new(ip, offer.port);
+        match crate::home::link(&peer.keys, &peer.sign, &peer.seal, addr, session, &c.direct) {
+            Ok((incoming, _)) => {
+                let lines = c.clone();
+                std::thread::spawn(move || {
+                    // Ends when the link does.
+                    for l in incoming {
+                        lines.on_line(&String::from_utf8_lossy(&l));
+                    }
+                    dropped();
+                });
+                return Ok(());
+            }
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
