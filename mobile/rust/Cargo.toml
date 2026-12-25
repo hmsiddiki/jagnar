@@ -1,6 +1,6 @@
 [package]
 name = "jagnar_phone"
-version = "0.1.9"
+version = "0.1.10"
 description = "The phone app's core: pairing, sealed relay sessions and direct links to a Jagnar master"
 authors = ["Inner IT"]
 edition = "2024"
