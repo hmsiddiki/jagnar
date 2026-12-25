@@ -238,15 +238,15 @@ fn a_call_sent_again_runs_once_and_its_answer_is_sent_again() {
     );
 }
 
-/// PLAN-MULTI-RELAY 4: the Mac (Berlin) works on Zorin (Dhaka) through the window's way in (remote.rs) over the German
-/// relay, calls going all the time; the German relay dies mid-session. The session moves to another relay at once:
+/// PLAN-MULTI-RELAY 4: the Mac (Berlin) works on Zorin (Dhaka) through the window's way in (remote.rs) over the faster
+/// relay, calls going all the time; that relay dies mid-session. The session moves to another relay at once:
 /// the connection never ends, every call is answered, and Zorin ran each call exactly once (none lost, none run
 /// twice), and its session lives on under the new relay with no "disconnected".
 #[test]
 fn a_session_moves_to_the_next_relay_when_its_relay_dies_and_no_call_is_lost_or_run_twice() {
-    let (sg, _) = crate::relay_server::start_local_relay(PING_EVERY, SILENT).unwrap();
+    let (sg, sg_server) = crate::relay_server::start_local_relay(PING_EVERY, SILENT).unwrap();
     let (de, de_server) = crate::relay_server::start_local_relay(PING_EVERY, SILENT).unwrap();
-    let (bd, _) = crate::relay_server::start_local_relay(PING_EVERY, SILENT).unwrap();
+    let (bd, bd_server) = crate::relay_server::start_local_relay(PING_EVERY, SILENT).unwrap();
     let list = vec![entry(&sg, "SG"), entry(&de, "DE"), entry(&bd, "BD")];
 
     let zorin = Arc::new(DeviceKeys::for_test());
@@ -303,7 +303,14 @@ fn a_session_moves_to_the_next_relay_when_its_relay_dies_and_no_call_is_lost_or_
         .connect(on_end, "zorin", crate::remote::Transport::Account(opener))
         .unwrap();
     let conn = remotes.get("zorin").unwrap();
-    assert_eq!(conn.relay_now().unwrap().name, "DE");
+    // The faster of the best two is kept, which on a busy computer is not always the nearest: the one it opened on dies.
+    let first = conn.relay_now().unwrap().name;
+    let (first_url, first_server) = match first.as_str() {
+        "SG" => (&sg, &sg_server),
+        "DE" => (&de, &de_server),
+        "BD" => (&bd, &bd_server),
+        other => panic!("opened on {other}"),
+    };
 
     // Calls all the time from three threads (a project each: adding one path at once from two threads clashes), 90
     // in all (Zorin's activity shows its last 100 lines).
@@ -338,11 +345,11 @@ fn a_session_moves_to_the_next_relay_when_its_relay_dies_and_no_call_is_lost_or_
         .collect();
     std::thread::sleep(Duration::from_millis(150));
 
-    // The German relay dies.
-    de_server.cut_all(true);
+    // Its relay dies.
+    first_server.cut_all(true);
     let cut_at = Instant::now();
-    wait_for("the session moved off the German relay", 15, || {
-        conn.relay_now().is_some_and(|r| r.name != "DE")
+    wait_for("the session moved off the dead relay", 15, || {
+        conn.relay_now().is_some_and(|r| r.name != first)
     });
     let moved_in = cut_at.elapsed();
     for w in workers {
@@ -368,34 +375,37 @@ fn a_session_moves_to_the_next_relay_when_its_relay_dies_and_no_call_is_lost_or_
         !activity.iter().any(|a| a.what == "disconnected"),
         "{activity:?}"
     );
-    // The session is on the relay it moved to: one session, no longer under the German link's tag.
-    let de_tag = rm
+    // The session is on the relay it moved to: one session, no longer under the dead relay's tag.
+    let dead_tag = rm
         .relay_links()
         .iter()
-        .find(|l| l.entry.name == "DE")
+        .find(|l| l.entry.name == first)
         .unwrap()
         .tag;
     let ids = rm.session_ids();
     assert_eq!(ids.len(), 1, "{ids:?}");
-    assert_ne!(tag_of(ids[0]), de_tag);
-    // The measured table step 5 shows has the three relays, with their round trips; Germany goes down in it.
+    assert_ne!(tag_of(ids[0]), dead_tag);
+    // The measured table step 5 shows has the three relays, with their round trips; the dead one goes down in it.
     assert_eq!(mac_rm.relay_table().len(), 3);
     wait_for("the Mac timed the relays still up", 10, || {
         mac_rm
             .relay_table()
             .iter()
-            .filter(|r| r.name != "DE")
+            .filter(|r| r.name != first)
             .all(|r| r.rtt_ms.is_some())
     });
-    wait_for("the Mac sees Germany down", 10, || {
-        mac_rm.relay_table().iter().any(|r| r.name == "DE" && !r.up)
+    wait_for("the Mac sees the dead relay down", 10, || {
+        mac_rm
+            .relay_table()
+            .iter()
+            .any(|r| r.name == first && !r.up)
     });
-    assert_ne!(mac_rm.open_order()[0], de);
+    assert_ne!(&mac_rm.open_order()[0], first_url);
 
     // Closing on purpose ends Zorin's session at once (no waiting for a move).
     remotes.disconnect("zorin");
     wait_for("Zorin's session ended", 10, || rm.session_ids().is_empty());
-    de_server.cut_all(false);
+    first_server.cut_all(false);
 }
 
 /// PLAN-MULTI-RELAY 5: Zorin and the Mac, both signed in to one account, each on its own relays (relay.json's: `sg`).
