@@ -1,7 +1,8 @@
 // `jagnar-master on <machine> run <command>`: runs a shell command on one of your machines (a device signed in to
 // your account, or a server) in a terminal there, the way a window's terminal reaches it (the relay for a machine
 // away from home), prints what it printed and ends with its exit code. For builds and checks on a machine that is not
-// on this network; only your own linked machines answer, as for a window.
+// on this network; only your own linked machines answer, as for a window. On a Windows machine the command is a
+// PowerShell one; elsewhere it is one for the machine's own shell.
 
 use super::cli::call;
 use super::{Value, ensure_service, json};
@@ -10,7 +11,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "Usage: jagnar-master on [--timeout <seconds>] <machine name or id> run <command …>
-       jagnar-master on [--timeout <seconds>] <machine name or id> run -   (the command from standard input)";
+       jagnar-master on [--timeout <seconds>] <machine name or id> run -   (the command from standard input)
+On a Windows machine the command runs in PowerShell.";
 
 /// What the command's end is marked with in the terminal's output: the mark and its exit code.
 const MARK: &str = "__jagnar_done_";
@@ -128,6 +130,12 @@ fn run(dir: &Path, server: &str, command: &str, timeout: Duration) -> Result<i32
             "That machine has no project open: a terminal there opens in one. Add one there first.",
         )?
         .to_string();
+    let shells = call(
+        dir,
+        "remote_call",
+        json!({"master": server, "cmd": "term_shells", "args": {}}),
+    )?;
+    let windows = is_windows(&shells);
     let (stream, token) = ensure_service(dir)?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let mut w = stream.try_clone().map_err(|e| e.to_string())?;
@@ -144,7 +152,7 @@ fn run(dir: &Path, server: &str, command: &str, timeout: Duration) -> Result<i32
         &mut w,
         1,
         "term_spawn",
-        json!({"projectId": project, "shell": "", "cols": 200, "rows": 50}),
+        json!({"projectId": project, "shell": if windows { "cmd" } else { "" }, "cols": 200, "rows": 50}),
     )?;
     let mut reader = BufReader::new(stream);
     let mut term = String::new();
@@ -188,7 +196,11 @@ fn run(dir: &Path, server: &str, command: &str, timeout: Duration) -> Result<i32
             }
             term = msg["ok"].as_str().unwrap_or("").to_string();
             // No echo of what is typed, then the command, then the mark with its exit code.
-            let typed = format!("stty -echo; cd ~; {}\n", wrapped(command));
+            let typed = if windows {
+                typed_windows(command, &uuid::Uuid::new_v4().simple().to_string())
+            } else {
+                format!("stty -echo; cd ~; {}\n", wrapped(command))
+            };
             send(
                 &mut w,
                 next_id,
@@ -232,6 +244,37 @@ fn wrapped(command: &str) -> String {
         "printf '%s%s\\n' '{c}' '{d}'; ( {}\n); printf '\\n%s%s%d\\n' '{a}' '{b}' $?",
         typed_body(command.trim())
     )
+}
+
+/// Whether the machine's shells (`term_shells`) are Windows'.
+fn is_windows(shells: &Value) -> bool {
+    shells
+        .as_array()
+        .is_some_and(|a| a.iter().any(|s| s["id"] == "cmd"))
+}
+
+/// The same for a Windows machine, typed into its Command Prompt (which keeps no history file, and takes lines typed
+/// ahead). The command goes as base64 lines into a temporary file there, so no quote or length matters; PowerShell
+/// reads the file, removes it and runs it, and the Command Prompt then prints the end mark with its exit code. The
+/// typed lines never hold a mark whole (a caret stands in the end mark, the start mark is inside the base64).
+fn typed_windows(command: &str, id: &str) -> String {
+    let script = format!(
+        "$ProgressPreference = 'SilentlyContinue'\nWrite-Host '{START}'\n{}\nif (-not $?) {{ if ($LASTEXITCODE) {{ exit $LASTEXITCODE }} else {{ exit 1 }} }}\nexit 0\n",
+        command.trim()
+    );
+    let file = format!("jagnar-run-{id}.txt");
+    let mut typed = String::from("@echo off\rcd /d \"%USERPROFILE%\"\r");
+    for l in crate::relay::b64(script.as_bytes()).as_bytes().chunks(1000) {
+        typed.push_str(&format!(
+            ">>\"%TEMP%\\{file}\" echo {}\r",
+            std::str::from_utf8(l).unwrap_or("")
+        ));
+    }
+    let (a, b) = MARK.split_at(8);
+    typed.push_str(&format!(
+        "cmd /v:on /s /c \"powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -Command \"$f = Join-Path $env:TEMP '{file}'; $t = (Get-Content $f) -join ''; Remove-Item $f; Invoke-Expression ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($t)))\" & echo.& echo {a}^{b}!errorlevel!\"\r"
+    ));
+    typed
 }
 
 /// Longer commands than this go as base64 lines: a terminal takes at most about 4 KB on one typed line and drops the
@@ -377,6 +420,24 @@ mod tests {
         assert!(!typed.contains(MARK) && !typed.contains(START), "{typed}");
         assert!(typed.contains("; ( make && echo ok\n);"));
         assert_eq!(plain("\u{1b}]0;title\u{7}a\u{1b}[1;2Hb"), "ab");
+    }
+
+    #[test]
+    fn a_windows_machine_gets_a_powershell_command_whole_and_no_mark_is_typed() {
+        assert!(is_windows(&json!([{"id": "powershell"}, {"id": "cmd"}])));
+        assert!(!is_windows(&json!([{"id": "zsh"}, {"id": "bash"}])));
+        let long = format!("echo \"it's 100%\" {}", "; echo ok".repeat(1500));
+        let typed = typed_windows(&long, "x1");
+        assert!(!typed.contains(MARK) && !typed.contains(START));
+        // Enter is a carriage return there, and no line is longer than a Command Prompt takes.
+        assert!(!typed.contains('\n'));
+        assert!(typed.split('\r').all(|l| l.len() < 1200));
+        let b64: String = typed
+            .split('\r')
+            .filter_map(|l| l.strip_prefix(">>\"%TEMP%\\jagnar-run-x1.txt\" echo "))
+            .collect();
+        let script = String::from_utf8(crate::relay::unb64(&b64).unwrap()).unwrap();
+        assert!(script.contains(&long) && script.contains(START));
     }
 
     #[test]
