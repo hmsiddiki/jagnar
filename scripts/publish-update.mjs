@@ -15,7 +15,8 @@
 //    which installed copies of Jagnar read once scripts/sync-channel-to-site.mjs has put it online.
 // 4. M8a: the Linux server master (cargo zigbuild, glibc 2.36; JAGNAR_SKIP_LINUX_MASTER=1 leaves it out).
 // 5. L2: the Linux app (linux-x86_64), built on a Linux machine over ssh (JAGNAR_LINUX_APP_HOST, JAGNAR_LINUX_APP_KEY,
-//    JAGNAR_LINUX_APP_DIR). Without JAGNAR_LINUX_APP_HOST it is left out, with a warning.
+//    JAGNAR_LINUX_APP_DIR), or through Jagnar on a linked machine that ssh does not reach (JAGNAR_LINUX_APP_HOST=
+//    jagnar:<machine name>; JAGNAR_ON_MASTER: the jagnar-master to ask with). Without JAGNAR_LINUX_APP_HOST it is left out, with a warning.
 // 6. MU2: the Mac app (darwin-aarch64): built right here on a Mac, else on JAGNAR_MAC_APP_HOST over ssh
 //    (JAGNAR_MAC_APP_KEY, JAGNAR_MAC_APP_DIR), signed with the publisher's own certificate (ms1).
 // Steps 2, 4, 5 and 6 build at the same time, each on its own machine (the Linux master and the Mac app both here);
@@ -25,6 +26,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { linkedMachine, overJagnar } from "./over-jagnar.mjs";
 import { channelDir, channelUrl, onWindows, publisherDir, publisherFile } from "./publisher.mjs";
 
 // The app builds running on other machines (see elsewhere): stopped when the publish ends, failed or not.
@@ -259,6 +261,11 @@ function machine(host, key, work, what) {
         if (r.status !== 0) fail(command);
       },
     };
+  }
+  const linked = linkedMachine(host);
+  if (linked) {
+    const m = overJagnar(linked, work, fail);
+    return { ...m, run: (command, input) => m.run(input ?? command) };
   }
   const ssh = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", ...(key ? ["-i", key] : [])];
   const run = (cmd, args, input) => {
