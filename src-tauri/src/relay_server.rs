@@ -84,6 +84,19 @@ impl Outbox {
 }
 
 impl State {
+    /// The master `id` no longer stands for the device key it proved; others that proved the same key still do.
+    fn forget_device(&mut self, id: &str) {
+        let Some(key) = self.device_of.remove(id) else {
+            return;
+        };
+        if let Some(ids) = self.devices.get_mut(&key) {
+            ids.retain(|i| i != id);
+            if ids.is_empty() {
+                self.devices.remove(&key);
+            }
+        }
+    }
+
     fn add_session(&mut self, session: u64, handler: u64, master: &str) {
         let Some(master_conn) = self.masters.get(master).map(|(c, _)| *c) else {
             return;
@@ -131,8 +144,9 @@ struct State {
     pruned: i64,
     /// Mobile step 11: each master's pushes in the last hour.
     pushes: HashMap<String, Vec<Instant>>,
-    /// PLAN-ACCOUNT-DEVICES 6: device signing keys masters proved (DeviceHello): key -> master id, and back.
-    devices: HashMap<String, String>,
+    /// PLAN-ACCOUNT-DEVICES 6: device signing keys masters proved (DeviceHello): key -> the ids of the masters that
+    /// proved it and are still linked, the newest last (that one is asked), and back.
+    devices: HashMap<String, Vec<String>>,
     device_of: HashMap<String, String>,
 }
 
@@ -564,18 +578,11 @@ impl Relay {
                 {
                     return;
                 }
-                if let Some(old) = st.device_of.insert(id.clone(), key.clone())
-                    && old != key
-                    && st.devices.get(&old) == Some(&id)
-                {
-                    st.devices.remove(&old);
-                }
-                // The same key proved by another master id now (the device came back under a new id): the newer one.
-                if let Some(before) = st.devices.insert(key, id.clone())
-                    && before != id
-                {
-                    st.device_of.remove(&before);
-                }
+                st.forget_device(&id);
+                // The same key proved by another master id now (the device came back under a new id, or a second
+                // master runs there): the newer one is asked, and the older one again when the newer one leaves.
+                st.device_of.insert(id.clone(), key.clone());
+                st.devices.entry(key).or_default().push(id);
             }
             Msg::Connect {
                 master_id,
@@ -587,7 +594,11 @@ impl Relay {
                 let session = self.next.fetch_add(1, Ordering::SeqCst);
                 // PLAN-ACCOUNT-DEVICES 6: asked for by its device key, the master that proved that key.
                 let master_id = if master_id.is_empty() && !device.is_empty() {
-                    st.devices.get(&device).cloned().unwrap_or_default()
+                    st.devices
+                        .get(&device)
+                        .and_then(|ids| ids.last())
+                        .cloned()
+                        .unwrap_or_default()
                 } else {
                     master_id
                 };
@@ -696,11 +707,7 @@ impl Relay {
             && st.masters.get(id).is_some_and(|(c, _)| *c == me)
         {
             st.masters.remove(id);
-            if let Some(key) = st.device_of.remove(id)
-                && st.devices.get(&key) == Some(id)
-            {
-                st.devices.remove(&key);
-            }
+            st.forget_device(id);
         }
         let mine = st.by_conn.remove(&me).unwrap_or_default();
         let mut count = 0;
@@ -1863,6 +1870,59 @@ mod tests {
             plain,
             r#"{"t":"connect","master_id":"m","pairing":"p","nonce":"n","session":0}"#
         );
+    }
+
+    /// Zorin 2026-12-25: a second master of the same computer (a test copy) proved the same device key and ended; the
+    /// first one's link was open all the time, but every device was told that computer was not online.
+    #[test]
+    fn a_second_master_with_the_same_device_key_ending_leaves_the_first_reachable() {
+        let (relay, _r) = start_local_relay(PING_EVERY, SILENT).unwrap();
+        let keys = crate::device_keys::DeviceKeys::for_test();
+        let key = keys.public().sign_key;
+        let join = || {
+            let mut ws = link(&relay);
+            let (id, _) = hello_master(&mut ws);
+            say(
+                &mut ws,
+                &Msg::DeviceHello {
+                    key: key.clone(),
+                    proof: keys.sign(crate::relay::device_hello_message(&id).as_bytes()),
+                },
+            );
+            std::thread::sleep(Duration::from_millis(100));
+            (ws, id)
+        };
+        let ask = || {
+            let mut handler = link(&relay);
+            say(
+                &mut handler,
+                &Msg::Connect {
+                    master_id: String::new(),
+                    pairing: "account:x".into(),
+                    nonce: "n".into(),
+                    session: 0,
+                    device: key.clone(),
+                },
+            );
+            handler
+        };
+        let asked = |ws: &mut Client, id: &str| matches!(next(ws, 5), Some(Msg::Connect { master_id, .. }) if master_id == id);
+        let (mut first, first_id) = join();
+        let (mut second, second_id) = join();
+        // Both are there: the newer one is asked.
+        let _a = ask();
+        assert!(asked(&mut second, &second_id));
+        drop(second);
+        std::thread::sleep(Duration::from_millis(300));
+        let _b = ask();
+        assert!(
+            asked(&mut first, &first_id),
+            "the first master is still linked"
+        );
+        // The last one leaves: the key goes with it.
+        drop(first);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(matches!(next(&mut ask(), 5), Some(Msg::Reject { .. })));
     }
 
     #[test]
