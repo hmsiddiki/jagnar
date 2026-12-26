@@ -155,7 +155,8 @@ pub fn brief_text(this_name: &str, machines: &[Machine], program: &str) -> Strin
     };
     out.push_str(&format!(
         "- Reaching another machine: in a terminal here, {cmd} on <machine name> run '<command>' runs a shell command \
-on that machine (through the relay when it is away) and prints its output; quote a name with spaces. On a Windows \
+on that machine (through the relay when it is away) and prints its output; quote a name with spaces (in a \
+PowerShell terminal put & before the quoted program). On a Windows \
 machine the command is PowerShell, elsewhere its own shell; the right one is used by itself. That machine needs one \
 project open in Jagnar. Never say a linked machine cannot be reached: try it (offline ones may answer too), and say \
 what came back. Phones cannot run commands.\n"
@@ -230,6 +231,7 @@ mod tests {
         );
         assert!(text.contains("Never say a linked machine cannot be reached"));
         assert!(text.contains("PowerShell"));
+        assert!(text.contains("put & before the quoted program"));
         for part in [
             "Hey Jagnar",
             "Plan view",
