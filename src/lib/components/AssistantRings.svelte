@@ -1,8 +1,8 @@
 <script lang="ts">
   /**
    * The thin HUD rings round Jagnar's face, shared by the stage and the floating head. They are square on the shorter
-   * side of the nearest box that measures itself (container-type: size), centred in it. They turn slowly, faster
-   * while Jagnar listens, talks or works. `strong` (the floating head, over any desktop) draws them brighter on a dark
+   * side of the nearest box that measures itself (container-type: size), centred in it. They stand still while Jagnar
+   * rests and turn while it listens, talks or works. `strong` (the floating head, over any desktop) draws them brighter on a dark
    * disc so they read on light backgrounds too.
    */
   let { busy = false, strong = false }: { busy?: boolean; strong?: boolean } = $props();
@@ -114,6 +114,13 @@
 
   .spin.c {
     animation-duration: 40s;
+  }
+
+  /* Idle, the rings stand still where they are and turn on from there when Jagnar listens, talks or works (owner
+     2026-12-27: Windows measured 8.5 % with the window open; the always-turning rings kept the desktop compositor and
+     the remote-desktop app redrawing and sending the screen). */
+  .rings:not(.busy) .spin {
+    animation-play-state: paused;
   }
 
   .busy .spin {

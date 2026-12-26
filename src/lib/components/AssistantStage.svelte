@@ -445,8 +445,8 @@
     pointer-events: none;
   }
 
-  /* Idle (owner 2026-12-21: little CPU while it rests): the live dot and the cursor stop where they are; the rings go
-     on turning slowly and smoothly on their own layers. */
+  /* Idle (owner 2026-12-21: little CPU while it rests): the live dot, the cursor and the rings (AssistantRings) stop
+     where they are. */
   .stage:not(.busy) .live,
   .stage:not(.busy) .status::after {
     animation-play-state: paused;
