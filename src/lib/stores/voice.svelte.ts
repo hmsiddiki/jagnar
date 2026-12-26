@@ -6,6 +6,7 @@
 import { actionsForVoice } from "$lib/voiceActions";
 import { meaningChoices, replyForPick, sureEnough } from "$lib/voiceMeaning";
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { callThisPc, onThisPcLinkEnd } from "$lib/remote";
 import { plainGate } from "$lib/gate";
 import { LIVE_NOTICE_KEY, LIVE_OFF, liveEvent, type Live } from "./liveMode";
@@ -893,6 +894,10 @@ class Voice {
   liveError = $state("");
   private following = false;
   private handlers = new Set<(e: VoiceEvent) => void>();
+  /** This window leads the event being handled: only the lead speaks, logs and hands a stuck job on; the other
+   * windows following the voice only show it (Windows voice log 2026-12-26: each open window handed the same stuck
+   * screen job to Claude Code, and both spoke). The core marks one follower as lead on each event. */
+  #lead = true;
 
   /** Starts following This PC's voice (once per window). */
   async follow(): Promise<void> {
@@ -901,7 +906,7 @@ class Voice {
     const channel = new Channel<VoiceEvent>();
     channel.onmessage = (e) => this.handle(e);
     try {
-      const st = await callThisPc<VoiceStatus>("voice_follow", { onEvent: channel });
+      const st = await callThisPc<VoiceStatus>("voice_follow", { onEvent: channel, main: isMainWindow() });
       this.status = st;
       this.state = st.state;
       void this.liveRefresh();
@@ -923,6 +928,9 @@ class Voice {
   }
 
   private handle(e: VoiceEvent) {
+    // An event without the mark (an older core) is led by every window, as before.
+    this.#lead = e.lead !== false;
+    const lead = this.#lead;
     if (typeof e.ev === "string" && e.ev.startsWith("live")) {
       const r = liveEvent(this.live, e as Record<string, unknown>);
       this.live = r.live;
@@ -990,7 +998,7 @@ class Voice {
       case "stale":
         // PLAN-VOICE-HANDS 35: an answer made for a talk the user went on with was not spoken: the log says so, so a
         // line above it is not read as said.
-        this.logTurn("", "dropped", "the answer above was not said: the user went on talking");
+        if (lead) this.logTurn("", "dropped", "the answer above was not said: the user went on talking");
         break;
       case "speaking":
         this.state = "speaking";
@@ -1049,23 +1057,24 @@ class Voice {
         const st = String(e.state ?? "");
         if (st === "watching") this.lesson = (e.lesson as Lesson) ?? { id: "", secs: 0, lines: 0 };
         else this.lesson = null;
-        if ((st === "written" || st === "failed") && typeof e.say === "string" && e.say)
+        if (lead && (st === "written" || st === "failed") && typeof e.say === "string" && e.say)
           void this.speak(e.say, false).catch(() => {});
         break;
       }
       case "do_confirm":
         // Voice hands step 5: every level-2 question and its answer go into the voice log.
-        this.logTurn(this.heard, "confirm", `asked: ${String(e.question ?? "")} answer: ${String(e.answer ?? "")}`);
+        if (lead)
+          this.logTurn(this.heard, "confirm", `asked: ${String(e.question ?? "")} answer: ${String(e.answer ?? "")}`);
         break;
       case "do": {
         // V3: a job on the screen told a step; a question waits for the user's yes or no in words.
         const job = e as unknown as ScreenJob;
         const ended = job.state === "done" || job.state === "stopped" || job.state === "failed";
-        if (ended && this.#jobLogged !== job.id)
+        if (lead && ended && this.#jobLogged !== job.id)
           this.logTurn("", `job ${job.state}`, `${job.goal}${job.say ? ` (${job.say})` : ""}, ${job.steps} steps`);
         if (ended) this.#jobLogged = job.id;
         this.doing = ended ? null : job;
-        if (job.state === "failed" && job.stuck) this.#screenStuck(job);
+        if (lead && job.state === "failed" && job.stuck) this.#screenStuck(job);
         if (job.state === "asking") this.pending = { act: "screen", target: job.goal, question: String(job.say ?? "") };
         else if (this.pending?.act === "screen") this.pending = null;
         break;
@@ -1081,7 +1090,7 @@ class Voice {
             ? "its free limit is used up for now"
             : "it could not be reached";
         this.error = `Online hearing with ${who} did not work (${why}).`;
-        if (Date.now() - this.#lastOnlineNote > 60_000) {
+        if (lead && Date.now() - this.#lastOnlineNote > 60_000) {
           this.#lastOnlineNote = Date.now();
           void this.speak(
             `I could not hear you through ${who}: ${reason}. Say Hey Jagnar, use this computer's listener, to switch, or check the key in Settings, Voice.`,
@@ -1104,15 +1113,16 @@ class Voice {
             say: "Your microphone keeps cutting off your voice: it is set too loud. Shall I turn it down by 6 dB?",
             changeDb: -6,
           };
-          void invoke("voice_notice", {
-            text: "Your microphone is set too loud. Open Settings, Voice to turn it down.",
-          }).catch(() => {});
+          if (lead)
+            void invoke("voice_notice", {
+              text: "Your microphone is set too loud. Open Settings, Voice to turn it down.",
+            }).catch(() => {});
         }
         break;
       case "error":
         this.error = String(e.msg ?? "");
         // A helper's error (a speaker that would not open: the face moved and nothing was heard) is kept in the voice log.
-        if (this.error) this.logTurn("", "error", this.error);
+        if (lead && this.error) this.logTurn("", "error", this.error);
         if (e.fatal) {
           this.state = "off";
           this.progress = null;
@@ -3811,6 +3821,15 @@ export function isEcho(heard: string, said: string): boolean {
       .trim();
   const h = norm(heard);
   return h.split(" ").length >= 4 && norm(said) === h;
+}
+
+/** Whether this window is Jagnar's main window (false where there is no window, as in tests). */
+function isMainWindow(): boolean {
+  try {
+    return getCurrentWebviewWindow().label === "main";
+  } catch {
+    return false;
+  }
 }
 
 /** The listening sign the user picked, shown by the main window: the bubble, or a silent notice when Jagnar is not

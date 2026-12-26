@@ -233,6 +233,22 @@ pub fn live_cmd(on: bool) -> Value {
     json!({"cmd": "live", "on": on})
 }
 
+/// The order events go to the windows: main windows first, then the rest as they came; the first one reached leads.
+fn lead_order(mains: &[bool]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..mains.len()).filter(|&i| mains[i]).collect();
+    order.extend((0..mains.len()).filter(|&i| !mains[i]));
+    order
+}
+
+/// The event as one window gets it: with `"lead"` when it is an object.
+fn with_lead(v: &Value, lead: bool) -> Value {
+    let mut v = v.clone();
+    if let Value::Object(m) = &mut v {
+        m.insert("lead".into(), Value::Bool(lead));
+    }
+    v
+}
+
 /// The core's handler for some helper events.
 pub type EventHook = Arc<dyn Fn(&Value) + Send + Sync>;
 
@@ -240,7 +256,8 @@ pub type EventHook = Arc<dyn Fn(&Value) + Send + Sync>;
 #[derive(Default)]
 pub struct Voice {
     inner: Mutex<Inner>,
-    followers: Mutex<Vec<Sink<Value>>>,
+    /// The following windows, each with whether it is the main window.
+    followers: Mutex<Vec<(Sink<Value>, bool)>>,
     /// The core's own handling of some helper events (the device pair's settings, the live watch); set once.
     on_event: Mutex<Option<EventHook>>,
     /// Live mode (docs/PLAN-LIVE-MODE.md): where the helper's microphone sound goes (base64 16-bit PCM, 16 kHz);
@@ -265,10 +282,23 @@ impl Voice {
         self.lock().state.clone()
     }
 
-    /// Sends to every following window; says how many still follow.
+    /// Sends to every following window; says how many still follow. One of them gets `"lead": true` (the others
+    /// `false`): only that window acts on the event (speaks, logs, hands a stuck job on); the others only show it.
+    /// Every window kept its own voice store, so a stuck screen job went to Claude Code once per open window
+    /// (Windows voice log 2026-12-26). The lead is the main window when it follows, else the first still open.
     pub fn tell(&self, v: &Value) -> usize {
         let mut all = self.followers.lock().unwrap_or_else(|e| e.into_inner());
-        all.retain(|s| s.send(v.clone()).is_ok());
+        let mut ok = vec![false; all.len()];
+        let mut lead_taken = false;
+        for i in lead_order(&all.iter().map(|(_, main)| *main).collect::<Vec<_>>()) {
+            ok[i] = all[i].0.send(with_lead(v, !lead_taken)).is_ok();
+            lead_taken |= ok[i];
+        }
+        let mut i = 0;
+        all.retain(|_| {
+            i += 1;
+            ok[i - 1]
+        });
         all.len()
     }
 
@@ -300,15 +330,15 @@ impl Voice {
         *self.on_event.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
     }
 
-    pub fn follow(&self, sink: Sink<Value>) -> Value {
+    /// A window follows the voice; `main` when it is the main window (it leads while it follows).
+    pub fn follow(&self, sink: Sink<Value>, main: bool) -> Value {
         let pending = self.lock().pending.take();
+        let mut all = self.followers.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(p) = &pending {
-            let _ = sink.send(p.clone());
+            let lead = main || all.is_empty();
+            let _ = sink.send(with_lead(p, lead));
         }
-        self.followers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(sink);
+        all.push((sink, main));
         Value::Null
     }
 
@@ -1416,10 +1446,13 @@ mod tests {
         let v = Voice::default();
         let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
         let s2 = seen.clone();
-        v.follow(crate::sink::Sink::new(move |e| {
-            s2.lock().unwrap().push(e);
-            true
-        }));
+        v.follow(
+            crate::sink::Sink::new(move |e| {
+                s2.lock().unwrap().push(e);
+                true
+            }),
+            true,
+        );
         seen.lock().unwrap().clear();
         let got = Arc::new(Mutex::new(Vec::<String>::new()));
         let g2 = got.clone();
@@ -1436,6 +1469,37 @@ mod tests {
         v.on_line(g, json!({"ev": "pcm", "b64": "AAEC"}), &none);
         assert_eq!(got.lock().unwrap().len(), 1);
         assert_eq!(live_cmd(true), json!({"cmd": "live", "on": true}));
+    }
+
+    #[test]
+    /// Windows voice log 2026-12-26: every open window handed the same stuck screen job to Claude Code. Exactly one
+    /// window leads each event: the main window while it follows, else the first still open.
+    fn one_window_leads_each_event() {
+        let v = Voice::default();
+        let follower = |log: &Arc<Mutex<Vec<Value>>>, open: Arc<Mutex<bool>>| {
+            let l = log.clone();
+            crate::sink::Sink::new(move |e| {
+                let up = *open.lock().unwrap();
+                if up {
+                    l.lock().unwrap().push(e);
+                }
+                up
+            })
+        };
+        let bubble = Arc::new(Mutex::new(Vec::new()));
+        let main = Arc::new(Mutex::new(Vec::new()));
+        let main_open = Arc::new(Mutex::new(true));
+        v.follow(follower(&bubble, Arc::new(Mutex::new(true))), false);
+        v.follow(follower(&main, main_open.clone()), true);
+        assert_eq!(v.tell(&json!({"ev": "do"})), 2);
+        assert_eq!(main.lock().unwrap()[0]["lead"], json!(true));
+        assert_eq!(bubble.lock().unwrap()[0]["lead"], json!(false));
+        // The main window closes: the bubble leads from the next event on.
+        *main_open.lock().unwrap() = false;
+        v.tell(&json!({"ev": "do"}));
+        assert_eq!(v.tell(&json!({"ev": "do"})), 1);
+        assert_eq!(bubble.lock().unwrap().last().unwrap()["lead"], json!(true));
+        assert_eq!(lead_order(&[false, true, false]), vec![1, 0, 2]);
     }
 
     #[test]

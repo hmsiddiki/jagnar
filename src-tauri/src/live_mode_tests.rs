@@ -128,10 +128,13 @@ fn a_live_session_runs_tools_and_ends() {
     let v = Arc::new(Voice::default());
     let events = Arc::new(Mutex::new(Vec::<Value>::new()));
     let e2 = events.clone();
-    v.follow(crate::sink::Sink::new(move |e| {
-        e2.lock().unwrap().push(e);
-        true
-    }));
+    v.follow(
+        crate::sink::Sink::new(move |e| {
+            e2.lock().unwrap().push(e);
+            true
+        }),
+        true,
+    );
     let goals = Arc::new(Mutex::new(vec![]));
     start_with(
         parts(url, vec!["k".into()], v.clone(), goals.clone()),

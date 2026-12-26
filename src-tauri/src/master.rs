@@ -2541,7 +2541,7 @@ impl Master {
             "voice_follow" => {
                 let name = s(args, "onEvent");
                 if !name.is_empty() {
-                    self.voice.follow(stream(&name));
+                    self.voice.follow(stream(&name), args.get("main").and_then(Value::as_bool).unwrap_or(false));
                 }
                 Ok(self.voice.status(&self.dir, &self.voice_settings()))
             }
