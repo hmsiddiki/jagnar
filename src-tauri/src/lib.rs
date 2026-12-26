@@ -108,6 +108,7 @@ pub mod screen_loop;
 pub mod screen_mac;
 pub mod screen_ocr;
 pub mod secrets;
+pub mod self_brief;
 pub mod servers;
 pub mod settings;
 pub mod setup_copy;

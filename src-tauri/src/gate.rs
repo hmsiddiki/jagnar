@@ -186,7 +186,13 @@ mod tests {
             feature_of("voice_set", &json!({"values": {"on": true}})),
             Some(Feature::Voice)
         );
-        for free in ["voice_status", "voice_follow", "voice_stop", "voice_mute"] {
+        for free in [
+            "voice_status",
+            "voice_follow",
+            "voice_stop",
+            "voice_mute",
+            "voice_self_brief",
+        ] {
             assert_eq!(feature_of(free, &json!({})), None, "{free}");
         }
         assert_eq!(

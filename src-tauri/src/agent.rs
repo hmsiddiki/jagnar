@@ -2803,6 +2803,10 @@ impl Agents {
                 if index_tools && crate::project_index::enabled(db) {
                     note = format!("{note}\n\n{}", crate::project_index::START_NOTE);
                 }
+                // PLAN-SELF 1: what this Jagnar is now (its machines, features, settings), built once at the start.
+                if let Some(about) = crate::self_brief::live() {
+                    note = format!("{note}\n\n{about}");
+                }
                 cmd.arg("--append-system-prompt")
                     .arg(crate::brief::as_arg(&note, &program));
             } else if lean {

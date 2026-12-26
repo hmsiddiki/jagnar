@@ -290,6 +290,62 @@ impl Master {
         Ok(Value::Object(out))
     }
 
+    /// PLAN-SELF 1: the "About this Jagnar" text from the live state: this machine's name, the account's devices (as
+    /// last seen) and the paired machines not among them, with their state. Names only (self_brief.rs cleans them).
+    pub(super) fn self_brief(&self) -> String {
+        use crate::self_brief::{Machine, State};
+        let devices = self.account_list();
+        let servers = crate::servers::list(&self.db).unwrap_or_default();
+        let states = self.remote_states().unwrap_or_default();
+        let on = |id: &str| states[id]["state"] == "on";
+        let this_name = devices
+            .iter()
+            .find(|d| d.this)
+            .map(|d| d.name.clone())
+            .unwrap_or_else(super::hostname);
+        let mut machines: Vec<Machine> = devices
+            .iter()
+            .filter(|d| !d.this)
+            .map(|d| Machine {
+                name: d.name.clone(),
+                kind: d.kind.clone(),
+                system: d.system.clone(),
+                state: if d.online || d.server.as_deref().is_some_and(on) {
+                    State::Online
+                } else {
+                    State::Offline
+                },
+            })
+            .collect();
+        for server in &servers {
+            let id = server["id"].as_str().unwrap_or("");
+            let machine = server["machineId"].as_str().unwrap_or("");
+            let known = devices.iter().any(|d| {
+                d.server.as_deref() == Some(id) || (!machine.is_empty() && d.machine == machine)
+            });
+            // "local" and "self" are this computer itself, not another machine.
+            let target = server["target"].as_str().unwrap_or("");
+            if known || id.is_empty() || matches!(target, "local" | "self") {
+                continue;
+            }
+            let state = match states[id]["state"].as_str() {
+                Some("on") => State::Online,
+                Some("off") | Some("error") => State::Offline,
+                _ => State::Unknown,
+            };
+            machines.push(Machine {
+                name: server["name"].as_str().unwrap_or("").to_string(),
+                kind: "server".into(),
+                system: String::new(),
+                state,
+            });
+        }
+        let program = crate::data_location::current_exe()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        crate::self_brief::brief_text(&this_name, &machines, &program)
+    }
+
     /// Holds a server off the minute's retry (disconnected on purpose), or lets it be tried again.
     fn hold_off(&self, id: &str, on: bool) {
         let mut held = self.held_off.lock().unwrap_or_else(|e| e.into_inner());

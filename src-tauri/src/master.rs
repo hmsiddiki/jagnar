@@ -377,6 +377,9 @@ impl Master {
     pub fn shared(self) -> Arc<Self> {
         let me = Arc::new(self);
         let _ = me.me.set(Arc::downgrade(&me));
+        // PLAN-SELF 1: chats started here get the live "About this Jagnar" text from this master.
+        let weak = Arc::downgrade(&me);
+        crate::self_brief::set_live(move || weak.upgrade().map(|m| m.self_brief()));
         me.relay.start(me.clone());
         me
     }
@@ -2538,6 +2541,8 @@ impl Master {
         }
         match cmd {
             "voice_status" => Ok(self.voice.status(&self.dir, &self.voice_settings())),
+            // PLAN-SELF 1: the talker's "About Jagnar" block (machines, features, settings), names only.
+            "voice_self_brief" => Ok(json!({"text": self.self_brief()})),
             "voice_follow" => {
                 let name = s(args, "onEvent");
                 if !name.is_empty() {

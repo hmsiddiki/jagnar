@@ -349,6 +349,15 @@ function sameNote(a: string, b: string): boolean {
   return common / small >= 0.6;
 }
 
+/**
+ * PLAN-SELF 1 (owner 2026-12-27): the core's "About this Jagnar" text (this machine, the linked machines with their
+ * state, how to reach them, features, settings) as a block of the talker's prompt; "" when there is none.
+ */
+export function selfBriefForVoice(text: string | null | undefined): string {
+  const t = (text ?? "").trim();
+  return t ? `\nAbout Jagnar (the app you are part of):\n${t}` : "";
+}
+
 /** The judge's notes for the talker and the judge, every turn: newest first, short, hints only. */
 export function notesForVoice(notes: JudgeNote[] | undefined): string {
   const list = (notes ?? []).slice(0, NOTES_KEPT);
@@ -1976,6 +1985,19 @@ class Voice {
   }
 
   #skills = { at: 0, text: "" };
+  #self = { at: 0, text: "" };
+
+  /** PLAN-SELF 1: the core's "About this Jagnar" text, asked at most once a minute; "" when it cannot be read. */
+  async selfBrief(): Promise<string> {
+    if (Date.now() - this.#self.at < 60_000) return this.#self.text;
+    try {
+      const got = await callThisPc<{ text?: string } | null>("voice_self_brief", {});
+      this.#self = { at: Date.now(), text: got?.text ?? "" };
+    } catch {
+      this.#self = { at: Date.now(), text: "" };
+    }
+    return this.#self.text;
+  }
 
   /** The skills the user taught, as lines for the model (fetched at most once a minute). */
   async skillsForVoice(): Promise<string> {
@@ -2917,7 +2939,12 @@ class Voice {
     const stay = this.status?.settings.stay
       ? `Keep listening is on: you hear everything said near the computer, without "Hey Jagnar". If these words are not meant for you (talk with someone else, a call, reading aloud, the TV, a half word or noise), reply {"do":"ignore"}.\n`
       : "";
-    const [windows, aboutMe, skills] = await Promise.all([this.openWindows(), this.aboutMe(), this.skillsForVoice()]);
+    const [windows, aboutMe, skills, self] = await Promise.all([
+      this.openWindows(),
+      this.aboutMe(),
+      this.skillsForVoice(),
+      this.selfBrief(),
+    ]);
     // M1: how it talks, the user's name, and (at the start of a talk) how long since the last one.
     const manner = personalityLines(
       this.status?.settings.personality,
@@ -2930,7 +2957,7 @@ class Voice {
     const strong = asking ? `\nA stronger model can be asked: ${asking.name}.` : "";
     const prompt = `${manner}${mood}${stay}${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said; bring it up only when the user asks about it or about that work):\n${chat}\n` : ""}\nThe user's language: ${language}.\n${clockLine(new Date())}${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
 What you can open in the app (id: what it opens):
-${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? (this.pending.act === "question" ? `\nYou asked the user a question with choices (${(this.pending.options ?? []).join("; ") || "their own words"}): ${this.pending.question}` : `\nYou asked the user (yes/no): ${this.pending.question}`) : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${this.researching ? `\nA web research is under way: ${this.researching.question} (${this.researching.note || "starting"})` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${facts ? "" : searchLine(this.status?.settings.search)}${this.have.cloudflareUrl ? "\nPictures: set up (free through Cloudflare, saved in the project's pictures folder)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe}${misheardForVoice(this.status?.settings)}${this.placesLine()}${notesForVoice(this.status?.settings.notes)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${followLine(this.chatFollow, this.box)}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}${knownForVoice(known, foundNow)}${this.addedLine()}${foundNow ? `\nFound just now in Jagnar's lists for these words (answer from it; do not find it again): ${foundNow}` : ""}${strong}
+${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? (this.pending.act === "question" ? `\nYou asked the user a question with choices (${(this.pending.options ?? []).join("; ") || "their own words"}): ${this.pending.question}` : `\nYou asked the user (yes/no): ${this.pending.question}`) : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${this.researching ? `\nA web research is under way: ${this.researching.question} (${this.researching.note || "starting"})` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${facts ? "" : searchLine(this.status?.settings.search)}${this.have.cloudflareUrl ? "\nPictures: set up (free through Cloudflare, saved in the project's pictures folder)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe}${selfBriefForVoice(self)}${misheardForVoice(this.status?.settings)}${this.placesLine()}${notesForVoice(this.status?.settings.notes)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${followLine(this.chatFollow, this.box)}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}${knownForVoice(known, foundNow)}${this.addedLine()}${foundNow ? `\nFound just now in Jagnar's lists for these words (answer from it; do not find it again): ${foundNow}` : ""}${strong}
 The user says now: ${text}${
       recalled
         ? `
