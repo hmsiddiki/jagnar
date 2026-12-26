@@ -2589,11 +2589,14 @@ class Voice {
     if (r.do === "go_on" && !this.unsaid.trim()) {
       // A question is waiting (Windows 2026-12-21: "Shall I search in your browser?", the user's "go on" got chat
       // talk twice and the search never opened): the model judges their words as the answer to it, by meaning.
+      // More on its own last answer: the coding chat open on the screen is left out, and the last answer is named
+      // (Windows 2026-12-26: after the news, "go on some more" got a Qlopy core table from the coding chat).
+      const last = this.pending ? "" : ([...this.lines].reverse().find((l) => l.who === "jagnar")?.text ?? "");
       r = await this.#respond(
         `${text}
-(${this.pending ? ANSWER_ASKED : TELL_MORE})`,
+(${this.pending ? ANSWER_ASKED : TELL_MORE}${last ? ` Your last answer was: ${last}` : ""})`,
         place,
-        chat,
+        this.pending ? chat : "",
         now,
         facts,
         recalled,

@@ -41,6 +41,22 @@ describe("go on after an answer that was said in full (Mac 2026-12-05)", () => {
     expect(prompts[1]).toContain("more on the same subject");
   });
 
+  it("more on its last answer never brings in the coding chat open on the screen (Windows 2026-12-26)", async () => {
+    // After the Bangladesh news, "go on some more" was answered with a Qlopy core fix table from the coding chat.
+    voice.unsaid = "";
+    voice.lines = [
+      { who: "you", text: "Tell me today's top news of Bangladesh.", at: 1 },
+      { who: "jagnar", text: "Top stories include the dengue situation and the LNG crunch.", at: 2 },
+    ];
+    const prompts = model(['{"do":"go_on"}', '{"do":"answer","say":"Dengue cases rose again this week."}']);
+    const chat = "agent: | 3 | Persist role changes across the Qlopy core |";
+    await voice.respond("Okay, go on some more.", "", chat);
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).not.toContain("Qlopy core");
+    expect(prompts[1]).toContain("the LNG crunch");
+    voice.lines = [];
+  });
+
   it("asked again and still nothing to carry on: it says so and invites a question", async () => {
     voice.unsaid = "";
     model(['{"do":"go_on"}', '{"do":"go_on"}']);
