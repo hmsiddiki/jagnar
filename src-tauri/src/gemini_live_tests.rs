@@ -15,6 +15,7 @@ fn setup_has_model_voice_tools_and_handle() {
             json!({"why": {"type": "STRING"}}),
             &[],
         )],
+        text: false,
     };
     let m = setup_msg(&s, None);
     assert_eq!(m["setup"]["model"], "models/gemini-4-live");
@@ -327,6 +328,64 @@ fn real() {
     println!("audio base64 chars {audio}, said: {said}");
     s.stop();
     assert!(audio > 0);
+}
+
+/// Section D (step 12): the eyes of screen jobs answer in text; no voice set up, no speech transcribed.
+#[test]
+fn a_text_setup_asks_for_text_and_no_speech() {
+    let m = setup_msg(
+        &Setup {
+            text: true,
+            ..Default::default()
+        },
+        None,
+    );
+    let g = &m["setup"]["generationConfig"];
+    assert_eq!(g["responseModalities"], json!(["TEXT"]));
+    assert!(g.get("speechConfig").is_none(), "{m}");
+    assert!(m["setup"].get("outputAudioTranscription").is_none(), "{m}");
+    let a = setup_msg(&Setup::default(), None);
+    assert_eq!(
+        a["setup"]["generationConfig"]["responseModalities"],
+        json!(["AUDIO"])
+    );
+    assert!(a["setup"]["outputAudioTranscription"].is_object());
+}
+
+#[test]
+fn text_parts_are_said_and_thoughts_are_not() {
+    let v = json!({"serverContent": {"modelTurn": {"parts": [
+        {"text": "thinking about it", "thought": true},
+        {"text": "A white square on grey."}
+    ]}, "turnComplete": true}});
+    assert_eq!(
+        parse_in(&v, true),
+        vec![
+            Event::Said("A white square on grey.".into()),
+            Event::TurnDone
+        ]
+    );
+    // In a speech session text parts are thinking: never said.
+    assert_eq!(parse(&v), vec![Event::TurnDone]);
+}
+
+/// Step 12 against the real API (JAGNAR_KEY_GEMINI): which Live models answer a frame in TEXT (see text_check).
+/// JAGNAR_KEY_GEMINI=... cargo test --lib gemini_live::tests::real_text -- --ignored --nocapture
+#[test]
+#[ignore]
+fn real_text() {
+    let keys = crate::model_keys::keys("gemini");
+    assert!(!keys.is_empty(), "no Gemini key");
+    let picture = png_to_jpeg(&png(640, 360, Some((300, 100))), FRAME_SIDE).unwrap();
+    for r in text_check(
+        keys,
+        &picture,
+        "What is on screen? Answer in one short sentence.",
+    )
+    .unwrap()
+    {
+        println!("{r}");
+    }
 }
 
 /// A PNG (base64) of a plain picture, with a white square at `square` (none: all grey).

@@ -24,6 +24,8 @@ pub struct Setup {
     pub system: String,
     /// Function declarations (Gemini's schema), see `tool`.
     pub tools: Vec<Value>,
+    /// Answers in text, no speech (section D: Live as the eyes of screen jobs; Jagnar keeps the only voice).
+    pub text: bool,
 }
 
 /// What the session tells its owner.
@@ -98,13 +100,18 @@ pub fn setup_msg(s: &Setup, handle: Option<&str>) -> Value {
     } else {
         s.voice.trim()
     };
-    let mut setup = json!({
-        "model": model,
-        "generationConfig": {
+    let generation = if s.text {
+        json!({"responseModalities": ["TEXT"], "mediaResolution": "MEDIA_RESOLUTION_LOW"})
+    } else {
+        json!({
             "responseModalities": ["AUDIO"],
             "mediaResolution": "MEDIA_RESOLUTION_LOW",
             "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}},
-        },
+        })
+    };
+    let mut setup = json!({
+        "model": model,
+        "generationConfig": generation,
         "realtimeInputConfig": {"automaticActivityDetection": {"silenceDurationMs": 600, "prefixPaddingMs": 20}},
         "contextWindowCompression": {"slidingWindow": {}},
         "sessionResumption": match handle {
@@ -112,8 +119,10 @@ pub fn setup_msg(s: &Setup, handle: Option<&str>) -> Value {
             None => json!({}),
         },
         "inputAudioTranscription": {},
-        "outputAudioTranscription": {},
     });
+    if !s.text {
+        setup["outputAudioTranscription"] = json!({});
+    }
     if !s.system.trim().is_empty() {
         setup["systemInstruction"] = json!({"parts": [{"text": s.system}]});
     }
@@ -141,6 +150,12 @@ pub fn out_msg(o: &Out) -> Value {
 
 /// The events in one server message (empty for what the session does not use, such as usage counts).
 pub fn parse(v: &Value) -> Vec<Event> {
+    parse_in(v, false)
+}
+
+/// The events in one server message of a speech session, or of a text session (`text`, Setup::text): there the text
+/// parts are the answer; in a speech session they are the model's thinking and only the transcription is said.
+pub fn parse_in(v: &Value, text: bool) -> Vec<Event> {
     let mut out = Vec::new();
     if v.get("setupComplete").is_some() {
         out.push(Event::Ready { resumed: false });
@@ -169,6 +184,14 @@ pub fn parse(v: &Value) -> Vec<Event> {
             if let (true, Some(d)) = (audio, p.pointer("/inlineData/data").and_then(Value::as_str))
             {
                 out.push(Event::Audio(d.to_string()));
+            }
+            // A text answer (Setup::text) comes as text parts; a thought is not an answer.
+            if text
+                && let Some(t) = p.get("text").and_then(Value::as_str)
+                && !t.is_empty()
+                && p.get("thought").and_then(Value::as_bool) != Some(true)
+            {
+                out.push(Event::Said(t.to_string()));
             }
         }
         if let Some(t) = c
@@ -495,7 +518,7 @@ fn connection_sending(
             };
         }
         let mut go_away = false;
-        for ev in parse(&v) {
+        for ev in parse_in(&v, setup.text) {
             match ev {
                 Event::Ready { .. } => {
                     ready = true;
@@ -570,6 +593,83 @@ pub fn png_to_jpeg(png_b64: &str, side: u32) -> Result<String, String> {
         .encode_image(&img.to_rgb8())
         .map_err(|e| e.to_string())?;
     Ok(b64.encode(out))
+}
+
+/// The Live models a key may use (those taking bidiGenerateContent), as "models/...". The key never shows in an error.
+pub fn live_models(key: &str) -> Result<Vec<String>, String> {
+    let url =
+        format!("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000&key={key}");
+    let hide = |e: String| e.replace(key, "[key]");
+    let body = ureq::get(&url)
+        .call()
+        .map_err(|e| hide(e.to_string()))?
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| hide(e.to_string()))?;
+    let list: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+    Ok(list["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| {
+            m["supportedGenerationMethods"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|x| x == "bidiGenerateContent"))
+        })
+        .filter_map(|m| m["name"].as_str().map(String::from))
+        .collect())
+}
+
+/// Step 12 (section D): which Live models answer a screen picture in TEXT. Each model gets a text session, one
+/// JPEG (base64) and `question`; the answer: per model its text, audio seen, seconds to the first text and why it
+/// closed. No key in what it answers.
+pub fn text_check(keys: Vec<String>, jpeg: &str, question: &str) -> Result<Vec<Value>, String> {
+    let first_key = keys.first().cloned().ok_or("no Gemini key")?;
+    let mut out = Vec::new();
+    for model in live_models(&first_key)? {
+        let (tx, rx) = mpsc::channel();
+        let setup = Setup {
+            model: model.clone(),
+            text: true,
+            ..Default::default()
+        };
+        let started = Instant::now();
+        let s = Session::start(LIVE_URL, keys.clone(), setup, move |e| {
+            let _ = tx.send(e);
+        });
+        let (mut said, mut audio, mut why, mut first) =
+            (String::new(), 0usize, String::new(), None);
+        let until = Instant::now() + Duration::from_secs(40);
+        while Instant::now() < until {
+            match rx.recv_timeout(Duration::from_secs(40)) {
+                Ok(Event::Ready { .. }) => {
+                    s.send(Out::Frame(jpeg.to_string()));
+                    s.send(Out::Text(question.to_string()));
+                }
+                Ok(Event::Said(t)) => {
+                    first.get_or_insert(started.elapsed().as_secs_f64());
+                    said.push_str(&t)
+                }
+                Ok(Event::Audio(a)) => audio += a.len(),
+                Ok(Event::TurnDone) if !said.is_empty() || audio > 0 => break,
+                Ok(Event::Closed(w)) => {
+                    why = w;
+                    break;
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        s.stop();
+        out.push(json!({
+            "model": model,
+            "text": said.trim(),
+            "audioChars": audio,
+            "firstTextSecs": first,
+            "closed": why.replace(&first_key, "[key]"),
+        }));
+    }
+    Ok(out)
 }
 
 /// The screen as a PNG (base64): the main screen, through the screen helper where this process has no screen.

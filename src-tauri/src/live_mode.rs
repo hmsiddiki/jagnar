@@ -238,6 +238,7 @@ fn start_with(
         voice: voice_name.to_string(),
         system: SYSTEM.to_string(),
         tools: crate::live_tools::declarations(),
+        text: false,
     };
     let on_slot = slot.clone();
     let (v, t, job, frames_paused) = (
