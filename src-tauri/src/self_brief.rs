@@ -1,7 +1,8 @@
 //! PLAN-SELF 1: a short live "About this Jagnar" text for the chats and the voice. Owner 2026-12-27: a chat on Windows,
 //! asked to find the jagnar project on the Mac, said it could not use the Mac, though both are linked through the
 //! account. The text names this machine, the user's linked machines (account devices and paired ones) with their state,
-//! the main features, where settings live and how to reach another machine today (`jagnar-master on <machine> run`).
+//! the main features, where settings live and how to reach another machine (the machine tools, mcp_machines.rs, and
+//! `jagnar-master on <machine> run` as the fallback).
 //!
 //! Names only: no keys, tokens, addresses or emails ever go in (a machine name that carries one has it taken out).
 //! Built once when a session starts, so the chat's instructions stay the same for its whole life (cache friendly).
@@ -25,6 +26,8 @@ pub struct Machine {
     /// "Windows", "macOS", "Linux" or "" (not known).
     pub system: String,
     pub state: State,
+    /// Its id for the machine tools (a server entry's or an account device's); never shown in the brief.
+    pub id: String,
 }
 
 /// Whether a word looks like something that must never be shown: an email, an address (IP, URL, host:port), or a key
@@ -154,12 +157,12 @@ pub fn brief_text(this_name: &str, machines: &[Machine], program: &str) -> Strin
         format!("'{}'", program.trim())
     };
     out.push_str(&format!(
-        "- Reaching another machine: in a terminal here, {cmd} on <machine name> run '<command>' runs a shell command \
-on that machine (through the relay when it is away) and prints its output; quote a name with spaces (in a \
-PowerShell terminal put & before the quoted program). On a Windows \
-machine the command is PowerShell, elsewhere its own shell; the right one is used by itself. That machine needs one \
-project open in Jagnar. Never say a linked machine cannot be reached: try it (offline ones may answer too), and say \
-what came back. Phones cannot run commands.\n"
+        "- Reaching another machine: use your Jagnar tools machines_list (names, online or not), machine_files (list, \
+read and find files there, read-only) and machine_run (a shell command there; the user is asked first; PowerShell on \
+Windows, the machine's own shell elsewhere). Without those tools, in a terminal here: {cmd} on <machine name> run \
+'<command>' (quote a name with spaces; in a PowerShell terminal put & before the quoted program). That machine needs \
+one project open in Jagnar. Never say a linked machine cannot be reached: try it (offline ones may answer too), and \
+say what came back. Phones cannot run commands.\n"
     ));
     out.push_str(
         "- Features: plans run step by step (Plan view); the voice (Hey Jagnar) talks and works the computer; screen \
@@ -200,6 +203,7 @@ mod tests {
             kind: kind.into(),
             system: system.into(),
             state,
+            id: String::new(),
         }
     }
 
@@ -230,6 +234,13 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("Never say a linked machine cannot be reached"));
+        // PLAN-SELF 2 (owner 2026-12-27): the tools first, the terminal command as the fallback.
+        let tools = text.find("machines_list").unwrap();
+        assert!(text.contains("machine_files") && text.contains("machine_run"));
+        assert!(
+            tools < text.find("on <machine name> run").unwrap(),
+            "{text}"
+        );
         assert!(text.contains("PowerShell"));
         assert!(text.contains("put & before the quoted program"));
         for part in [

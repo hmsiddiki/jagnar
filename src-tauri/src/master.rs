@@ -61,7 +61,7 @@ pub mod watch;
 mod window_state_cmds;
 pub use cli::{call as service_call, guard_cli, pair_cli, servers_cli};
 pub use cli_inbox::inbox_cli;
-pub use cli_on::on_cli;
+pub use cli_on::{PHONES_CANNOT, on_cli, reach as machine_reach, run_on as machine_run_on};
 pub use cli_plan::plan_cli;
 pub use cli_skills::skills_cli;
 pub use cli_status::{projects_cli, see_cli, status_cli, update_cli, update_notice};
@@ -726,6 +726,8 @@ impl Master {
             }
             // PLAN-ACCOUNT-DEVICES 5: your devices for the machine list (This PC first), and opening one of them.
             "account_list" => to(Ok(self.account_list())),
+            // PLAN-SELF 2: the chats' machines_list (names, kinds, states; no addresses).
+            "machines_linked" => Ok(self.machines_linked()),
             "account_device_open" => {
                 Ok(json!({"server": self.open_account_device(&s(args, "id"))?}))
             }

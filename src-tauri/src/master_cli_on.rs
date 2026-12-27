@@ -30,7 +30,18 @@ pub fn on_cli(dir: &Path, args: &[String]) -> Result<(), String> {
         command
     };
     let server = reach(dir, &machine)?;
-    let code = run(dir, &server, &command, Duration::from_secs(timeout.max(1)))?;
+    let mut print = |shown: &str| {
+        let mut o = std::io::stdout();
+        let _ = o.write_all(shown.as_bytes());
+        let _ = o.flush();
+    };
+    let code = run_on(
+        dir,
+        &server,
+        &|_| command.clone(),
+        Duration::from_secs(timeout.max(1)),
+        &mut print,
+    )?;
     if code != 0 {
         std::process::exit(code.clamp(1, 255));
     }
@@ -56,8 +67,13 @@ fn parse(args: &[String]) -> Result<(String, String, u64), String> {
     }
 }
 
+/// What a phone answers when a command or its files are asked for (PLAN-SELF 2).
+pub const PHONES_CANNOT: &str =
+    "Phones cannot run commands or show their files: pick a computer or a server.";
+
 /// The server entry's id that reaches the machine named, opened (an account device not opened yet) and connected.
-fn reach(dir: &Path, machine: &str) -> Result<String, String> {
+/// A phone is refused ([`PHONES_CANNOT`]). Used by `jagnar-master on` and by the chats' machine tools (mcp_machines.rs).
+pub fn reach(dir: &Path, machine: &str) -> Result<String, String> {
     let servers = || -> Result<Vec<Value>, String> {
         Ok(call(dir, "servers_list", json!({}))?["servers"]
             .as_array()
@@ -84,6 +100,9 @@ fn reach(dir: &Path, machine: &str) -> Result<String, String> {
                 }
             ));
         };
+        if d["kind"] == "phone" {
+            return Err(PHONES_CANNOT.into());
+        }
         let id = call(dir, "account_device_open", json!({"id": d["id"]}))?["server"]
             .as_str()
             .unwrap_or("")
@@ -114,8 +133,15 @@ fn pick(list: &[Value], machine: &str) -> Option<Value> {
         .cloned()
 }
 
-/// Runs `command` in a new terminal on the server's machine; prints its output as it comes; answers its exit code.
-fn run(dir: &Path, server: &str, command: &str, timeout: Duration) -> Result<i32, String> {
+/// Runs a command in a new terminal on the server's machine; hands its output to `out` as it comes; answers its exit
+/// code. `command` makes the command for the machine's system (true: Windows, where it is a PowerShell one).
+pub fn run_on(
+    dir: &Path,
+    server: &str,
+    command: &dyn Fn(bool) -> String,
+    timeout: Duration,
+    out: &mut dyn FnMut(&str),
+) -> Result<i32, String> {
     let projects = call(
         dir,
         "remote_call",
@@ -136,6 +162,8 @@ fn run(dir: &Path, server: &str, command: &str, timeout: Duration) -> Result<i32
         json!({"master": server, "cmd": "term_shells", "args": {}}),
     )?;
     let windows = is_windows(&shells);
+    let command = command(windows);
+    let command = command.as_str();
     let (stream, token) = ensure_service(dir)?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let mut w = stream.try_clone().map_err(|e| e.to_string())?;
@@ -156,7 +184,7 @@ fn run(dir: &Path, server: &str, command: &str, timeout: Duration) -> Result<i32
     )?;
     let mut reader = BufReader::new(stream);
     let mut term = String::new();
-    let mut out = Output::default();
+    let mut output = Output::default();
     let started = Instant::now();
     let mut line = String::new();
     let mut next_id = 2;
@@ -216,11 +244,9 @@ fn run(dir: &Path, server: &str, command: &str, timeout: Duration) -> Result<i32
         let ev = &msg["event"];
         match ev["kind"].as_str() {
             Some("data") => {
-                let (shown, done) = out.feed(ev["data"].as_str().unwrap_or(""));
+                let (shown, done) = output.feed(ev["data"].as_str().unwrap_or(""));
                 if !shown.is_empty() {
-                    let mut o = std::io::stdout();
-                    let _ = o.write_all(shown.as_bytes());
-                    let _ = o.flush();
+                    out(&shown);
                 }
                 if let Some(code) = done {
                     let _ = send(&mut w, next_id, "term_kill", json!({"id": term}));

@@ -385,6 +385,22 @@ fn granted(grants: &Grants, session_id: &str, request: &Value) -> bool {
         .is_some_and(|until| until.is_none_or(|t| Instant::now() < t))
 }
 
+/// PLAN-SELF 2: whether the user's grant for this chat covers a `machine_run` request's machine (still in time).
+fn machine_granted(grants: &Grants, session_id: &str, request: &Value) -> bool {
+    let Some(group) = machine_grant(
+        request["tool_name"].as_str().unwrap_or(""),
+        &request["input"],
+    ) else {
+        return false;
+    };
+    grants
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(session_id)
+        .and_then(|g| g.get(&group))
+        .is_some_and(|until| until.is_none_or(|t| Instant::now() < t))
+}
+
 /// The agent's question tool: its card waits for the user's answers.
 const QUESTION_TOOL: &str = "AskUserQuestion";
 
@@ -582,13 +598,35 @@ pub const SIGN_IN_SAVE_TOOL: &str = "mcp__jagnar__sign_in_save";
 /// The tool that closes an app by name: asked every time, done only with the one-time approval for that app.
 pub const APP_CLOSE_TOOL: &str = "mcp__jagnar__app_close";
 
-/// The tools that are asked every time (no standing grant covers them).
-pub const ALWAYS_ASKED: [&str; 4] = [
+/// The tools that are asked every time (no standing grant covers them; a command on a linked machine is covered only
+/// by the user's "Allow for this session" for that one machine, see [`machine_grant`]).
+pub const ALWAYS_ASKED: [&str; 5] = [
     SCREEN_ACT_TOOL,
     SIGN_IN_SAVE_TOOL,
     APP_CLOSE_TOOL,
     SCREEN_ADMIN_TOOL,
+    MACHINE_RUN_TOOL,
 ];
+
+/// PLAN-SELF 2: the tool that runs a shell command on one of the user's linked machines. Asked every time, done only
+/// with the user's one-time approval for that machine and that command; the user's "Allow for this session" keeps a
+/// grant for that machine in the chat (shown with the chat's other grants, ended by "Ask again").
+pub const MACHINE_RUN_TOOL: &str = "mcp__jagnar__machine_run";
+
+/// A linked machine as an approval or a grant names it.
+fn machine_key(input: &Value) -> String {
+    input["machine"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_lowercase()
+}
+
+/// The grant a `machine_run` call falls under: commands on its machine (None for another tool or no machine).
+pub fn machine_grant(tool: &str, input: &Value) -> Option<String> {
+    let machine = machine_key(input);
+    (tool == MACHINE_RUN_TOOL && !machine.is_empty()).then(|| format!("commands on {machine}"))
+}
 
 /// The tool that lets a chat's screen tools reach windows run as administrator (Windows): asked every time.
 pub const SCREEN_ADMIN_TOOL: &str = "mcp__jagnar__screen_admin";
@@ -599,6 +637,8 @@ pub fn approval_scope(tool: &str, input: &Value) -> Value {
         json!({"admin": true})
     } else if tool == APP_CLOSE_TOOL {
         json!({"close_app": input["name"].as_str().unwrap_or("").trim().to_lowercase()})
+    } else if tool == MACHINE_RUN_TOOL {
+        json!({"machine_run": machine_key(input), "command": input["command"].as_str().unwrap_or("").trim()})
     } else {
         input["acts"].clone()
     }
@@ -3090,6 +3130,16 @@ impl Agents {
                             {
                                 auto =
                                     Some((rid.to_string(), msg["request"]["input"].clone(), false));
+                            } else if !run && machine_granted(&grants, &session_id, &msg["request"])
+                            {
+                                // A command on a machine the user allowed for this chat: approved for this call.
+                                let input = approve_screen_acts(
+                                    &screen_approvals,
+                                    MACHINE_RUN_TOOL,
+                                    &msg["request"]["input"],
+                                    None,
+                                );
+                                auto = Some((rid.to_string(), input, false));
                             } else if let Some(s) = earned {
                                 let input = approve_screen_acts(
                                     &screen_approvals,
@@ -3500,6 +3550,20 @@ impl Agents {
         // "For this session" / "for N minutes" ("minutes:15"; plain "minutes" is the default length): later requests
         // of the same kind are answered without asking.
         let minutes = grant_minutes(remember);
+        // PLAN-SELF 2: "Allow for this session" (or for N minutes) of a command on a linked machine keeps a grant for
+        // that machine only; its later commands are approved one by one without asking (`machine_granted`).
+        if allow
+            && (remember == "session" || minutes.is_some())
+            && let Some(group) = machine_grant(tool, &request["input"])
+        {
+            let until = minutes.map(|m| Instant::now() + Duration::from_secs(m * 60));
+            self.grants
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(session_id.to_string())
+                .or_default()
+                .insert(group, until);
+        }
         if allow && !ALWAYS_ASKED.contains(&tool) && (remember == "session" || minutes.is_some()) {
             let until = minutes.map(|m| Instant::now() + Duration::from_secs(m * 60));
             self.grants
@@ -4705,6 +4769,98 @@ mod tests {
         assert!(agents.take_screen_approval(&fresh, &acts));
         assert!(!agents.take_screen_approval(&fresh, &acts));
         assert!(!agents.take_screen_approval("made-up", &acts));
+        agents.stop("s1");
+    }
+
+    /// PLAN-SELF 2 (owner 2026-12-27): a command on a linked machine is asked; only the user's Allow approves it, and
+    /// "Allow for this session" keeps a grant for that one machine, shown with the chat's grants and ended by "Ask again".
+    #[test]
+    fn a_command_on_another_machine_needs_the_users_allow_once_per_machine() {
+        assert!(ALWAYS_ASKED.contains(&MACHINE_RUN_TOOL));
+        let input = json!({"machine": " Mac-mini ", "command": " ls ~ "});
+        assert_eq!(
+            approval_scope(MACHINE_RUN_TOOL, &input),
+            json!({"machine_run": "mac-mini", "command": "ls ~"})
+        );
+        assert_eq!(
+            machine_grant(MACHINE_RUN_TOOL, &input).as_deref(),
+            Some("commands on mac-mini")
+        );
+        assert_eq!(machine_grant(APP_CLOSE_TOOL, &input), None);
+        assert_eq!(
+            machine_grant(MACHINE_RUN_TOOL, &json!({"command": "ls"})),
+            None
+        );
+
+        let db = Db::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let project = crate::projects::add(&db, &dir.path().to_string_lossy()).unwrap();
+        let agents = Agents::default();
+        let mut cmd = if cfg!(windows) {
+            let mut c = Command::new("cmd");
+            c.args(["/c", "ping -n 30 127.0.0.1 >NUL"]);
+            c
+        } else {
+            let mut c = Command::new("sleep");
+            c.arg("30");
+            c
+        };
+        let mut child = cmd.stdin(Stdio::piped()).spawn().unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let pending: Arc<Mutex<HashMap<String, Value>>> = Arc::default();
+        for rid in ["r1", "r2", "r3"] {
+            pending.lock().unwrap().insert(
+                rid.into(),
+                json!({"tool_name": MACHINE_RUN_TOOL, "input": input}),
+            );
+        }
+        agents.map.lock().unwrap().insert(
+            "s1".into(),
+            Running {
+                stdin,
+                child,
+                project_id: project.id.clone(),
+                pending,
+                channel: Arc::new(Mutex::new(Sink::new(|_: AgentEvent| true))),
+                interrupted: Arc::default(),
+            },
+        );
+        let request = json!({"tool_name": MACHINE_RUN_TOOL, "input": input});
+        let other = json!({"tool_name": MACHINE_RUN_TOOL, "input": {"machine": "neel-X390", "command": "ls"}});
+        // Deny: nothing approved, nothing kept.
+        agents.respond(&db, "s1", "r1", false, "session").unwrap();
+        assert!(agents.screen_approvals.lock().unwrap().is_empty());
+        assert!(!machine_granted(&agents.grants, "s1", &request));
+        // A plain Allow: this one command, once; no grant.
+        agents.respond(&db, "s1", "r2", true, "").unwrap();
+        let id = agents
+            .screen_approvals
+            .lock()
+            .unwrap()
+            .keys()
+            .next()
+            .cloned()
+            .unwrap();
+        let scope = approval_scope(MACHINE_RUN_TOOL, &input);
+        assert!(!agents.take_screen_approval(
+            &id,
+            &json!({"machine_run": "mac-mini", "command": "rm -rf ~"})
+        ));
+        assert!(!machine_granted(&agents.grants, "s1", &request));
+        // "Allow for this session": that machine is granted for this chat, no other machine and no other chat.
+        agents.respond(&db, "s1", "r3", true, "session").unwrap();
+        assert!(machine_granted(&agents.grants, "s1", &request));
+        assert!(!machine_granted(&agents.grants, "s1", &other));
+        assert!(!machine_granted(&agents.grants, "s2", &request));
+        assert_eq!(agents.grants("s1")[0].group, "commands on mac-mini");
+        // A granted call still goes with its own one-time approval, for its own command.
+        let approvals: ScreenApprovals = Arc::default();
+        let given = approve_screen_acts(&approvals, MACHINE_RUN_TOOL, &input, None);
+        let mine = given["approved"].as_str().unwrap().to_string();
+        assert_eq!(approvals.lock().unwrap()[&mine].0, scope);
+        // "Ask again" ends it.
+        agents.forget_grants("s1");
+        assert!(!machine_granted(&agents.grants, "s1", &request));
         agents.stop("s1");
     }
 

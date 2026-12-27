@@ -443,6 +443,11 @@ impl Server {
         if name == "screen_act" && self.memory.is_some() {
             return text_result(self.screen_act(args));
         }
+        if matches!(name, "machines_list" | "machine_files" | "machine_run")
+            && self.memory.is_some()
+        {
+            return text_result(self.machines(name, args));
+        }
         if name == "screen_admin" && self.memory.is_some() {
             return text_result(self.screen_admin(args));
         }
@@ -959,6 +964,8 @@ impl Tools for Server {
             && let Some(list) = all.as_array_mut()
         {
             list.extend(memory_tools());
+            // PLAN-SELF 2: the user's linked machines.
+            list.extend(crate::mcp_machines::tool_defs());
         }
         if let Some((db, _)) = &self.memory
             && crate::project_index::enabled(db)
@@ -1521,6 +1528,25 @@ impl Server {
         }
         let v = self.master_call("voice_admin", json!({"on": true}))?;
         Ok(v["note"].as_str().unwrap_or("Done.").to_string())
+    }
+
+    /// PLAN-SELF 2: the linked machines' tools (mcp_machines.rs); a command there only with the user's Allow for that
+    /// machine and that command (a grant the user gave for the machine approves each call the same way).
+    fn machines(&self, name: &str, args: &Value) -> Result<String, String> {
+        let dir = self
+            .master
+            .clone()
+            .ok_or("This chat has no Jagnar master to reach the machines through.")?;
+        match name {
+            "machines_list" => crate::mcp_machines::machines_list(&dir),
+            "machine_files" => crate::mcp_machines::machine_files(&dir, args),
+            _ => {
+                if !self.approved(crate::agent::MACHINE_RUN_TOOL, args) {
+                    return Err("Nothing was run: a command on another machine is asked first and the user's Allow did not come with it. Call machine_run again; Jagnar asks the user (Allow / Deny). A Deny means: do not run it, and say so.".into());
+                }
+                crate::mcp_machines::machine_run(&dir, args)
+            }
+        }
     }
 
     /// Closes an app by name through the voice's `voice_pc`, only with the user's Allow for that very app.
@@ -2172,6 +2198,87 @@ mod tests {
         );
         assert!(!err && text.contains("run as administrator too"), "{text}");
         assert_eq!(calls.lock().unwrap().last().unwrap().1, json!({"on": true}));
+    }
+
+    #[test]
+    fn linked_machines_are_listed_and_a_command_there_needs_the_users_allow() {
+        // Owner 2026-12-27: a chat on Windows said it could not use the Mac, though both are on the account.
+        let dir = project();
+        let (master, calls) = fake_master(|cmd, args| match cmd {
+            "machines_linked" => Ok(json!({"this": "Windows-PC", "machines": [
+                {"name": "Mac-mini", "kind": "desktop", "system": "macOS", "state": "online", "id": "d1"},
+                {"name": "Pixel 8", "kind": "phone", "system": "Android", "state": "unknown", "id": "d3"}]})),
+            "screen_approval_take" => Ok(json!(
+                args["approved"] == "ok-1"
+                    && args["acts"] == json!({"machine_run": "pixel 8", "command": "ls"})
+            )),
+            "servers_list" => Ok(json!({"servers": []})),
+            "account_list" => Ok(json!([{"id": "d3", "name": "Pixel 8", "kind": "phone"}])),
+            _ => Err("unknown".into()),
+        });
+        let mut server = Server::new(dir.path())
+            .with_memory(crate::store::Db::open_in_memory().unwrap(), "p1")
+            .with_master(master.path());
+        let names: Vec<String> = server
+            .list()
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(String::from))
+            .collect();
+        for t in ["machines_list", "machine_files", "machine_run"] {
+            assert!(names.iter().any(|n| n == t), "{t}");
+        }
+        let (text, err) = call(&mut server, "machines_list", json!({}));
+        assert!(
+            !err && text.contains("This chat runs on: Windows-PC."),
+            "{text}"
+        );
+        assert!(text.contains("- Mac-mini: macOS desktop, online"), "{text}");
+        let opened = |calls: &Calls| {
+            calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(c, _)| c == "servers_list")
+        };
+        // Without the user's Allow nothing is opened or run; an Allow for another command does not count.
+        let (text, err) = call(
+            &mut server,
+            "machine_run",
+            json!({"machine": "Pixel 8", "command": "ls"}),
+        );
+        assert!(err && text.starts_with("Nothing was run"), "{text}");
+        let (text, err) = call(
+            &mut server,
+            "machine_run",
+            json!({"machine": "Pixel 8", "command": "rm -rf ~", "approved": "ok-1"}),
+        );
+        assert!(err && text.starts_with("Nothing was run"), "{text}");
+        assert!(!opened(&calls));
+        // With it, the machine is reached: a phone is refused plainly.
+        let (text, err) = call(
+            &mut server,
+            "machine_run",
+            json!({"machine": "Pixel 8", "command": "ls", "approved": "ok-1"}),
+        );
+        assert!(err && text == crate::master::PHONES_CANNOT, "{text}");
+        assert!(opened(&calls));
+        // Its files too (a look: no Allow needed); a wrong action never reaches a machine.
+        let (text, err) = call(
+            &mut server,
+            "machine_files",
+            json!({"machine": "Pixel 8", "action": "list"}),
+        );
+        assert!(err && text == crate::master::PHONES_CANNOT, "{text}");
+        let before = calls.lock().unwrap().len();
+        let (text, err) = call(
+            &mut server,
+            "machine_files",
+            json!({"machine": "Mac-mini", "action": "delete"}),
+        );
+        assert!(err && text.contains("list, read or find"), "{text}");
+        assert_eq!(calls.lock().unwrap().len(), before);
     }
 
     #[test]

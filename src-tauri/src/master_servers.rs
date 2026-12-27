@@ -293,6 +293,34 @@ impl Master {
     /// PLAN-SELF 1: the "About this Jagnar" text from the live state: this machine's name, the account's devices (as
     /// last seen) and the paired machines not among them, with their state. Names only (self_brief.rs cleans them).
     pub(super) fn self_brief(&self) -> String {
+        let (this_name, machines) = self.linked_machines();
+        let program = crate::data_location::current_exe()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        crate::self_brief::brief_text(&this_name, &machines, &program)
+    }
+
+    /// PLAN-SELF 2: the chats' `machines_list` (`machines_linked`): this machine's name and the linked machines, as
+    /// the brief names them, with their ids for the other machine tools. Names only, no addresses.
+    pub(super) fn machines_linked(&self) -> Value {
+        let (this_name, machines) = self.linked_machines();
+        let list: Vec<Value> = machines
+            .iter()
+            .map(|m| {
+                json!({"name": m.name, "kind": m.kind, "system": m.system, "id": m.id,
+                "state": match m.state {
+                    crate::self_brief::State::Online => "online",
+                    crate::self_brief::State::Offline => "offline",
+                    crate::self_brief::State::Unknown => "unknown",
+                }})
+            })
+            .collect();
+        json!({"this": crate::self_brief::clean_name(&this_name), "machines": list})
+    }
+
+    /// This machine's name and the other linked machines: the account's devices (as last seen) and the paired
+    /// machines not among them, with their state.
+    fn linked_machines(&self) -> (String, Vec<crate::self_brief::Machine>) {
         use crate::self_brief::{Machine, State};
         let devices = self.account_list();
         let servers = crate::servers::list(&self.db).unwrap_or_default();
@@ -315,6 +343,7 @@ impl Master {
                 } else {
                     State::Offline
                 },
+                id: d.id.clone(),
             })
             .collect();
         for server in &servers {
@@ -338,12 +367,10 @@ impl Master {
                 kind: "server".into(),
                 system: String::new(),
                 state,
+                id: id.to_string(),
             });
         }
-        let program = crate::data_location::current_exe()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_default();
-        crate::self_brief::brief_text(&this_name, &machines, &program)
+        (this_name, machines)
     }
 
     /// Holds a server off the minute's retry (disconnected on purpose), or lets it be tried again.
