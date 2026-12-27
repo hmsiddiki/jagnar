@@ -8,7 +8,7 @@
 //! on Windows). The files commands are fixed scripts; the path and the name are quoted as literals, never spliced into
 //! the shell as they are. Names only: no addresses, emails or keys in what the tools answer.
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::path::Path;
 use std::time::Duration;
 
@@ -17,6 +17,10 @@ pub const READ_CAP: usize = 200 * 1024;
 /// At most this many entries of a folder, or names found.
 const LIST_CAP: usize = 500;
 const FIND_CAP: usize = 200;
+/// How many matches a find reads before it orders them (folders first, the shallowest first) and keeps FIND_CAP.
+/// Owner's Zorin 2026-12-27: "find the jagnar project" came back as 56 release archives and .claude folders, cut
+/// before ~/jagnar-release was reached.
+const FIND_SCAN: usize = 5000;
 /// A command's output kept for the chat: its start and its end, this much of each.
 const RUN_KEEP: usize = 30 * 1024;
 /// The files commands' time limit.
@@ -182,13 +186,14 @@ pub fn files_command(
         ("find", _) if name.is_empty() => {
             return Err("find needs a name (a piece of it) to look for.".into());
         }
+        // Folders end in "/" and come first, the shallowest first: a project folder is found before its files.
         ("find", false) => format!(
-            "find {at} \\( -name node_modules -o -name .git -o -name target -o -name .cache -o -name .Trash \\) -prune -o -iname {} -print 2>/dev/null | head -n {}",
-            sh_quote(&pattern),
-            FIND_CAP + 1
+            "find {at} \\( -name node_modules -o -name .git -o -name target -o -name .cache -o -name .Trash \\) -prune -o -iname {q} -type d -exec sh -c 'for p do printf \"%s/\\n\" \"$p\"; done' _ {{}} + -o -iname {q} -print 2>/dev/null | head -n {FIND_SCAN} | awk '{{ n = gsub(\"/\", \"/\"); printf \"%d %05d %s\\n\", ($0 ~ /\\/$/) ? 0 : 1, n, $0 }}' | LC_ALL=C sort | cut -d' ' -f3- | head -n {}",
+            FIND_CAP + 1,
+            q = sh_quote(&pattern),
         ),
         ("find", true) => format!(
-            "Get-ChildItem -LiteralPath {at} -Recurse -Force -ErrorAction SilentlyContinue -Filter {} | Where-Object {{ $_.FullName -notmatch '\\\\(node_modules|\\.git|target)\\\\' }} | Select-Object -First {} | ForEach-Object {{ $_.FullName }}",
+            "Get-ChildItem -LiteralPath {at} -Recurse -Force -ErrorAction SilentlyContinue -Filter {} | Where-Object {{ $_.FullName -notmatch '\\\\(node_modules|\\.git|target)\\\\' }} | Select-Object -First {FIND_SCAN} | Sort-Object @{{Expression = {{ -not $_.PSIsContainer }}}}, @{{Expression = {{ ($_.FullName -split '\\\\').Count }}}} | Select-Object -First {} | ForEach-Object {{ if ($_.PSIsContainer) {{ $_.FullName + '\\' }} else {{ $_.FullName }} }}",
             ps_quote(&pattern),
             FIND_CAP + 1
         ),
@@ -452,18 +457,51 @@ mod tests {
         assert!(ps.contains("-LiteralPath 'C:\\it''s $env:X; del'"), "{ps}");
         assert!(ps_quote("a\u{2019}b").contains("\u{2019}\u{2019}"));
         // The home folder is the default.
-        assert!(
-            files_command(false, "list", "", "")
-                .unwrap()
-                .contains("-- \"$HOME\"")
-        );
-        assert!(
-            files_command(true, "list", "~", "")
-                .unwrap()
-                .contains("-LiteralPath $HOME ")
-        );
+        assert!(files_command(false, "list", "", "")
+            .unwrap()
+            .contains("-- \"$HOME\""));
+        assert!(files_command(true, "list", "~", "")
+            .unwrap()
+            .contains("-LiteralPath $HOME "));
         assert!(files_command(false, "find", "~", " ").is_err());
         assert!(files_command(false, "delete", "~", "").is_err());
+    }
+
+    /// Owner's Zorin 2026-12-27: many matching files near the top hid the project folder. Folders come first, the
+    /// shallowest first, marked with "/".
+    #[cfg(unix)]
+    #[test]
+    fn a_find_lists_folders_first_the_shallowest_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for i in 0..5 {
+            std::fs::write(root.join(format!("Jagnar_0.1.{i}.tar.gz")), "x").unwrap();
+        }
+        std::fs::create_dir_all(root.join("a/b/jagnar-deep")).unwrap();
+        std::fs::create_dir_all(root.join("jagnar-release/node_modules/jagnar-x")).unwrap();
+        std::fs::write(root.join("jagnar-release/jagnar.txt"), "x").unwrap();
+        let cmd = files_command(false, "find", &root.to_string_lossy(), "JAGNAR").unwrap();
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&cmd)
+            .output()
+            .unwrap();
+        let lines: Vec<String> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|l| {
+                l.strip_prefix(&*root.to_string_lossy())
+                    .unwrap_or(l)
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(lines[0], "/jagnar-release/", "{lines:?}");
+        assert_eq!(lines[1], "/a/b/jagnar-deep/", "{lines:?}");
+        assert!(lines[2].starts_with("/Jagnar_0.1."), "{lines:?}");
+        assert_eq!(lines.len(), 8, "{lines:?}");
+        assert!(
+            !lines.iter().any(|l| l.contains("node_modules")),
+            "{lines:?}"
+        );
     }
 
     #[test]
