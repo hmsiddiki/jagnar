@@ -621,55 +621,77 @@ pub fn live_models(key: &str) -> Result<Vec<String>, String> {
 }
 
 /// Step 12 (section D): which Live models answer a screen picture in TEXT. Each model gets a text session, one
-/// JPEG (base64) and `question`; the answer: per model its text, audio seen, seconds to the first text and why it
-/// closed. No key in what it answers.
+/// JPEG (base64) and `question`; a model that takes no TEXT is asked again in a speech session and read from its
+/// transcript (the audio dropped). Per model: how it answered ("text" or "transcript"), the text, audio seen, seconds
+/// from the question to the first text and to the turn's end, and why it closed. No key in what it answers.
 pub fn text_check(keys: Vec<String>, jpeg: &str, question: &str) -> Result<Vec<Value>, String> {
     let first_key = keys.first().cloned().ok_or("no Gemini key")?;
     let mut out = Vec::new();
     for model in live_models(&first_key)? {
-        let (tx, rx) = mpsc::channel();
-        let setup = Setup {
-            model: model.clone(),
-            text: true,
-            ..Default::default()
-        };
-        let started = Instant::now();
-        let s = Session::start(LIVE_URL, keys.clone(), setup, move |e| {
-            let _ = tx.send(e);
-        });
-        let (mut said, mut audio, mut why, mut first) =
-            (String::new(), 0usize, String::new(), None);
-        let until = Instant::now() + Duration::from_secs(40);
-        while Instant::now() < until {
-            match rx.recv_timeout(Duration::from_secs(40)) {
-                Ok(Event::Ready { .. }) => {
-                    s.send(Out::Frame(jpeg.to_string()));
-                    s.send(Out::Text(question.to_string()));
-                }
-                Ok(Event::Said(t)) => {
-                    first.get_or_insert(started.elapsed().as_secs_f64());
-                    said.push_str(&t)
-                }
-                Ok(Event::Audio(a)) => audio += a.len(),
-                Ok(Event::TurnDone) if !said.is_empty() || audio > 0 => break,
-                Ok(Event::Closed(w)) => {
-                    why = w;
-                    break;
-                }
-                Ok(_) => {}
-                Err(_) => break,
-            }
+        let r = ask_once(&keys, &model, true, jpeg, question);
+        let no_text = r["closed"]
+            .as_str()
+            .is_some_and(|w| w.contains("response modalities"));
+        out.push(r);
+        if no_text {
+            out.push(ask_once(&keys, &model, false, jpeg, question));
         }
-        s.stop();
-        out.push(json!({
-            "model": model,
-            "text": said.trim(),
-            "audioChars": audio,
-            "firstTextSecs": first,
-            "closed": why.replace(&first_key, "[key]"),
-        }));
     }
     Ok(out)
+}
+
+/// One question about one picture to one Live model (`text`: a text session, else speech read from its transcript).
+fn ask_once(keys: &[String], model: &str, text: bool, jpeg: &str, question: &str) -> Value {
+    let (tx, rx) = mpsc::channel();
+    let setup = Setup {
+        model: model.to_string(),
+        text,
+        ..Default::default()
+    };
+    let s = Session::start(LIVE_URL, keys.to_vec(), setup, move |e| {
+        let _ = tx.send(e);
+    });
+    let (mut said, mut audio, mut why) = (String::new(), 0usize, String::new());
+    let (mut asked, mut first, mut done) = (None::<Instant>, None, None);
+    let until = Instant::now() + Duration::from_secs(40);
+    while Instant::now() < until {
+        match rx.recv_timeout(Duration::from_secs(40)) {
+            Ok(Event::Ready { .. }) => {
+                s.send(Out::Frame(jpeg.to_string()));
+                s.send(Out::Text(question.to_string()));
+                asked = Some(Instant::now());
+            }
+            Ok(Event::Said(t)) => {
+                first.get_or_insert(asked.map(|a| a.elapsed().as_secs_f64()));
+                said.push_str(&t)
+            }
+            Ok(Event::Audio(a)) => audio += a.len(),
+            Ok(Event::TurnDone) if !said.is_empty() || audio > 0 => {
+                done = asked.map(|a| a.elapsed().as_secs_f64());
+                break;
+            }
+            Ok(Event::Closed(w)) => {
+                why = w;
+                break;
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    s.stop();
+    let hide = |t: &str| {
+        keys.iter()
+            .fold(t.to_string(), |t, k| t.replace(k.as_str(), "[key]"))
+    };
+    json!({
+        "model": model,
+        "mode": if text { "text" } else { "transcript" },
+        "text": said.trim(),
+        "audioChars": audio,
+        "firstTextSecs": first.flatten(),
+        "turnSecs": done,
+        "closed": hide(&why),
+    })
 }
 
 /// The screen as a PNG (base64): the main screen, through the screen helper where this process has no screen.
