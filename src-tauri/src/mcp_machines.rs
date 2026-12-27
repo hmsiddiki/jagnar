@@ -186,14 +186,15 @@ pub fn files_command(
         ("find", _) if name.is_empty() => {
             return Err("find needs a name (a piece of it) to look for.".into());
         }
-        // Folders end in "/" and come first, the shallowest first: a project folder is found before its files.
+        // Folders end in "/" and come first, then what is outside hidden and app-data folders (.claude, .config,
+        // Library, AppData), the shallowest first: a project folder is found before its files and tool caches.
         ("find", false) => format!(
-            "find {at} \\( -name node_modules -o -name .git -o -name target -o -name .cache -o -name .Trash \\) -prune -o -iname {q} -type d -exec sh -c 'for p do printf \"%s/\\n\" \"$p\"; done' _ {{}} + -o -iname {q} -print 2>/dev/null | head -n {FIND_SCAN} | awk '{{ n = gsub(\"/\", \"/\"); printf \"%d %05d %s\\n\", ($0 ~ /\\/$/) ? 0 : 1, n, $0 }}' | LC_ALL=C sort | cut -d' ' -f3- | head -n {}",
+            "find {at} \\( -name node_modules -o -name .git -o -name target -o -name .cache -o -name .Trash \\) -prune -o -iname {q} -type d -exec sh -c 'for p do printf \"%s/\\n\" \"$p\"; done' _ {{}} + -o -iname {q} -print 2>/dev/null | head -n {FIND_SCAN} | awk '{{ n = gsub(\"/\", \"/\"); printf \"%d %d %05d %s\\n\", ($0 ~ /\\/$/) ? 0 : 1, ($0 ~ /\\/\\.|\\/Library\\//) ? 1 : 0, n, $0 }}' | LC_ALL=C sort | cut -d' ' -f4- | head -n {}",
             FIND_CAP + 1,
             q = sh_quote(&pattern),
         ),
         ("find", true) => format!(
-            "Get-ChildItem -LiteralPath {at} -Recurse -Force -ErrorAction SilentlyContinue -Filter {} | Where-Object {{ $_.FullName -notmatch '\\\\(node_modules|\\.git|target)\\\\' }} | Select-Object -First {FIND_SCAN} | Sort-Object @{{Expression = {{ -not $_.PSIsContainer }}}}, @{{Expression = {{ ($_.FullName -split '\\\\').Count }}}} | Select-Object -First {} | ForEach-Object {{ if ($_.PSIsContainer) {{ $_.FullName + '\\' }} else {{ $_.FullName }} }}",
+            "Get-ChildItem -LiteralPath {at} -Recurse -Force -ErrorAction SilentlyContinue -Filter {} | Where-Object {{ $_.FullName -notmatch '\\\\(node_modules|\\.git|target)\\\\' }} | Select-Object -First {FIND_SCAN} | Sort-Object @{{Expression = {{ -not $_.PSIsContainer }}}}, @{{Expression = {{ $_.FullName -match '\\\\\\.|\\\\AppData\\\\' }}}}, @{{Expression = {{ ($_.FullName -split '\\\\').Count }}}} | Select-Object -First {} | ForEach-Object {{ if ($_.PSIsContainer) {{ $_.FullName + '\\' }} else {{ $_.FullName }} }}",
             ps_quote(&pattern),
             FIND_CAP + 1
         ),
@@ -476,12 +477,18 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_find_lists_folders_first_the_shallowest_first() {
-        let tmp = tempfile::tempdir().unwrap();
+        // A plain name: tempdir()'s own ".tmp..." would make every path look hidden.
+        let tmp = tempfile::Builder::new()
+            .prefix("findtest")
+            .tempdir()
+            .unwrap();
         let root = tmp.path();
         for i in 0..5 {
             std::fs::write(root.join(format!("Jagnar_0.1.{i}.tar.gz")), "x").unwrap();
         }
         std::fs::create_dir_all(root.join("a/b/jagnar-deep")).unwrap();
+        std::fs::create_dir_all(root.join(".claude/jagnar-notes")).unwrap();
+        std::fs::create_dir_all(root.join("Library/jagnar-cache")).unwrap();
         std::fs::create_dir_all(root.join("jagnar-release/node_modules/jagnar-x")).unwrap();
         std::fs::write(root.join("jagnar-release/jagnar.txt"), "x").unwrap();
         let cmd = files_command(false, "find", &root.to_string_lossy(), "JAGNAR").unwrap();
@@ -500,8 +507,11 @@ mod tests {
             .collect();
         assert_eq!(lines[0], "/jagnar-release/", "{lines:?}");
         assert_eq!(lines[1], "/a/b/jagnar-deep/", "{lines:?}");
-        assert!(lines[2].starts_with("/Jagnar_0.1."), "{lines:?}");
-        assert_eq!(lines.len(), 8, "{lines:?}");
+        // Hidden and app-data folders after the plain ones, even when shallower.
+        assert_eq!(lines[2], "/.claude/jagnar-notes/", "{lines:?}");
+        assert_eq!(lines[3], "/Library/jagnar-cache/", "{lines:?}");
+        assert!(lines[4].starts_with("/Jagnar_0.1."), "{lines:?}");
+        assert_eq!(lines.len(), 10, "{lines:?}");
         assert!(
             !lines.iter().any(|l| l.contains("node_modules")),
             "{lines:?}"
