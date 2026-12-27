@@ -17,9 +17,8 @@ pub const LIVE_MODEL: &str = "gemini-4-live";
 /// TEXT; a picture sent with its question as one turn (`Out::Ask`) is read right in about 3 s. Pictures sent only as
 /// realtime frames were made up by every model, so a question always carries its picture.
 pub const EYES_MODEL: &str = "gemini-robotics-er-2-streaming-preview";
-/// When the eyes model is refused: `LIVE_MODEL` in a speech session read from its transcript (audio dropped in the
-/// core); first words after about 1 s, the whole answer after 8 to 11 s.
-pub const EYES_FALLBACK: &str = LIVE_MODEL;
+/// When it is refused, the screen loop's next reader answers: a speech model read from its transcript (gemini-4-live:
+/// first words after about 1 s, the whole answer after 8 to 11 s) is slower than Flash-Lite with a full screenshot.
 /// Gemini's voice when the user picked none.
 pub const LIVE_VOICE: &str = "Kore";
 
@@ -74,9 +73,9 @@ pub enum Out {
     Frame(String),
     /// Typed text (or a note from Jagnar, such as what a tool did later).
     Text(String),
-    /// One whole turn: a picture (base64 JPEG) and a question about it, answered as soon as it is in (section D:
-    /// the eyes of a screen job ask about the screen as it is now).
-    Ask { jpeg: String, text: String },
+    /// One whole turn: pictures (base64 JPEG, one per screen; none for a look that is only the list) and a question
+    /// about them, answered as soon as it is in (section D: the eyes of a screen job ask about the screen as it is now).
+    Ask { jpegs: Vec<String>, text: String },
     ToolResult {
         id: String,
         name: String,
@@ -152,10 +151,14 @@ pub fn out_msg(o: &Out) -> Value {
             json!({"realtimeInput": {"video": {"mimeType": "image/jpeg", "data": b64}}})
         }
         Out::Text(t) => json!({"realtimeInput": {"text": t}}),
-        Out::Ask { jpeg, text } => json!({"clientContent": {"turns": [{"role": "user", "parts": [
-            {"inlineData": {"mimeType": "image/jpeg", "data": jpeg}},
-            {"text": text}
-        ]}], "turnComplete": true}}),
+        Out::Ask { jpegs, text } => {
+            let mut parts: Vec<Value> = jpegs
+                .iter()
+                .map(|j| json!({"inlineData": {"mimeType": "image/jpeg", "data": j}}))
+                .collect();
+            parts.push(json!({"text": text}));
+            json!({"clientContent": {"turns": [{"role": "user", "parts": parts}], "turnComplete": true}})
+        }
         Out::ToolResult { id, name, result } => json!({"toolResponse": {"functionResponses": [
             {"id": id, "name": name, "response": {"result": result}}
         ]}}),
@@ -322,6 +325,134 @@ impl Session {
 
     pub fn running(&self) -> bool {
         !self.stop.load(Ordering::SeqCst)
+    }
+}
+
+/// The eyes of one screen job (section D): a text session with `EYES_MODEL`, opened when the job starts and stopped
+/// when it ends. Each look is one turn with its pictures and its question; nothing is sent between looks (pictures
+/// sent alone as live video were made up by every model). The first failure ends the eyes for the rest of the job, so
+/// a late answer to a look given up never mixes into the next one.
+pub struct Eyes {
+    session: Session,
+    events: std::sync::Mutex<Receiver<Event>>,
+    broken: AtomicBool,
+}
+
+impl std::fmt::Debug for Eyes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Eyes(open: {})", self.is_open())
+    }
+}
+
+impl Eyes {
+    /// Starts the session on `base` (LIVE_URL, or a test server) with the user's Gemini keys; `system` is the screen
+    /// loop's instructions.
+    pub fn open(base: &str, keys: Vec<String>, model: &str, system: &str) -> Eyes {
+        let (tx, rx) = mpsc::channel();
+        let setup = Setup {
+            model: model.to_string(),
+            system: system.to_string(),
+            text: true,
+            ..Default::default()
+        };
+        let session = Session::start(base, keys, setup, move |e| {
+            let _ = tx.send(e);
+        });
+        Eyes {
+            session,
+            events: std::sync::Mutex::new(rx),
+            broken: AtomicBool::new(false),
+        }
+    }
+
+    /// Whether looks may still go to it.
+    pub fn is_open(&self) -> bool {
+        self.session.running() && !self.broken.load(Ordering::SeqCst)
+    }
+
+    /// One look: `pngs` (base64 PNG, sent as JPEG at FRAME_SIDE) and `prompt`; the whole text so far goes to
+    /// `on_text` while it is written. An error when the session has ended or is refused, nothing is written within
+    /// `start` (counted from the question, or from the set-up on the first look), or the turn is not done within
+    /// `limit`; after an error the eyes are closed.
+    pub fn ask(
+        &self,
+        pngs: &[String],
+        prompt: &str,
+        start: Duration,
+        limit: Duration,
+        on_text: &mut dyn FnMut(&str),
+    ) -> Result<String, String> {
+        // A picture that cannot be turned into a JPEG fails this look only; the session is fine.
+        let jpegs = pngs
+            .iter()
+            .filter(|p| !p.is_empty())
+            .map(|p| png_to_jpeg(p, FRAME_SIDE))
+            .collect::<Result<Vec<_>, _>>()?;
+        let r = self.ask_inner(jpegs, prompt, start, limit, on_text);
+        if r.is_err() {
+            self.close();
+        }
+        r
+    }
+
+    fn ask_inner(
+        &self,
+        jpegs: Vec<String>,
+        prompt: &str,
+        start: Duration,
+        limit: Duration,
+        on_text: &mut dyn FnMut(&str),
+    ) -> Result<String, String> {
+        if !self.is_open() {
+            return Err("Gemini Live is closed for this job".into());
+        }
+        let events = self.events.lock().unwrap_or_else(|e| e.into_inner());
+        // Whatever came since the last look (a set-up, a handle) is not this answer.
+        while let Ok(e) = events.try_recv() {
+            if let Event::Closed(why) = e {
+                return Err(why);
+            }
+        }
+        if !self.session.send(Out::Ask {
+            jpegs,
+            text: prompt.to_string(),
+        }) {
+            return Err("Gemini Live has ended".into());
+        }
+        let asked = Instant::now();
+        let mut said = String::new();
+        loop {
+            let left = if said.is_empty() {
+                start.saturating_sub(asked.elapsed())
+            } else {
+                limit.saturating_sub(asked.elapsed())
+            };
+            if left.is_zero() {
+                return Err(if said.is_empty() {
+                    format!("Gemini Live wrote nothing within {} s", start.as_secs())
+                } else {
+                    format!("Gemini Live did not finish within {} s", limit.as_secs())
+                });
+            }
+            match events.recv_timeout(left) {
+                Ok(Event::Said(t)) => {
+                    said.push_str(&t);
+                    on_text(&said);
+                }
+                Ok(Event::TurnDone) if !said.trim().is_empty() => return Ok(said),
+                Ok(Event::Closed(why)) => return Err(why),
+                Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err("Gemini Live has ended".into());
+                }
+            }
+        }
+    }
+
+    /// Ends the session (the job ended, or a look failed).
+    pub fn close(&self) {
+        self.broken.store(true, Ordering::SeqCst);
+        self.session.stop();
     }
 }
 
@@ -701,7 +832,7 @@ fn ask_once(
             Ok(Event::Ready { .. }) => {
                 if turn {
                     s.send(Out::Ask {
-                        jpeg: jpeg.to_string(),
+                        jpegs: vec![jpeg.to_string()],
                         text: question.to_string(),
                     });
                 } else {

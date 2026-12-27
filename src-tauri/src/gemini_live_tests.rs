@@ -355,7 +355,7 @@ fn a_text_setup_asks_for_text_and_no_speech() {
 #[test]
 fn an_ask_is_one_turn_with_the_picture_and_the_question() {
     let m = out_msg(&Out::Ask {
-        jpeg: "QUJD".into(),
+        jpegs: vec!["QUJD".into()],
         text: "What is on screen?".into(),
     });
     let t = &m["clientContent"]["turns"][0];

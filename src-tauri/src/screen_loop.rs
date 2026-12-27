@@ -87,6 +87,17 @@ pub enum Thinker {
         endpoint: crate::llm::Endpoint,
         model: String,
     },
+    /// PLAN-LIVE-MODE 13: Gemini Live as the eyes of a screen job (a Gemini key): one text session from the job's
+    /// start to its end (`warm`, `close`); each look is one turn with its pictures and the prompt. Never open outside
+    /// a job, so nothing is sent while idle.
+    Live {
+        model: String,
+        /// The Live address (gemini_live::LIVE_URL; a test server in checks).
+        base: String,
+        /// Keys given (checks); empty: the user's Gemini keys, read when the job starts.
+        keys: Vec<String>,
+        eyes: Arc<Mutex<Option<Arc<crate::gemini_live::Eyes>>>>,
+    },
     /// PLAN-ASSISTANT 1, the automatic reader: readers tried in order, each look by the first one that can take it (a
     /// text-only one never gets pictures); the next one answers when one fails before writing anything.
     Chain(Vec<Tier>),
@@ -126,8 +137,9 @@ fn is_nvidia(ep: &crate::llm::Endpoint) -> bool {
 }
 
 /// The automatic chain (PLAN-ASSISTANT 1): the list as text to a local text model where there is one, then Gemini
-/// Flash-Lite with a Google key, then Claude Code (the paid one). Never NVIDIA.
-pub fn chain(text_model: &str, gemini: bool, claude: Option<&str>) -> Vec<Tier> {
+/// Live as the job's eyes (`live`, with a Google key; PLAN-LIVE-MODE 13), then Gemini Flash-Lite with a Google key
+/// (a full screenshot), then Claude Code (the paid one). Never NVIDIA.
+pub fn chain(text_model: &str, live: bool, gemini: bool, claude: Option<&str>) -> Vec<Tier> {
     let mut tiers = Vec::new();
     if !text_model.trim().is_empty() {
         tiers.push(Tier {
@@ -136,6 +148,12 @@ pub fn chain(text_model: &str, gemini: bool, claude: Option<&str>) -> Vec<Tier> 
                 model: text_model.trim().into(),
             },
             pictures: false,
+        });
+    }
+    if gemini && live {
+        tiers.push(Tier {
+            thinker: Thinker::live(crate::gemini_live::LIVE_URL),
+            pictures: true,
         });
     }
     if gemini {
@@ -232,6 +250,7 @@ impl Thinker {
             Thinker::Claude { model } => format!("Claude Code ({model})"),
             Thinker::Local { model, .. } => format!("{model} in Ollama"),
             Thinker::Online { endpoint, model } => format!("{model} at {}", endpoint.id),
+            Thinker::Live { model, .. } => format!("Gemini Live ({model})"),
             Thinker::Chain(tiers) => format!(
                 "automatic: {}",
                 tiers
@@ -245,15 +264,57 @@ impl Thinker {
         }
     }
 
+    /// Gemini Live's eyes at `base`, closed until the job warms them.
+    pub fn live(base: &str) -> Thinker {
+        Thinker::Live {
+            model: crate::gemini_live::EYES_MODEL.into(),
+            base: base.into(),
+            keys: Vec::new(),
+            eyes: Arc::new(Mutex::new(None)),
+        }
+    }
+
     fn warm(&self, data: &Path) {
         match self {
             Thinker::Claude { model } => crate::voice_think::warm_screen(data, SYSTEM, model),
+            Thinker::Live {
+                model,
+                base,
+                keys,
+                eyes,
+            } => {
+                let mut e = eyes.lock().unwrap_or_else(|e| e.into_inner());
+                if e.is_none() {
+                    let system = format!("{SYSTEM}\n{LIVE_NOTE}");
+                    let keys = if keys.is_empty() {
+                        crate::model_keys::keys("gemini")
+                    } else {
+                        keys.clone()
+                    };
+                    *e = Some(Arc::new(crate::gemini_live::Eyes::open(
+                        base, keys, model, &system,
+                    )));
+                }
+            }
             // Only when Claude Code reads pictures first (no free reader before it).
             Thinker::Chain(tiers) => {
                 if let Some(t) = tiers.iter().find(|t| t.pictures) {
                     t.thinker.warm(data);
                 }
             }
+            _ => {}
+        }
+    }
+
+    /// The job ended: Gemini Live's session ends with it (other readers keep nothing open per job).
+    fn close(&self) {
+        match self {
+            Thinker::Live { eyes, .. } => {
+                if let Some(e) = eyes.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    e.close();
+                }
+            }
+            Thinker::Chain(tiers) => tiers.iter().for_each(|t| t.thinker.close()),
             _ => {}
         }
     }
@@ -327,6 +388,37 @@ impl Thinker {
             Thinker::Claude { model } => crate::voice_think::answer_screen_streamed(
                 data, SYSTEM, model, prompt, pictures, on_text,
             ),
+            Thinker::Live { eyes, .. } => {
+                let e = eyes
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                    .ok_or("Gemini Live is not open for this job")?;
+                // "too small" is held back while it is being written, so the next reader still gets the look.
+                let mut shown = false;
+                let a = e.ask(
+                    pictures,
+                    prompt,
+                    start.unwrap_or(LIVE_START),
+                    LIVE_LIMIT,
+                    &mut |all| {
+                        if !too_small_so_far(all) {
+                            shown = true;
+                            on_text(all);
+                        }
+                    },
+                )?;
+                if a.trim()
+                    .trim_end_matches('.')
+                    .eq_ignore_ascii_case(TOO_SMALL)
+                {
+                    return Err("text too small in its picture; a full screenshot instead".into());
+                }
+                if !shown {
+                    on_text(&a);
+                }
+                Ok(a)
+            }
             Thinker::Local { url, model } => {
                 let ep = crate::llm::Endpoint {
                     id: "ollama".into(),
@@ -423,6 +515,13 @@ impl Thinker {
             Thinker::Claude { model } => {
                 crate::voice_think::answer_screen(data, system, model, prompt, pictures)
             }
+            // Its session was set up with the screen's instructions; other texts (the lesson writer) go on.
+            Thinker::Live { .. } if system != SYSTEM => {
+                Err("Gemini Live reads only the screen's steps".into())
+            }
+            Thinker::Live { .. } => {
+                self.think_streamed_within(data, prompt, pictures, None, &mut |_| {})
+            }
             Thinker::Local { url, model } => {
                 let ep = crate::llm::Endpoint {
                     id: "ollama".into(),
@@ -498,7 +597,9 @@ impl Thinker {
             };
             let others = gemini || claude.is_some();
             let text = text_reader_now(&text, others, |m| crate::llm::ollama_on_card(&ollama, m));
-            let tiers = chain(&text, gemini, claude);
+            // PLAN-LIVE-MODE 13: Gemini Live as the job's eyes when asked for (step 14 makes it the setting).
+            let live = args["live"].as_bool() == Some(true);
+            let tiers = chain(&text, live, gemini, claude);
             if !tiers.is_empty() {
                 Ok(Thinker::Chain(tiers))
             } else {
@@ -542,6 +643,22 @@ impl Thinker {
             _ => Err("No model was chosen to read the screen (Settings, Voice).".into()),
         }
     }
+}
+
+/// How long Gemini Live may take to start writing a look's answer (the first look includes the set-up).
+const LIVE_START: Duration = Duration::from_secs(15);
+/// The longest one Live answer may take.
+const LIVE_LIMIT: Duration = Duration::from_secs(60);
+/// Gemini Live's whole answer when its small picture cannot be read: the look goes to the next reader.
+const TOO_SMALL: &str = "too small";
+/// Added to Gemini Live's instructions (its pictures are small: small text came back garbled in the Zorin check).
+const LIVE_NOTE: &str = "- Your pictures are small. When a word you must read to choose the next act cannot be read for sure, reply with only the words: too small (another reader then gets a sharper picture). Never guess at text.";
+
+/// Whether a Live answer written so far may still become "too small" (held back until it is known).
+fn too_small_so_far(all: &str) -> bool {
+    let a = all.trim().to_ascii_lowercase();
+    let a = a.trim_end_matches('.');
+    TOO_SMALL.starts_with(a)
 }
 
 pub const SYSTEM: &str = r#"You are Jagnar's hands on the user's computer. You get a goal, the story of what you did so far, and a look at the screen now: the open windows (front first) and a numbered list of every usable part of the front window (buttons, fields with their value, check boxes with their state, menus, tabs, list rows, links), sometimes with a picture of each screen when the list alone is not enough. You do the goal the way a person at this computer would: with the mouse and keyboard, step by step. You may use any app, the browser, the user's own sign-ins as they are.
@@ -1941,6 +2058,18 @@ fn run(
     hands: &Hands,
 ) -> Result<String, String> {
     thinker.warm(data);
+    let r = run_steps(data, job, language, thinker, hands);
+    thinker.close();
+    r
+}
+
+fn run_steps(
+    data: &Path,
+    job: &Job,
+    language: &str,
+    thinker: &Thinker,
+    hands: &Hands,
+) -> Result<String, String> {
     let mut story: Vec<String> = Vec::new();
     let notes = job_notes(job);
     // The front window's parts only (live 2026-12-04: parts of a window behind, a coding chat full of tool calls,
@@ -2101,8 +2230,7 @@ fn run(
             {
                 continue 'steps;
             }
-            // Let the screen catch up before the next look.
-            std::thread::sleep(Duration::from_millis(500));
+            settle(hands);
             continue 'steps;
         }
         let then = if run.commands == Some(true) {
@@ -2374,8 +2502,7 @@ fn run(
                         break;
                     }
                 }
-                // Let the screen catch up before the next look.
-                std::thread::sleep(Duration::from_millis(500));
+                settle(hands);
             }
         }
     }
@@ -2385,6 +2512,41 @@ fn run(
 }
 
 /// `wait text "..."`: text-only looks every half second until the text shows (true) or 20 s pass.
+/// The shortest wait after acts (the fixed wait before PLAN-LIVE-MODE 13).
+const SETTLE_MIN: Duration = Duration::from_millis(500);
+/// The longest wait for a screen that keeps changing (a page loading, an animation).
+const SETTLE_MAX: Duration = Duration::from_secs(3);
+
+/// Lets the screen catch up after acts (PLAN-LIVE-MODE 13): small pictures until two in a row are the same, at least
+/// SETTLE_MIN and at most SETTLE_MAX; a plain SETTLE_MIN where no picture can be taken.
+fn settle(hands: &Hands) {
+    let started = Instant::now();
+    let glance = json!({"maxSide": 320, "windowsDeep": 0, "maxElements": 0});
+    let shot = || {
+        (hands.screen)("see", &glance)
+            .ok()
+            .and_then(|v| seen_from(&v).ok())
+            .and_then(|s| s.screens.into_iter().find(|s| !s.png.is_empty()))
+            .and_then(|s| crate::screen::Frame::of_png(&s.png).ok())
+    };
+    let Some(mut last) = shot() else {
+        std::thread::sleep(SETTLE_MIN);
+        return;
+    };
+    loop {
+        std::thread::sleep(Duration::from_millis(150));
+        let Some(now) = shot() else {
+            std::thread::sleep(SETTLE_MIN.saturating_sub(started.elapsed()));
+            return;
+        };
+        let still = crate::screen::changed_area(&last, &now).is_none();
+        if (still && started.elapsed() >= SETTLE_MIN) || started.elapsed() >= SETTLE_MAX {
+            return;
+        }
+        last = now;
+    }
+}
+
 fn wait_text(job: &Job, hands: &Hands, text: &str) -> bool {
     let until = Instant::now() + Duration::from_secs(20);
     let look = json!({"maxSide": 0, "windowsDeep": 1, "maxElements": LOOK_PARTS});
@@ -4375,6 +4537,212 @@ mod skill_runs {
         (end, acts, said, prompts)
     }
 
+    /// A fake Gemini Live server for one connection: checks the set-up, answers each turn with the next of
+    /// `answers`, then waits for the client to close. Gives (the set-up, the turns asked, whether the client closed).
+    fn fake_live(
+        l: std::net::TcpListener,
+        answers: Vec<&'static str>,
+    ) -> std::thread::JoinHandle<(Value, Vec<Value>, bool)> {
+        std::thread::spawn(move || {
+            let (tcp, _) = l.accept().unwrap();
+            let mut ws = tungstenite::accept(tcp).unwrap();
+            let read = |ws: &mut tungstenite::WebSocket<std::net::TcpStream>| loop {
+                match ws.read() {
+                    Ok(tungstenite::Message::Text(t)) => {
+                        return Some(serde_json::from_str::<Value>(&t).unwrap());
+                    }
+                    Ok(tungstenite::Message::Close(_)) | Err(_) => return None,
+                    Ok(_) => {}
+                }
+            };
+            let setup = read(&mut ws).unwrap();
+            ws.send(tungstenite::Message::text(
+                json!({"setupComplete": {}}).to_string(),
+            ))
+            .unwrap();
+            let mut turns = Vec::new();
+            for a in answers {
+                let turn = read(&mut ws).unwrap();
+                turns.push(turn);
+                let reply = json!({"serverContent": {"modelTurn": {"parts": [{"text": a}]}, "turnComplete": true}});
+                ws.send(tungstenite::Message::text(reply.to_string()))
+                    .unwrap();
+            }
+            // Nothing more is asked: the next thing is the client closing when the job ends.
+            let closed = read(&mut ws).is_none();
+            (setup, turns, closed)
+        })
+    }
+
+    /// Runs a job with `thinker`; gives the ended status.
+    fn job_with(thinker: Thinker) -> Value {
+        let mut seen = look(vec![part("Send list", "button", false, false)]);
+        seen.screens[0].png = crate::gemini_live::known_picture();
+        let (tx, rx) = mpsc::channel::<Value>();
+        let s = serde_json::to_value(&seen).unwrap();
+        let tx = Mutex::new(tx);
+        let hands = Hands {
+            screen: Box::new(move |op, _| {
+                if op == "see" {
+                    Ok(s.clone())
+                } else {
+                    Ok(Value::Null)
+                }
+            }),
+            speak: Box::new(|_, _| {}),
+            tell: Box::new(|_| {}),
+            admin_on: Box::new(|| Ok(Value::Null)),
+            ended: Box::new(move |v| {
+                let _ = tx.lock().unwrap().send(v.clone());
+            }),
+        };
+        start(
+            std::env::temp_dir(),
+            "order the weekly list",
+            "English",
+            thinker,
+            hands,
+            None,
+            vec![],
+            vec![],
+            false,
+        )
+        .unwrap();
+        rx.recv_timeout(Duration::from_secs(30)).unwrap()
+    }
+
+    /// The looks a scripted reader was asked (not its end-of-reply marks).
+    fn looks_read(prompts: &Mutex<Vec<String>>) -> usize {
+        prompts
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|p| *p != REPLY_ENDED)
+            .count()
+    }
+
+    fn live_at(l: &std::net::TcpListener) -> Thinker {
+        Thinker::Live {
+            model: crate::gemini_live::EYES_MODEL.into(),
+            base: format!("ws://{}/live", l.local_addr().unwrap()),
+            keys: vec!["k".into()],
+            eyes: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// PLAN-LIVE-MODE 13: Gemini Live reads a job's looks in one session, opened when the job starts and closed when
+    /// it ends; "too small" hands that one look to the next reader and keeps the session.
+    #[test]
+    fn a_live_job_runs_in_one_session_from_start_to_end() {
+        let _turn = one_job_at_a_time();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let live = live_at(&l);
+        // Nothing connects before the job starts.
+        l.set_nonblocking(true).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(l.accept().is_err());
+        l.set_nonblocking(false).unwrap();
+        let server = fake_live(l, vec!["Too small.", "done \"Ordered.\""]);
+        let backup = Arc::new(Mutex::new(Vec::new()));
+        let thinker = Thinker::Chain(vec![
+            Tier {
+                thinker: live,
+                pictures: true,
+            },
+            Tier {
+                thinker: Thinker::Scripted {
+                    answers: Arc::new(Mutex::new(vec!["look".into()])),
+                    prompts: backup.clone(),
+                },
+                pictures: true,
+            },
+        ]);
+        let end = job_with(thinker);
+        assert!(
+            end["say"].as_str().unwrap_or("").contains("Ordered"),
+            "{end}"
+        );
+        let (setup, turns, closed) = server.join().unwrap();
+        let s = &setup["setup"];
+        assert_eq!(
+            s["model"],
+            format!("models/{}", crate::gemini_live::EYES_MODEL)
+        );
+        assert_eq!(s["generationConfig"]["responseModalities"], json!(["TEXT"]));
+        assert!(
+            s["systemInstruction"]["parts"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(LIVE_NOTE)
+        );
+        // Two looks, each one whole turn with the goal in it; the backup read only the "too small" one.
+        assert_eq!(turns.len(), 2);
+        for t in &turns {
+            assert_eq!(t["clientContent"]["turnComplete"], true);
+            let parts = t["clientContent"]["turns"][0]["parts"].as_array().unwrap();
+            assert!(
+                parts.last().unwrap()["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("order the weekly list")
+            );
+        }
+        assert_eq!(looks_read(&backup), 1);
+        assert!(closed, "the session ends with the job");
+    }
+
+    /// PLAN-LIVE-MODE 13: a Live session that drops hands the look to the next reader; the job never fails for Live.
+    #[test]
+    fn a_dropped_live_session_falls_back_to_the_next_reader() {
+        let _turn = one_job_at_a_time();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let live = live_at(&l);
+        let server = std::thread::spawn(move || {
+            let (tcp, _) = l.accept().unwrap();
+            let mut ws = tungstenite::accept(tcp).unwrap();
+            let _setup = ws.read().unwrap();
+            ws.send(tungstenite::Message::text(
+                json!({"setupComplete": {}}).to_string(),
+            ))
+            .unwrap();
+            let _ask = ws.read().unwrap();
+            // Dropped mid-answer; the listener goes with it, so reconnecting fails too.
+            drop(ws);
+            drop(l);
+        });
+        let backup = Arc::new(Mutex::new(Vec::new()));
+        let thinker = Thinker::Chain(vec![
+            Tier {
+                thinker: live,
+                pictures: true,
+            },
+            Tier {
+                thinker: Thinker::Scripted {
+                    answers: Arc::new(Mutex::new(vec!["done \"Ordered.\"".into()])),
+                    prompts: backup.clone(),
+                },
+                pictures: true,
+            },
+        ]);
+        let end = job_with(thinker);
+        server.join().unwrap();
+        assert!(
+            end["say"].as_str().unwrap_or("").contains("Ordered"),
+            "{end}"
+        );
+        assert_eq!(looks_read(&backup), 1);
+    }
+
+    #[test]
+    fn too_small_is_held_back_only_while_it_may_still_be_it() {
+        for held in ["", "t", "Too", "too sm", "Too small", "too small."] {
+            assert!(too_small_so_far(held), "{held}");
+        }
+        for shown in ["click 1", "too big", "type 3 \"x\"", "too small to"] {
+            assert!(!too_small_so_far(shown), "{shown}");
+        }
+    }
+
     /// PLAN-VOICE-HANDS 8: the facts that show a stuck job.
     #[test]
     fn a_stuck_job_is_seen_by_facts() {
@@ -5348,7 +5716,7 @@ mod chain_tests {
 
     #[test]
     fn the_chain_is_local_text_then_flash_lite_then_claude() {
-        let tiers = chain("qwen3.5:2b", true, Some(""));
+        let tiers = chain("qwen3.5:2b", false, true, Some(""));
         assert_eq!(tiers.len(), 3);
         assert!(matches!(&tiers[0].thinker, Thinker::Local { model, .. } if model == "qwen3.5:2b"));
         assert!(!tiers[0].pictures);
@@ -5358,8 +5726,12 @@ mod chain_tests {
         assert!(matches!(&tiers[2].thinker, Thinker::Claude { model } if model == "sonnet"));
         assert!(tiers.iter().all(|t| !uses_nvidia(&t.thinker)));
         // Without a local model or a Google key, Claude Code alone; with nothing, nothing.
-        assert_eq!(chain("", false, Some("haiku")).len(), 1);
-        assert!(chain("", false, None).is_empty());
+        assert_eq!(chain("", false, false, Some("haiku")).len(), 1);
+        assert!(chain("", false, false, None).is_empty());
+        // Live goes before Flash-Lite, and only with a Google key.
+        let live = chain("", true, true, None);
+        assert!(matches!(live[0].thinker, Thinker::Live { .. }) && live.len() == 2);
+        assert!(chain("", true, false, None).is_empty());
     }
 
     /// Owner 2026-12-21: qwen2.5-coder:3b, not yet loaded and mostly off the graphics card, kept a voice step waiting
