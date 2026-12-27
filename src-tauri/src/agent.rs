@@ -276,6 +276,7 @@ pub fn own_read_only(tool: &str) -> bool {
                 | "search"
                 | "memory_search"
                 | "reminders_list"
+                | "jagnar_help"
         )
     )
 }

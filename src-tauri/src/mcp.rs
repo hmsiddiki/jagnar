@@ -448,6 +448,10 @@ impl Server {
         {
             return text_result(self.machines(name, args));
         }
+        if name == "jagnar_help" && self.memory.is_some() {
+            let question = args["question"].as_str().unwrap_or("");
+            return text_result(Ok(crate::mcp_help::answer(question)));
+        }
         if matches!(name, "settings_get" | "settings_set") && self.memory.is_some() {
             return text_result(self.settings(name, args));
         }
@@ -971,6 +975,8 @@ impl Tools for Server {
             list.extend(crate::mcp_machines::tool_defs());
             // PLAN-SELF 3: Jagnar's own settings.
             list.extend(crate::mcp_settings::tool_defs());
+            // PLAN-SELF 4: how to use Jagnar.
+            list.push(crate::mcp_help::tool_def());
         }
         if let Some((db, _)) = &self.memory
             && crate::project_index::enabled(db)
