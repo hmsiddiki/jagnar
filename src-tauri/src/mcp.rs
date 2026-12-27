@@ -448,6 +448,9 @@ impl Server {
         {
             return text_result(self.machines(name, args));
         }
+        if matches!(name, "settings_get" | "settings_set") && self.memory.is_some() {
+            return text_result(self.settings(name, args));
+        }
         if name == "screen_admin" && self.memory.is_some() {
             return text_result(self.screen_admin(args));
         }
@@ -966,6 +969,8 @@ impl Tools for Server {
             list.extend(memory_tools());
             // PLAN-SELF 2: the user's linked machines.
             list.extend(crate::mcp_machines::tool_defs());
+            // PLAN-SELF 3: Jagnar's own settings.
+            list.extend(crate::mcp_settings::tool_defs());
         }
         if let Some((db, _)) = &self.memory
             && crate::project_index::enabled(db)
@@ -1547,6 +1552,40 @@ impl Server {
                 crate::mcp_machines::machine_run(&dir, args)
             }
         }
+    }
+
+    /// PLAN-SELF 3: Jagnar's settings on this computer (mcp_settings.rs): read with secrets as "set" or "not set"
+    /// only; one value changed only with the user's Allow for that key and that value.
+    fn settings(&self, name: &str, args: &Value) -> Result<String, String> {
+        let all = match self.master_call("settings_get", json!({}))? {
+            Value::Object(o) => o,
+            _ => serde_json::Map::new(),
+        };
+        if name == "settings_get" {
+            // Whether each model provider has a key: asked of the master, which never gives the key itself.
+            let all = crate::mcp_settings::with_key_presence(all, |id| {
+                self.master_call("model_key_has", json!({"endpoint": id}))
+                    .is_ok_and(|v| v == json!(true))
+            });
+            return crate::mcp_settings::get_text(&all, args["part"].as_str().unwrap_or(""));
+        }
+        let change = crate::mcp_settings::plan_change(
+            &all,
+            args["key"].as_str().unwrap_or(""),
+            &args["value"],
+        )?;
+        if !self.approved(crate::agent::SETTINGS_SET_TOOL, args) {
+            return Err("Nothing was changed: a setting is changed only after the user's Allow, and it did not come with this call. Call settings_set again with \"say\": your question; Jagnar asks the user (Allow / Deny). A Deny means: leave it as it is, and say so.".into());
+        }
+        match &change.target {
+            crate::mcp_settings::Target::Voice(values) => {
+                self.master_call("voice_set", json!({"values": values, "from": "chat"}))?;
+            }
+            crate::mcp_settings::Target::App(top, value) => {
+                self.master_call("settings_set", json!({"values": {top.as_str(): value}}))?;
+            }
+        }
+        Ok(crate::mcp_settings::changed_text(&change))
     }
 
     /// Closes an app by name through the voice's `voice_pc`, only with the user's Allow for that very app.
@@ -2279,6 +2318,115 @@ mod tests {
         );
         assert!(err && text.contains("list, read or find"), "{text}");
         assert_eq!(calls.lock().unwrap().len(), before);
+    }
+
+    #[test]
+    fn settings_are_read_without_secrets_and_changed_only_with_the_users_allow() {
+        // Owner 2026-12-27: "what is my wake word" and "set the listening sign to the bubble" from a chat.
+        let dir = project();
+        let (master, calls) = fake_master(|cmd, args| match cmd {
+            "settings_get" => Ok(json!({
+                "voice": {"wake_name": "Jaggy", "sign": "notice", "deepgram_key": "dg-SECRET1"},
+                "brain": {"providers": [{"id": "groq", "url": "https://api.groq.com/openai/v1"}]},
+                "appearance": {"uiScale": 1.0}
+            })),
+            "model_key_has" => Ok(json!(args["endpoint"] == "groq")),
+            "screen_approval_take" => Ok(json!(
+                args["approved"] == "ok-1"
+                    && args["acts"] == json!({"settings_set": "voice.sign", "value": "bubble"})
+            )),
+            "voice_set" => Ok(json!({"running": false})),
+            _ => Err("unknown".into()),
+        });
+        let mut server = Server::new(dir.path())
+            .with_memory(crate::store::Db::open_in_memory().unwrap(), "p1")
+            .with_master(master.path());
+        let names: Vec<String> = server
+            .list()
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(String::from))
+            .collect();
+        assert!(
+            names.iter().any(|n| n == "settings_get") && names.iter().any(|n| n == "settings_set")
+        );
+        let (text, err) = call(
+            &mut server,
+            "settings_get",
+            json!({"part": "voice.wake_name"}),
+        );
+        assert!(
+            !err && text.starts_with(r#"voice.wake_name: "Jaggy""#),
+            "{text}"
+        );
+        let (text, err) = call(&mut server, "settings_get", json!({}));
+        assert!(
+            !err && !text.contains("SECRET1") && !text.contains("api.groq.com"),
+            "{text}"
+        );
+        assert!(
+            text.contains(r#""deepgram_key":"set""#) && text.contains(r#""key":"set""#),
+            "{text}"
+        );
+        let set = |calls: &Calls| {
+            calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(c, _)| c == "voice_set" || c == "settings_set")
+        };
+        // Without the user's Allow (or with one for another value) nothing is saved.
+        let (text, err) = call(
+            &mut server,
+            "settings_set",
+            json!({"key": "voice.sign", "value": "bubble", "say": "Use the bubble?"}),
+        );
+        assert!(err && text.starts_with("Nothing was changed"), "{text}");
+        let (text, err) = call(
+            &mut server,
+            "settings_set",
+            json!({"key": "voice.sign", "value": "notice", "say": "?", "approved": "ok-1"}),
+        );
+        assert!(err && text.starts_with("Nothing was changed"), "{text}");
+        // A wrong kind and a secret are refused before anything is asked or saved.
+        let (text, err) = call(
+            &mut server,
+            "settings_set",
+            json!({"key": "voice.sign", "value": 2, "say": "?", "approved": "ok-1"}),
+        );
+        assert!(err && text.contains("same kind"), "{text}");
+        let (text, err) = call(
+            &mut server,
+            "settings_set",
+            json!({"key": "voice.deepgram_key", "value": "x", "say": "?", "approved": "ok-1"}),
+        );
+        assert!(
+            err && text.contains("set by the user in Settings"),
+            "{text}"
+        );
+        assert!(!set(&calls));
+        // With it: saved through the voice's own path, marked as a chat's change, and said back.
+        let (text, err) = call(
+            &mut server,
+            "settings_set",
+            json!({"key": "voice.sign", "value": "bubble", "say": "Use the bubble?", "approved": "ok-1"}),
+        );
+        assert_eq!(
+            (text.as_str(), err),
+            (
+                r#"Changed voice.sign: "notice" -> "bubble". The Settings page shows it now."#,
+                false
+            )
+        );
+        let last = calls.lock().unwrap().last().unwrap().clone();
+        assert_eq!(
+            last,
+            (
+                "voice_set".to_string(),
+                json!({"values": {"sign": "bubble"}, "from": "chat"})
+            )
+        );
     }
 
     #[test]

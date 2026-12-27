@@ -233,6 +233,11 @@ function firstLine(text: string, max = 160): string {
 
 /** A one-line description of what a tool call does. */
 export function toolSummary(name: string, input: Json): string {
+  // PLAN-SELF 3: a settings change shows the very change, whatever the question says.
+  if (name.endsWith("settings_set") && str(input.key)) {
+    const change = `Change ${str(input.key)} to ${JSON.stringify(input.value ?? null)}`;
+    return firstLine(str(input.say) ? `${change}: ${str(input.say)}` : change);
+  }
   // A screen act the user is asked about carries its question ("Send the mail to Sam?").
   const pick =
     str(input.say) || str(input.description) || str(input.command) || str(input.file_path) || str(input.notebook_path);

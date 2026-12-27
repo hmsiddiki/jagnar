@@ -63,6 +63,7 @@ pub mod master;
 pub mod master_update;
 pub mod mcp;
 mod mcp_machines;
+mod mcp_settings;
 pub mod memory;
 pub mod memory_account;
 pub mod memory_disk;

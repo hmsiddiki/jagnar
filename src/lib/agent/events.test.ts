@@ -178,6 +178,16 @@ describe("toolSummary", () => {
     );
     expect(toolSummary("Other", {})).toBe("Other");
   });
+
+  it("shows a settings change itself, not only the chat's question", () => {
+    // Owner 2026-12-27: "set the listening sign to the bubble" is asked with the very change in view.
+    expect(
+      toolSummary("mcp__jagnar__settings_set", { key: "voice.sign", value: "bubble", say: "Use the bubble?" }),
+    ).toBe('Change voice.sign to "bubble": Use the bubble?');
+    expect(toolSummary("mcp__jagnar__settings_set", { key: "voice.stay", value: true })).toBe(
+      "Change voice.stay to true",
+    );
+  });
 });
 
 describe("formatting", () => {

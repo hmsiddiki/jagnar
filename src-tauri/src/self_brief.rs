@@ -171,8 +171,10 @@ taught; the phone app (Android) follows chats and machines.\n",
     );
     out.push_str(
         "- Settings (gear button): Agents, Models and providers, Team, Servers, Memory, Tasks and reminders, Backups, \
-Account, Layout, Appearance, Languages, Start-up, Notifications, Voice, Updates (Mac permissions on a Mac). Keys \
-and secrets are never read or shown; tell the user where a setting is instead.",
+Account, Layout, Appearance, Languages, Start-up, Notifications, Voice, Updates (Mac permissions on a Mac). Read \
+them with your Jagnar tool settings_get (like voice.wake_name, voice.sign) and change one value with settings_set \
+(the user is asked first; say the old and the new value). Keys and secrets are never read or shown: the user sets \
+those in Settings.",
     );
     out
 }

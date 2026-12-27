@@ -2559,7 +2559,12 @@ impl Master {
                         now[k] = v.clone();
                     }
                 }
-                self.voice_save(now)
+                let st = self.voice_save(now)?;
+                // PLAN-SELF 3: a chat changed a voice setting; the windows read the settings again to show it.
+                if s(args, "from") == "chat" {
+                    self.voice.tell(&json!({"ev": "settings"}));
+                }
+                Ok(st)
             }
             // "Look into it": a read-only agent answers about files and folders without the screen; its steps go to the
             // voice bar as it works, and the voice says the whole answer (owner 2026-12-06: no Inbox).

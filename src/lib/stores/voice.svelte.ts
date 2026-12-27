@@ -958,6 +958,10 @@ class Voice {
         this.error = "";
         void this.refresh();
         break;
+      case "settings":
+        // PLAN-SELF 3: a chat changed a voice setting (after the user's Allow): read them again to show it.
+        void this.refresh();
+        break;
       case "listening":
         this.state = "listening";
         this.heard = "";

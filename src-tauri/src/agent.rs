@@ -600,13 +600,18 @@ pub const APP_CLOSE_TOOL: &str = "mcp__jagnar__app_close";
 
 /// The tools that are asked every time (no standing grant covers them; a command on a linked machine is covered only
 /// by the user's "Allow for this session" for that one machine, see [`machine_grant`]).
-pub const ALWAYS_ASKED: [&str; 5] = [
+pub const ALWAYS_ASKED: [&str; 6] = [
     SCREEN_ACT_TOOL,
     SIGN_IN_SAVE_TOOL,
     APP_CLOSE_TOOL,
     SCREEN_ADMIN_TOOL,
     MACHINE_RUN_TOOL,
+    SETTINGS_SET_TOOL,
 ];
+
+/// PLAN-SELF 3: the tool that changes one of Jagnar's settings. Asked every time, done only with the user's one-time
+/// approval for that setting and that value; no grant covers it.
+pub const SETTINGS_SET_TOOL: &str = "mcp__jagnar__settings_set";
 
 /// PLAN-SELF 2: the tool that runs a shell command on one of the user's linked machines. Asked every time, done only
 /// with the user's one-time approval for that machine and that command; the user's "Allow for this session" keeps a
@@ -639,6 +644,8 @@ pub fn approval_scope(tool: &str, input: &Value) -> Value {
         json!({"close_app": input["name"].as_str().unwrap_or("").trim().to_lowercase()})
     } else if tool == MACHINE_RUN_TOOL {
         json!({"machine_run": machine_key(input), "command": input["command"].as_str().unwrap_or("").trim()})
+    } else if tool == SETTINGS_SET_TOOL {
+        json!({"settings_set": input["key"].as_str().unwrap_or("").trim(), "value": input["value"]})
     } else {
         input["acts"].clone()
     }
@@ -4861,6 +4868,70 @@ mod tests {
         // "Ask again" ends it.
         agents.forget_grants("s1");
         assert!(!machine_granted(&agents.grants, "s1", &request));
+        agents.stop("s1");
+    }
+
+    /// PLAN-SELF 3 (owner 2026-12-27): a settings change from a chat is asked every time; the Allow approves that key
+    /// and that value once, and even "Allow for this session" keeps no grant for the next change.
+    #[test]
+    fn a_settings_change_is_always_asked_and_never_granted() {
+        assert!(ALWAYS_ASKED.contains(&SETTINGS_SET_TOOL));
+        assert!(!own_read_only(SETTINGS_SET_TOOL));
+        let input = json!({"key": " voice.sign ", "value": "bubble", "say": "Use the bubble?"});
+        assert_eq!(
+            approval_scope(SETTINGS_SET_TOOL, &input),
+            json!({"settings_set": "voice.sign", "value": "bubble"})
+        );
+        assert_eq!(machine_grant(SETTINGS_SET_TOOL, &input), None);
+
+        let db = Db::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let project = crate::projects::add(&db, &dir.path().to_string_lossy()).unwrap();
+        let agents = Agents::default();
+        let mut cmd = if cfg!(windows) {
+            let mut c = Command::new("cmd");
+            c.args(["/c", "ping -n 30 127.0.0.1 >NUL"]);
+            c
+        } else {
+            let mut c = Command::new("sleep");
+            c.arg("30");
+            c
+        };
+        let mut child = cmd.stdin(Stdio::piped()).spawn().unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let pending: Arc<Mutex<HashMap<String, Value>>> = Arc::default();
+        pending.lock().unwrap().insert(
+            "r1".into(),
+            json!({"tool_name": SETTINGS_SET_TOOL, "input": input}),
+        );
+        agents.map.lock().unwrap().insert(
+            "s1".into(),
+            Running {
+                stdin,
+                child,
+                project_id: project.id.clone(),
+                pending,
+                channel: Arc::new(Mutex::new(Sink::new(|_: AgentEvent| true))),
+                interrupted: Arc::default(),
+            },
+        );
+        agents.respond(&db, "s1", "r1", true, "session").unwrap();
+        assert!(agents.grants("s1").is_empty());
+        let request = json!({"tool_name": SETTINGS_SET_TOOL, "input": input});
+        assert!(!granted(&agents.grants, "s1", &request));
+        let id = agents
+            .screen_approvals
+            .lock()
+            .unwrap()
+            .keys()
+            .next()
+            .cloned()
+            .unwrap();
+        // Another value is not covered; this one is, once.
+        assert!(!agents.take_screen_approval(
+            &id,
+            &json!({"settings_set": "voice.sign", "value": "notice"})
+        ));
         agents.stop("s1");
     }
 
