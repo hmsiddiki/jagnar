@@ -3068,7 +3068,7 @@ impl Master {
             }
             // Test builds only (JAGNAR_TEST_VOICE), PLAN-LIVE-MODE 12: which Gemini Live models answer this screen in
             // text, with this computer's Gemini keys (they never leave the core; the answer names models only).
-            "live_text_check" if std::env::var_os("JAGNAR_TEST_VOICE").is_some() => {
+            "voice_live_text_check" if std::env::var_os("JAGNAR_TEST_VOICE").is_some() => {
                 let keys = crate::model_keys::keys("gemini");
                 let png = crate::gemini_live::screen_png()?;
                 let jpeg = crate::gemini_live::png_to_jpeg(&png, crate::gemini_live::FRAME_SIDE)?;
