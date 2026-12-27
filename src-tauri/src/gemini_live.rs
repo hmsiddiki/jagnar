@@ -13,6 +13,13 @@ use std::time::{Duration, Instant};
 pub const LIVE_URL: &str = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 /// The Live model on the free tier (2026-12-24: no daily request cap, 65k tokens a minute).
 pub const LIVE_MODEL: &str = "gemini-4-live";
+/// The eyes of screen jobs (PLAN-LIVE-MODE 12, checked on Zorin 2026-12-27): the only Live model that answers in
+/// TEXT; a picture sent with its question as one turn (`Out::Ask`) is read right in about 3 s. Pictures sent only as
+/// realtime frames were made up by every model, so a question always carries its picture.
+pub const EYES_MODEL: &str = "gemini-robotics-er-2-streaming-preview";
+/// When the eyes model is refused: `LIVE_MODEL` in a speech session read from its transcript (audio dropped in the
+/// core); first words after about 1 s, the whole answer after 8 to 11 s.
+pub const EYES_FALLBACK: &str = LIVE_MODEL;
 /// Gemini's voice when the user picked none.
 pub const LIVE_VOICE: &str = "Kore";
 
