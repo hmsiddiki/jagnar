@@ -140,6 +140,8 @@ fn path_expr(windows: bool, path: &str) -> String {
     match (windows, rest) {
         (false, Some("")) => "\"$HOME\"".into(),
         (false, Some(r)) => format!("\"$HOME\"/{}", sh_quote(r)),
+        // A path starting with "-" would be read by find as an expression ("-delete"): it goes in as "./-...".
+        (false, None) if p.starts_with('-') => sh_quote(&format!("./{p}")),
         (false, None) => sh_quote(p),
         (true, Some("")) => "$HOME".into(),
         (true, Some(r)) => format!("(Join-Path $HOME {})", ps_quote(r)),
@@ -416,6 +418,15 @@ mod tests {
         assert!(!text.contains("d1"), "{text}");
         let none = list_text(&json!({"this": "", "machines": []}));
         assert!(none.contains("this computer") && none.contains("No other linked machines"));
+    }
+
+    #[test]
+    /// A path that looks like an option ("-delete") must never become one: find would delete under the home folder.
+    fn a_path_starting_with_a_dash_stays_a_path() {
+        let c = files_command(false, "find", "-delete", "x").unwrap();
+        assert!(c.starts_with("find './-delete' "), "{c}");
+        let c = files_command(false, "list", "-rf", "").unwrap();
+        assert!(c.contains("-- './-rf'"), "{c}");
     }
 
     #[test]
