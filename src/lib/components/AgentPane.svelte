@@ -750,6 +750,9 @@
       return;
     }
     if (r.do === "research") return void research(r.question);
+    // PLAN-SELF 5: a settings change or a command on another machine was asked about; the store keeps the question
+    // and does it only on the user's clear yes (the next words).
+    if (r.do === "setting_change" || r.do === "machine_run") return void voice.speak(r.say, true).catch(() => {});
     // A yes/no question stands only for the next words (a reply that is something else drops it).
     if (await answerAsk(r)) return;
     const asked = voice.pending;
@@ -984,6 +987,8 @@
       agent.draft = r.text;
       return void voice.speak(draftSaid(r.text), true).catch(() => {});
     }
+    // PLAN-SELF 5: lookups about Jagnar itself are answered in the store (voice.respond) and never come here.
+    if (r.do === "machines" || r.do === "machine_files" || r.do === "help" || r.do === "settings") return;
     // PLAN-VOICE-HANDS J: the first words for a chat go straight in; the next time the voice asks once whether it may act
     // as the chat's voice (the words wait in the box meanwhile); as its voice, words only fill the box.
     // Windows log 2026-12-23: words not plainly the user's own (the voice's wording, or made from a half-heard fragment)

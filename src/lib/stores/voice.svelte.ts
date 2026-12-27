@@ -103,6 +103,20 @@ import {
   type Added,
   type PlaceLearned,
 } from "$lib/voiceAdd";
+import {
+  SELF_DOS,
+  SELF_ROUTES,
+  SELF_RULES,
+  SELF_YES_MS,
+  changeQuestion,
+  selfFacts,
+  selfFactsLine,
+  selfLogged,
+  selfLookup,
+  selfReplyOf,
+  type SelfChange,
+  type SelfReply,
+} from "$lib/voiceSelf";
 import type { NewTask, Task } from "./tasks.svelte";
 import { followLine, type Follow } from "$lib/voiceFollow";
 import {
@@ -283,6 +297,7 @@ export function loggedSaid(r: VoiceReply): string {
     case "voice_off":
       return "no longer the chat's voice";
     default:
+      if ((SELF_DOS as readonly string[]).includes(r.do)) return selfLogged(r as SelfReply);
       return (ADD_DOS as readonly string[]).includes(r.do) ? addLogged(r as AddReply) : "";
   }
 }
@@ -1891,7 +1906,16 @@ class Voice {
   findAsk: { key: string; words: string; items: FoundItem[]; labels: string[] } | null = null;
   /** A2: a change the voice asked the user about (yes/no in words); done only on their yes. */
   pending: {
-    act: PcAct | "screen" | "approval" | "question" | "add" | "chat_voice" | "chat_send";
+    act:
+      | PcAct
+      | "screen"
+      | "approval"
+      | "question"
+      | "add"
+      | "chat_voice"
+      | "chat_send"
+      | "setting_change"
+      | "machine_run";
     target: string;
     question: string;
     /** A chat's ask read aloud (voiceAsks.ts): the chat, a second yes still needed, a card's choices. */
@@ -2577,9 +2601,10 @@ class Voice {
     facts = "",
     recalled = "",
     foundNow = "",
+    jagnar = "",
   ): Promise<VoiceReply & { spoken?: boolean }> {
     // A turn answered again with what a lookup found is the same turn: none of the first checks again.
-    const again = !!(facts || recalled || foundNow);
+    const again = !!(facts || recalled || foundNow || jagnar);
     // A yes/no question waits: its answer is judged first, on its own, by meaning in any language (Windows
     // 2026-12-21: "Shall I search in your browser?" then "Yes, go on" got chat talk from the full prompt twice).
     // Its own words heard back through the speakers or a headset (Windows 2026-12-21: "Sure! What would you like me
@@ -2593,6 +2618,9 @@ class Voice {
     const asked = this.pending;
     if (asked && asked.act !== "question" && !again) {
       const yes = await this.#yesOrNo(asked.question, text);
+      // PLAN-SELF 5: a settings change or a command on another machine is done here, only on this clear yes.
+      if (yes !== null && this.pending === asked && (asked.act === "setting_change" || asked.act === "machine_run"))
+        return this.#changeAnswer(yes, text);
       if (yes !== null && this.pending === asked) {
         const r: VoiceReply = { do: "confirm", yes };
         this.logTurn(text, r.do, loggedSaid(r), this.lastBy, this.lastFell);
@@ -2609,7 +2637,7 @@ class Voice {
       this.#repeated = before.some((h) => nearlySame(text, h.text));
       this.#heardLately = [...before, { text, at: t0 }].slice(-6);
     }
-    let r = await this.#respond(text, place, chat, now, facts, recalled, foundNow);
+    let r = await this.#respond(text, place, chat, now, facts, recalled, foundNow, false, jagnar);
     // "Go on" with nothing left unsaid (Mac 2026-12-05: a short answer offered to go on, "yes" got "I had finished"
     // twice): the user wants more on the subject, so the model is asked again for that; never a dead end.
     if (r.do === "go_on" && !this.unsaid.trim()) {
@@ -2627,6 +2655,8 @@ class Voice {
         facts,
         recalled,
         foundNow,
+        false,
+        jagnar,
       );
       if (r.do === "go_on")
         r = { do: "answer", say: "That was all I had on it. Ask me about any part of it and I will tell you more." };
@@ -2658,6 +2688,11 @@ class Voice {
       return this.respond(ask.words, place, chat, now, "", "", foundLine(studied));
     }
     if (r.do === "find") return this.#find(text, r, place, chat, now, foundNow);
+    // PLAN-SELF 5: a yes the yes/no judge did not hear clearly never changes anything.
+    if (r.do === "confirm" && (this.pending?.act === "setting_change" || this.pending?.act === "machine_run"))
+      return this.#changeAnswer(null, text);
+    if ((SELF_DOS as readonly string[]).includes(r.do))
+      return this.#selfTurn(text, r as SelfReply, place, chat, now, facts, recalled, foundNow, jagnar);
     // The talk is kept in the voice's log (this machine only); a look back is asked again with what was found.
     if (r.do === "recall" && !recalled) {
       const found = await this.recall(r.query);
@@ -2683,6 +2718,180 @@ class Voice {
     this.lastBy = "";
     this.lastFell = "";
     this.lastJudge = "";
+  }
+
+  /** PLAN-SELF 5: the change asked about now, kept here until the user's yes or no (never done without it). */
+  #selfHeld: { r: SelfChange; at: number; question: string; place: string; chat: string; now: string } | null = null;
+
+  /** A turn about Jagnar itself: its own words to the user, logged and kept in the talk. */
+  #selfSays(text: string, route: string, logged: string, say: string): VoiceReply {
+    this.logTurn(text, route, logged, this.lastBy, this.lastFell, this.lastJudge);
+    this.#clearLast();
+    this.history = [...this.history, { user: text, said: say }].slice(-TALK_KEPT);
+    return { do: "answer", say };
+  }
+
+  /**
+   * PLAN-SELF 5 (owner 2026-12-27: the voice must know Jagnar's machines and settings): a lookup in This PC's core with
+   * the chats' own tools (machines, files on a linked machine, a setting, the user guide), then the same turn answered
+   * again with what was found. A change is asked first (#askChange).
+   */
+  async #selfTurn(
+    text: string,
+    r: SelfReply,
+    place: string,
+    chat: string,
+    now: string,
+    facts: string,
+    recalled: string,
+    foundNow: string,
+    jagnar: string,
+  ): Promise<VoiceReply & { spoken?: boolean }> {
+    const route = SELF_ROUTES[r.do];
+    if (r.do === "setting_change" || r.do === "machine_run") return this.#askChange(text, r, place, chat, now, jagnar);
+    // One lookup a turn: a second one is answered from what the first found.
+    if (jagnar)
+      return this.#selfSays(
+        text,
+        route,
+        `${selfLogged(r)}: not looked up twice in a turn`,
+        "I could not find more on that just now.",
+      );
+    const look = selfLookup(r);
+    if (!look) return { do: "answer", say: "I could not look that up." };
+    // Another machine takes a moment: said, unless the talker said its line already when it passed the turn on.
+    if (r.do === "machine_files" && !this.lastJudge.startsWith("decided"))
+      void this.speak("Let me check.", false).catch(() => {});
+    let found: string;
+    try {
+      const got = await callThisPc<{ text?: string } | null>(look.cmd, look.args);
+      found = selfFacts(String(got?.text ?? "")) || "Nothing came back.";
+    } catch (e) {
+      found = `That did not work: ${e instanceof Error ? e.message : String(e)}`;
+    }
+    this.logTurn(
+      text,
+      route,
+      `${selfLogged(r)}: ${found.replace(/\s+/g, " ").slice(0, 300)}`,
+      this.lastBy,
+      this.lastFell,
+      this.lastJudge,
+    );
+    this.#clearLast();
+    return this.respond(text, place, chat, now, facts, recalled, foundNow, found);
+  }
+
+  /**
+   * PLAN-SELF 5: a settings change (checked in the core first, nothing saved) or a command on another machine: the
+   * question is asked and kept with what it is about; only the user's clear spoken yes does it (#changeAnswer). A
+   * change the core refuses is not asked: the talker gets the reason and the settings once to ask again rightly.
+   */
+  async #askChange(
+    text: string,
+    r: SelfChange,
+    place: string,
+    chat: string,
+    now: string,
+    jagnar: string,
+  ): Promise<VoiceReply & { spoken?: boolean }> {
+    const route = SELF_ROUTES[r.do];
+    let plan = "";
+    if (r.do === "setting_change") {
+      try {
+        const got = await callThisPc<{ text?: string } | null>("voice_settings_check", { key: r.key, value: r.value });
+        plan = String(got?.text ?? "");
+      } catch (e) {
+        const why = e instanceof Error ? e.message : String(e);
+        if (jagnar) return this.#selfSays(text, route, `${selfLogged(r)}: refused, ${why}`, why);
+        this.logTurn(text, route, `${selfLogged(r)}: refused, ${why}`, this.lastBy, this.lastFell, this.lastJudge);
+        this.#clearLast();
+        const part = r.key.split(".")[0].toLowerCase() === "voice" ? "voice" : "app";
+        const list = await callThisPc<{ text?: string } | null>("voice_settings_get", { key: part }).catch(() => null);
+        return this.respond(
+          text,
+          place,
+          chat,
+          now,
+          "",
+          "",
+          "",
+          selfFacts(`That change was not made: ${why}\nThe settings now:\n${String(list?.text ?? "")}`),
+        );
+      }
+    }
+    const question = changeQuestion(r, plan);
+    this.#selfHeld = { r, at: Date.now(), question, place, chat, now };
+    this.pending = { act: r.do, target: r.do === "machine_run" ? r.machine : r.key, question };
+    this.logTurn(
+      text,
+      route,
+      `asked: ${question} (${plan || selfLogged(r)})`,
+      this.lastBy,
+      this.lastFell,
+      this.lastJudge,
+    );
+    this.#clearLast();
+    this.history = [...this.history, { user: text, said: question }].slice(-TALK_KEPT);
+    return { ...r, say: question };
+  }
+
+  /**
+   * PLAN-SELF 5: the user's answer to the change asked about (null: no clear yes or no). Done only on a clear yes
+   * within SELF_YES_MS, in the user's own voice where the voice print can tell (voice hands step 5); the talker then
+   * says what came of it. Anything else does nothing and says so.
+   */
+  async #changeAnswer(yes: boolean | null, text: string): Promise<VoiceReply & { spoken?: boolean }> {
+    const held = this.#selfHeld;
+    this.#selfHeld = null;
+    const asked = this.pending;
+    this.pending = null;
+    if (!held || asked?.question !== held.question)
+      return this.#selfSays(
+        text,
+        "setting change",
+        "answer with nothing asked",
+        "That question has gone, so I did nothing.",
+      );
+    const route = SELF_ROUTES[held.r.do];
+    const what = selfLogged(held.r);
+    const none = held.r.do === "machine_run" ? "I did not run it." : "I left it as it is.";
+    if (yes === null)
+      return this.#selfSays(text, route, `no clear yes: ${what} not done`, `I did not hear a clear yes, so ${none}`);
+    if (!yes) return this.#selfSays(text, route, `no: ${what} not done`, `OK, ${none}`);
+    if (Date.now() - held.at > SELF_YES_MS)
+      return this.#selfSays(text, route, `yes came too late: ${what} not done`, `That question timed out, so ${none}`);
+    if (this.heardMe === false)
+      return this.#selfSays(
+        text,
+        route,
+        `yes not in the user's own voice: ${what} not done`,
+        `That yes did not sound like you, so ${none}`,
+      );
+    const r = held.r;
+    if (r.do === "machine_run") void this.speak("Running it.", false).catch(() => {});
+    let result: string;
+    try {
+      const got = await callThisPc<{ text?: string } | null>(
+        r.do === "machine_run" ? "voice_machine_run" : "voice_settings_set",
+        r.do === "machine_run" ? { machine: r.machine, command: r.command } : { key: r.key, value: r.value },
+      );
+      result = String(got?.text ?? "Done.");
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      return this.#selfSays(text, route, `yes: ${what} failed, ${why}`, `That did not work: ${why}`);
+    }
+    this.logTurn(text, route, `yes: ${what}: ${result.replace(/\s+/g, " ").slice(0, 300)}`);
+    this.#clearLast();
+    return this.respond(
+      text,
+      held.place,
+      held.chat,
+      held.now,
+      "",
+      "",
+      "",
+      selfFacts(`You asked "${held.question}", the user said yes, and it was done. What came of it:\n${result}`),
+    );
   }
 
   /** A found item is kept for the rest of the talk (the newest replaces an older one of the same item). */
@@ -2894,6 +3103,7 @@ class Voice {
     recalled: string,
     foundNow = "",
     bare = false,
+    jagnar = "",
   ): Promise<VoiceReply & { spoken?: boolean }> {
     // The talk this answers: the helper does not speak it if the user went on talking meanwhile.
     const turn = this.turn;
@@ -2961,7 +3171,7 @@ class Voice {
     const strong = asking ? `\nA stronger model can be asked: ${asking.name}.` : "";
     const prompt = `${manner}${mood}${stay}${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said; bring it up only when the user asks about it or about that work):\n${chat}\n` : ""}\nThe user's language: ${language}.\n${clockLine(new Date())}${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
 What you can open in the app (id: what it opens):
-${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? (this.pending.act === "question" ? `\nYou asked the user a question with choices (${(this.pending.options ?? []).join("; ") || "their own words"}): ${this.pending.question}` : `\nYou asked the user (yes/no): ${this.pending.question}`) : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${this.researching ? `\nA web research is under way: ${this.researching.question} (${this.researching.note || "starting"})` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${facts ? "" : searchLine(this.status?.settings.search)}${this.have.cloudflareUrl ? "\nPictures: set up (free through Cloudflare, saved in the project's pictures folder)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe}${selfBriefForVoice(self)}${misheardForVoice(this.status?.settings)}${this.placesLine()}${notesForVoice(this.status?.settings.notes)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${followLine(this.chatFollow, this.box)}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}${knownForVoice(known, foundNow)}${this.addedLine()}${foundNow ? `\nFound just now in Jagnar's lists for these words (answer from it; do not find it again): ${foundNow}` : ""}${strong}
+${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? (this.pending.act === "question" ? `\nYou asked the user a question with choices (${(this.pending.options ?? []).join("; ") || "their own words"}): ${this.pending.question}` : `\nYou asked the user (yes/no): ${this.pending.question}`) : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${this.researching ? `\nA web research is under way: ${this.researching.question} (${this.researching.note || "starting"})` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${facts ? "" : searchLine(this.status?.settings.search)}${this.have.cloudflareUrl ? "\nPictures: set up (free through Cloudflare, saved in the project's pictures folder)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe}${selfBriefForVoice(self)}${misheardForVoice(this.status?.settings)}${this.placesLine()}${notesForVoice(this.status?.settings.notes)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${followLine(this.chatFollow, this.box)}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}${knownForVoice(known, foundNow)}${this.addedLine()}${foundNow ? `\nFound just now in Jagnar's lists for these words (answer from it; do not find it again): ${foundNow}` : ""}${selfFactsLine(jagnar)}${strong}
 The user says now: ${text}${
       recalled
         ? `
@@ -2969,7 +3179,7 @@ The user says now: ${text}${
         : ""
     }`;
     // S5: decided here when sure, with no model call.
-    const here = facts || recalled || foundNow || this.lesson ? null : await this.decideHere(text);
+    const here = facts || recalled || foundNow || jagnar || this.lesson ? null : await this.decideHere(text);
     if (here) {
       this.lastBy = "this computer (no model)";
       const hereSaid = turnSaid(here);
@@ -3055,7 +3265,7 @@ The user says now: ${text}${
       }
     } catch (e) {
       // Every allowed model failed this turn: answered once more without the project details.
-      if (project) return this.#respond(text, place, chat, now, facts, recalled, foundNow, true);
+      if (project) return this.#respond(text, place, chat, now, facts, recalled, foundNow, true, jagnar);
       return { do: "fail", say: `I could not think about that: ${e instanceof Error ? e.message : String(e)}` };
     }
     // The routing guard: a request in a named app, on something already open, or an empty app action goes to the
@@ -3413,7 +3623,8 @@ export type VoiceReply =
   | { do: "draft_read" }
   | { do: "draft_send" }
   | { do: "voice_off" }
-  | AddReply;
+  | AddReply
+  | SelfReply;
 
 /** A2: what the voice can do on the computer. Only close_app changes something, and it is asked first. */
 export const PC_ACTS = ["open_url", "open_path", "open_app", "find", "close_app"] as const;
@@ -3518,7 +3729,7 @@ For "what is running", answer from "Running now" below.
 {"do":"research","question":"..."} only when the user asks for research or a report on something from the web (look into it thoroughly, compare, find out everything about): it takes some minutes, works in the background and saves a report in the open project; question is the whole question with every detail they gave. For one quick fact use search. {"do":"research_stop"} when they want the research under way (below) stopped.
 {"do":"picture","prompt":"..."} when the user asks you to make, draw or create a picture or an image and "Pictures" below says they are set up; prompt describes it in English (what it shows, style, colours). When pictures are not set up, answer that they need a free Cloudflare account in Settings, Models.
 {"do":"recall","query":"..."} when the user asks about anything earlier than this talk: what they asked or said before, what you did or why you did it (earlier, before, yesterday, last week, last time); query is a few words to look for, or "" for the latest talks. You keep a log of your talks, so never say you have no record before looking back. When "Earlier talks" are given below, you have already looked back: answer from them with "answer", never "recall" again; if they do not show it, say so.
-{"do":"find","name":"...","kind":"...","say":"..."} when the user talks about one of their own projects, plans, tasks, reminders or memory notes by name and it is not in "Found just now" or "Known in this talk" below: Jagnar looks it up in its own lists. name is the name as the user said it (keep their words, never correct or translate them); kind is "project", "plan", "task", "reminder" or "note", or "" when unsure; say is a few words such as "Give me a moment." Never for files on the computer (that is pc find), the web or earlier talks. When "Found just now" or "Known in this talk" shows it, answer from that, never find it again.${ADD_RULES}
+{"do":"find","name":"...","kind":"...","say":"..."} when the user talks about one of their own projects, plans, tasks, reminders or memory notes by name and it is not in "Found just now" or "Known in this talk" below: Jagnar looks it up in its own lists. name is the name as the user said it (keep their words, never correct or translate them); kind is "project", "plan", "task", "reminder" or "note", or "" when unsure; say is a few words such as "Give me a moment." Never for files on the computer (that is pc find), the web or earlier talks. When "Found just now" or "Known in this talk" shows it, answer from that, never find it again.${ADD_RULES}${SELF_RULES}
 "About the user" below is what the user's own memory says about them and how they work: use it.`;
 
 /** How long since the last talk with the voice on this computer (ms), and now noted as the last one; null the first
@@ -3726,6 +3937,7 @@ const PLAIN_DOS = new Set([
   "research_stop",
   "find",
   ...ADD_DOS,
+  ...SELF_DOS,
 ]);
 
 export function parseReply(raw: string): VoiceReply {
@@ -3791,6 +4003,9 @@ export function parseReply(raw: string): VoiceReply {
       const name = typeof v.name === "string" ? v.name.trim() : "";
       if (v.do === "find" && name)
         return { do: "find", name, kind: FIND_KINDS.includes(v.kind as FindKind) ? (v.kind as FindKind) : "", say };
+      // PLAN-SELF 5: the linked machines, Jagnar's settings and its user guide.
+      const self = selfReplyOf(v);
+      if (self) return self;
       // PLAN-VOICE-HANDS 26: a note suggestion, a reminder, a task, a plan for the worker, or taking the last back.
       const added = addReplyOf(v);
       if (added) return added;

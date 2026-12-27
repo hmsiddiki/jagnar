@@ -55,6 +55,8 @@ mod skill_cmds;
 mod task_cmds;
 #[path = "master_v2_answer.rs"]
 mod v2_answer;
+#[path = "master_voice_self.rs"]
+mod voice_self_cmds;
 #[path = "master_watch.rs"]
 pub mod watch;
 #[path = "master_window_state.rs"]
@@ -2016,6 +2018,15 @@ pub fn handle_connection_as(
             } else {
                 Ok(())
             };
+            // PLAN-SELF 5: the voice's machine and settings commands come only from this machine's own window (or
+            // command line), never from another device, a paired computer or another master's link.
+            let done = done.and_then(|_| {
+                if crate::gate::own_window_only(cmd) && !(gated && matches!(peer, Peer::Own)) {
+                    Err(crate::gate::OWN_WINDOW_ONLY.to_string())
+                } else {
+                    Ok(())
+                }
+            });
             // PLAN-ACCOUNT-DEVICES 10: a paired computer limited to chosen projects reaches only those.
             let limit = match &peer {
                 // A pairing whose relay side is gone reaches nothing.
@@ -2508,6 +2519,24 @@ impl Master {
     }
 
     /// Keeps the voice settings and brings the running voice in line with them.
+    /// Voice settings merged into the kept ones and saved; `tell`: the windows read them again (a change made
+    /// elsewhere than Settings, Voice).
+    fn voice_set_values(
+        &self,
+        vals: &serde_json::Map<String, Value>,
+        tell: bool,
+    ) -> Result<Value, String> {
+        let mut now = self.voice_settings();
+        for (k, v) in vals {
+            now[k] = v.clone();
+        }
+        let st = self.voice_save(now)?;
+        if tell {
+            self.voice.tell(&json!({"ev": "settings"}));
+        }
+        Ok(st)
+    }
+
     fn voice_save(&self, now: Value) -> Result<Value, String> {
         let mut keep = serde_json::Map::new();
         keep.insert(crate::voice::SETTINGS_KEY.into(), now.clone());
@@ -2545,6 +2574,12 @@ impl Master {
             "voice_status" => Ok(self.voice.status(&self.dir, &self.voice_settings())),
             // PLAN-SELF 1: the talker's "About Jagnar" block (machines, features, settings), names only.
             "voice_self_brief" => Ok(json!({"text": self.self_brief()})),
+            // PLAN-SELF 5: the chats' Jagnar tools for the voice (master_voice_self.rs); the two that change something
+            // only after the window's spoken yes.
+            "voice_machines" | "voice_machine_files" | "voice_machine_run" | "voice_help"
+            | "voice_settings_get" | "voice_settings_check" | "voice_settings_set" => {
+                self.voice_self(cmd, args)
+            }
             "voice_follow" => {
                 let name = s(args, "onEvent");
                 if !name.is_empty() {
@@ -2553,18 +2588,10 @@ impl Master {
                 Ok(self.voice.status(&self.dir, &self.voice_settings()))
             }
             "voice_set" => {
-                let mut now = self.voice_settings();
-                if let Some(Value::Object(vals)) = args.get("values") {
-                    for (k, v) in vals {
-                        now[k] = v.clone();
-                    }
-                }
-                let st = self.voice_save(now)?;
+                let empty = serde_json::Map::new();
+                let vals = args.get("values").and_then(Value::as_object).unwrap_or(&empty);
                 // PLAN-SELF 3: a chat changed a voice setting; the windows read the settings again to show it.
-                if s(args, "from") == "chat" {
-                    self.voice.tell(&json!({"ev": "settings"}));
-                }
-                Ok(st)
+                self.voice_set_values(vals, s(args, "from") == "chat")
             }
             // "Look into it": a read-only agent answers about files and folders without the screen; its steps go to the
             // voice bar as it works, and the voice says the whole answer (owner 2026-12-06: no Inbox).
@@ -7217,6 +7244,43 @@ mod tests {
         let window = send(true);
         for id in 1..=5 {
             assert!(!window(id).0, "{id} signed in: {}", window(id).1);
+        }
+    }
+
+    /// PLAN-SELF 5: the voice's machine and settings commands answer only this machine's own window or command line:
+    /// another device of the account, a paired computer or another master's link is refused before anything runs.
+    #[test]
+    fn the_voices_machine_and_settings_commands_answer_only_the_own_window() {
+        let data = tempfile::tempdir().unwrap();
+        let m = Arc::new(Master::open(data.path()).unwrap());
+        *m.signed.lock().unwrap() = Some((Instant::now(), true));
+        let ask = |gated: bool, peer: Peer, cmd: &str| -> Value {
+            let line =
+                json!({"id": 1, "cmd": cmd, "args": {"key": "voice.sign", "value": "bubble"}});
+            let captured: Arc<Mutex<Vec<u8>>> = Arc::default();
+            let out: Out = Arc::new(Mutex::new(Box::new(Captured(captured.clone()))));
+            handle_connection_as(
+                m.clone(),
+                std::io::Cursor::new(line.to_string().into_bytes()),
+                out,
+                gated,
+                peer,
+            );
+            let text = String::from_utf8_lossy(&captured.lock().unwrap()).to_string();
+            serde_json::from_str(text.lines().next().expect("an answer")).unwrap()
+        };
+        for cmd in ["voice_settings_set", "voice_machine_run", "voice_machines"] {
+            for (gated, peer) in [
+                (false, Peer::Own),
+                (true, Peer::Account("k".into())),
+                (false, Peer::Account("k".into())),
+            ] {
+                let r = ask(gated, peer, cmd);
+                assert_eq!(r["err"], crate::gate::OWN_WINDOW_ONLY, "{cmd}: {r}");
+            }
+            // The own window passes the gate (this test master is no desktop app, which voice_cmd says itself).
+            let r = ask(true, Peer::Own, cmd);
+            assert_ne!(r["err"], crate::gate::OWN_WINDOW_ONLY, "{cmd}: {r}");
         }
     }
 

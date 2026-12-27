@@ -106,6 +106,11 @@ pub fn feature_of(cmd: &str, args: &Value) -> Option<Feature> {
         | "voice_see" | "voice_act" | "voice_do" | "voice_do_answer" | "voice_do_code"
         | "screen_sign_in" | "screen_fill_card" | "live_start" => Some(Feature::Voice),
         "voice_admin" if args["on"] == true => Some(Feature::Voice),
+        // PLAN-SELF 5: the voice reaching another machine is work there; turning the voice on by a spoken change too.
+        "voice_machine_files" | "voice_machine_run" => Some(Feature::Machines),
+        "voice_settings_set" if args["key"] == "voice.on" && args["value"] == true => {
+            Some(Feature::Voice)
+        }
         "skills_practice" | "skills_watch_start" | "skills_watch_stop" => Some(Feature::Voice),
         "voice_set" if args["values"]["on"] == true => Some(Feature::Voice),
         "tasks_add" | "tasks_update" | "tasks_run_now" | "tasks_resume" | "tasks_snooze"
@@ -122,6 +127,25 @@ pub fn feature_elsewhere(cmd: &str, args: &Value) -> Option<Feature> {
     } else {
         Some(Feature::Machines)
     }
+}
+
+/// The refusal for a voice command that came from anywhere but this machine's own window or command line.
+pub const OWN_WINDOW_ONLY: &str =
+    "Only this computer's own Jagnar window can ask its voice for that (machines and settings).";
+
+/// PLAN-SELF 5: the voice's Jagnar commands: answered only for this machine's own window or command line (the spoken
+/// yes for a change is asked in that window), never for another device, a paired computer or another master's link.
+pub fn own_window_only(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "voice_machines"
+            | "voice_machine_files"
+            | "voice_machine_run"
+            | "voice_help"
+            | "voice_settings_get"
+            | "voice_settings_check"
+            | "voice_settings_set"
+    )
 }
 
 /// Whether a refusal (as the window gets it) is a sign-in gate.
@@ -192,9 +216,36 @@ mod tests {
             "voice_stop",
             "voice_mute",
             "voice_self_brief",
+            "voice_machines",
+            "voice_help",
+            "voice_settings_get",
+            "voice_settings_check",
+            "voice_settings_set",
         ] {
             assert_eq!(feature_of(free, &json!({})), None, "{free}");
         }
+        // PLAN-SELF 5: the voice on another machine needs sign-in like any work there; so does a spoken "voice on".
+        for gated in ["voice_machine_files", "voice_machine_run"] {
+            assert_eq!(
+                feature_of(gated, &json!({})),
+                Some(Feature::Machines),
+                "{gated}"
+            );
+        }
+        assert_eq!(
+            feature_of(
+                "voice_settings_set",
+                &json!({"key": "voice.on", "value": true})
+            ),
+            Some(Feature::Voice)
+        );
+        assert_eq!(
+            feature_of(
+                "voice_settings_set",
+                &json!({"key": "voice.sign", "value": "bubble"})
+            ),
+            None
+        );
         assert_eq!(
             feature_of("voice_set", &json!({"values": {"on": false}})),
             None
@@ -249,6 +300,30 @@ mod tests {
             feature_elsewhere("files_read", &json!({})),
             Some(Feature::Machines)
         );
+    }
+
+    #[test]
+    fn the_voices_machine_and_settings_commands_are_the_own_windows_only() {
+        for c in [
+            "voice_machines",
+            "voice_machine_files",
+            "voice_machine_run",
+            "voice_help",
+            "voice_settings_get",
+            "voice_settings_check",
+            "voice_settings_set",
+        ] {
+            assert!(own_window_only(c), "{c}");
+        }
+        for c in [
+            "voice_status",
+            "voice_set",
+            "settings_set",
+            "voice_self_brief",
+        ] {
+            assert!(!own_window_only(c), "{c}");
+        }
+        assert!(!is_refusal(OWN_WINDOW_ONLY));
     }
 
     #[test]
