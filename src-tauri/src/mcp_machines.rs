@@ -8,7 +8,7 @@
 //! on Windows). The files commands are fixed scripts; the path and the name are quoted as literals, never spliced into
 //! the shell as they are. Names only: no addresses, emails or keys in what the tools answer.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::Path;
 use std::time::Duration;
 
@@ -457,12 +457,16 @@ mod tests {
         assert!(ps.contains("-LiteralPath 'C:\\it''s $env:X; del'"), "{ps}");
         assert!(ps_quote("a\u{2019}b").contains("\u{2019}\u{2019}"));
         // The home folder is the default.
-        assert!(files_command(false, "list", "", "")
-            .unwrap()
-            .contains("-- \"$HOME\""));
-        assert!(files_command(true, "list", "~", "")
-            .unwrap()
-            .contains("-LiteralPath $HOME "));
+        assert!(
+            files_command(false, "list", "", "")
+                .unwrap()
+                .contains("-- \"$HOME\"")
+        );
+        assert!(
+            files_command(true, "list", "~", "")
+                .unwrap()
+                .contains("-LiteralPath $HOME ")
+        );
         assert!(files_command(false, "find", "~", " ").is_err());
         assert!(files_command(false, "delete", "~", "").is_err());
     }
