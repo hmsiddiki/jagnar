@@ -3070,7 +3070,12 @@ impl Master {
             // text, with this computer's Gemini keys (they never leave the core; the answer names models only).
             "voice_live_text_check" if std::env::var_os("JAGNAR_TEST_VOICE").is_some() => {
                 let keys = crate::model_keys::keys("gemini");
-                let png = crate::gemini_live::screen_png()?;
+                // "picture": "known" sends a picture whose content is known, so the answers can be checked.
+                let png = if s(args, "picture") == "known" {
+                    crate::gemini_live::known_picture()
+                } else {
+                    crate::gemini_live::screen_png()?
+                };
                 let jpeg = crate::gemini_live::png_to_jpeg(&png, crate::gemini_live::FRAME_SIDE)?;
                 let q = s(args, "question");
                 let q = if q.is_empty() {

@@ -353,6 +353,28 @@ fn a_text_setup_asks_for_text_and_no_speech() {
 }
 
 #[test]
+fn an_ask_is_one_turn_with_the_picture_and_the_question() {
+    let m = out_msg(&Out::Ask {
+        jpeg: "QUJD".into(),
+        text: "What is on screen?".into(),
+    });
+    let t = &m["clientContent"]["turns"][0];
+    assert_eq!(t["role"], "user");
+    assert_eq!(t["parts"][0]["inlineData"]["mimeType"], "image/jpeg");
+    assert_eq!(t["parts"][0]["inlineData"]["data"], "QUJD");
+    assert_eq!(t["parts"][1]["text"], "What is on screen?");
+    assert_eq!(m["clientContent"]["turnComplete"], true);
+    // The known picture decodes and has its two squares.
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(known_picture())
+        .unwrap();
+    let img = image::load_from_memory(&bytes).unwrap().to_rgb8();
+    assert_eq!(img.get_pixel(100, 100).0, [255, 255, 255]);
+    assert_eq!(img.get_pixel(700, 350).0, [30, 60, 230]);
+}
+
+#[test]
 fn text_parts_are_said_and_thoughts_are_not() {
     let v = json!({"serverContent": {"modelTurn": {"parts": [
         {"text": "thinking about it", "thought": true},

@@ -67,6 +67,9 @@ pub enum Out {
     Frame(String),
     /// Typed text (or a note from Jagnar, such as what a tool did later).
     Text(String),
+    /// One whole turn: a picture (base64 JPEG) and a question about it, answered as soon as it is in (section D:
+    /// the eyes of a screen job ask about the screen as it is now).
+    Ask { jpeg: String, text: String },
     ToolResult {
         id: String,
         name: String,
@@ -142,6 +145,10 @@ pub fn out_msg(o: &Out) -> Value {
             json!({"realtimeInput": {"video": {"mimeType": "image/jpeg", "data": b64}}})
         }
         Out::Text(t) => json!({"realtimeInput": {"text": t}}),
+        Out::Ask { jpeg, text } => json!({"clientContent": {"turns": [{"role": "user", "parts": [
+            {"inlineData": {"mimeType": "image/jpeg", "data": jpeg}},
+            {"text": text}
+        ]}], "turnComplete": true}}),
         Out::ToolResult { id, name, result } => json!({"toolResponse": {"functionResponses": [
             {"id": id, "name": name, "response": {"result": result}}
         ]}}),
@@ -454,7 +461,7 @@ fn connection_sending(
                         sent.0[match o {
                             Out::Audio(_) => 0,
                             Out::Frame(_) => 1,
-                            Out::Text(_) => 2,
+                            Out::Text(_) | Out::Ask { .. } => 2,
                             _ => 3,
                         }] += 1;
                         if let Err(e) = ws.send(tungstenite::Message::text(out_msg(&o).to_string()))
@@ -620,28 +627,56 @@ pub fn live_models(key: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// Step 12 (section D): which Live models answer a screen picture in TEXT. Each model gets a text session, one
-/// JPEG (base64) and `question`; a model that takes no TEXT is asked again in a speech session and read from its
-/// transcript (the audio dropped). Per model: how it answered ("text" or "transcript"), the text, audio seen, seconds
-/// from the question to the first text and to the turn's end, and why it closed. No key in what it answers.
+/// Step 12 (section D): which Live models answer about a picture in TEXT, and whether they see it. Each model gets
+/// a text session, one JPEG (base64) and `question`, sent two ways: as a live video piece then typed text
+/// ("realtime"), and as one turn with the picture and the question ("turn"). A model that takes no TEXT is asked again
+/// in a speech session and read from its transcript (the audio dropped). Per try: model, mode, way, the text, audio
+/// seen, seconds from the question to the first text and to the turn's end, and why it closed. No key in it.
 pub fn text_check(keys: Vec<String>, jpeg: &str, question: &str) -> Result<Vec<Value>, String> {
     let first_key = keys.first().cloned().ok_or("no Gemini key")?;
     let mut out = Vec::new();
     for model in live_models(&first_key)? {
-        let r = ask_once(&keys, &model, true, jpeg, question);
-        let no_text = r["closed"]
-            .as_str()
-            .is_some_and(|w| w.contains("response modalities"));
-        out.push(r);
-        if no_text {
-            out.push(ask_once(&keys, &model, false, jpeg, question));
+        for turn in [false, true] {
+            let r = ask_once(&keys, &model, true, turn, jpeg, question);
+            let no_text = r["closed"]
+                .as_str()
+                .is_some_and(|w| w.contains("response modalities"));
+            out.push(r);
+            if no_text {
+                out.push(ask_once(&keys, &model, false, turn, jpeg, question));
+            }
         }
     }
     Ok(out)
 }
 
-/// One question about one picture to one Live model (`text`: a text session, else speech read from its transcript).
-fn ask_once(keys: &[String], model: &str, text: bool, jpeg: &str, question: &str) -> Value {
+/// A picture whose content is known (grey, a white square top left, a blue square bottom right) as a PNG (base64):
+/// what a model says about it can be checked.
+pub fn known_picture() -> String {
+    use base64::Engine;
+    let (w, h) = (800u32, 450u32);
+    let mut img = image::RgbImage::from_pixel(w, h, image::Rgb([90, 90, 90]));
+    for y in 40..170 {
+        for x in 40..170 {
+            img.put_pixel(x, y, image::Rgb([255, 255, 255]));
+            img.put_pixel(w - x, h - y, image::Rgb([30, 60, 230]));
+        }
+    }
+    let mut out = std::io::Cursor::new(Vec::new());
+    let _ = image::DynamicImage::ImageRgb8(img).write_to(&mut out, image::ImageFormat::Png);
+    base64::engine::general_purpose::STANDARD.encode(out.into_inner())
+}
+
+/// One question about one picture to one Live model (`text`: a text session, else speech read from its transcript;
+/// `turn`: picture and question as one turn, else a live video piece then typed text).
+fn ask_once(
+    keys: &[String],
+    model: &str,
+    text: bool,
+    turn: bool,
+    jpeg: &str,
+    question: &str,
+) -> Value {
     let (tx, rx) = mpsc::channel();
     let setup = Setup {
         model: model.to_string(),
@@ -657,8 +692,15 @@ fn ask_once(keys: &[String], model: &str, text: bool, jpeg: &str, question: &str
     while Instant::now() < until {
         match rx.recv_timeout(Duration::from_secs(40)) {
             Ok(Event::Ready { .. }) => {
-                s.send(Out::Frame(jpeg.to_string()));
-                s.send(Out::Text(question.to_string()));
+                if turn {
+                    s.send(Out::Ask {
+                        jpeg: jpeg.to_string(),
+                        text: question.to_string(),
+                    });
+                } else {
+                    s.send(Out::Frame(jpeg.to_string()));
+                    s.send(Out::Text(question.to_string()));
+                }
                 asked = Some(Instant::now());
             }
             Ok(Event::Said(t)) => {
@@ -686,6 +728,7 @@ fn ask_once(keys: &[String], model: &str, text: bool, jpeg: &str, question: &str
     json!({
         "model": model,
         "mode": if text { "text" } else { "transcript" },
+        "way": if turn { "turn" } else { "realtime" },
         "text": said.trim(),
         "audioChars": audio,
         "firstTextSecs": first.flatten(),
