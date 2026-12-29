@@ -44,6 +44,8 @@ pub fn question_text(input: &Value) -> String {
 pub struct OpenQuestion {
     pub session: String,
     pub text: String,
+    /// The card's questions as the agent asked them (each with its options), for the Inbox item's form.
+    pub questions: Value,
     /// When it was asked (seconds since 1970).
     pub asked: i64,
     /// Its agent process ended with it open.
@@ -57,6 +59,8 @@ pub struct WaitingQuestion {
     pub session_id: String,
     pub request_id: String,
     pub text: String,
+    /// The card's questions as the agent asked them.
+    pub questions: Value,
     pub ended: bool,
 }
 
@@ -65,29 +69,118 @@ pub fn question_key(request_id: &str) -> String {
     format!("chat-question:{request_id}")
 }
 
-/// The Inbox item for a question card still open in chat `chat`.
+/// What the Inbox item of a card whose agent ended says happens on an answer (as `Agents::answer_or_resume` does).
+pub const ENDED_NOTE: &str = "Its agent has ended: your answer starts it again in that chat, with your answer as its first message.";
+
+/// A card's questions in words, one per line, each with its options (for the phone and the terminal, which show the
+/// item's text and one answer box).
+pub fn questions_in_words(questions: &Value) -> String {
+    let mut out = Vec::new();
+    for q in questions.as_array().into_iter().flatten() {
+        let Some(text) = q["question"].as_str().filter(|t| !t.trim().is_empty()) else {
+            continue;
+        };
+        let options: Vec<&str> = q["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|o| o["label"].as_str())
+            .collect();
+        if options.is_empty() {
+            out.push(text.to_string());
+        } else {
+            let several = if q["multiSelect"] == true {
+                " (one or several)"
+            } else {
+                ""
+            };
+            out.push(format!(
+                "{text}\n  Options{several}: {}",
+                options.join(", ")
+            ));
+        }
+    }
+    out.join("\n")
+}
+
+/// The Inbox item for a question card still open in chat `chat`: an answer item whose form carries the card's
+/// questions, so it is answered in the Inbox as in the chat (the window shows the same card; the phone and the
+/// terminal answer in words, which go to every question).
 pub fn question_item(q: &WaitingQuestion, chat: &str) -> crate::inbox::NewItem {
-    let text: String = q.text.chars().take(2000).collect();
+    let mut words = questions_in_words(&q.questions);
+    if words.is_empty() {
+        words = q.text.clone();
+    }
+    if !chat.is_empty() {
+        words = format!("{chat}:\n{words}");
+    }
+    if q.ended {
+        words = format!("{words}\n\n{ENDED_NOTE}");
+    }
+    let text: String = words.chars().take(2000).collect();
     crate::inbox::NewItem {
-        kind_of: "info".into(),
+        kind_of: "answer".into(),
         kind: "chats".into(),
         title: if q.ended {
             "A chat's agent ended while its question waited for you".into()
         } else {
             "A chat's question waits for you".into()
         },
-        text: if chat.is_empty() {
-            text
-        } else {
-            format!("{chat}: {text}")
-        },
+        text,
         key: Some(question_key(&q.request_id)),
         open: None,
-        form: None,
+        form: Some(json!({
+            "type": "chat-question", "questions": q.questions, "ended": q.ended, "chat": chat,
+            "text": "Your answer", "choices": [{"id": "go", "label": "Send answer"}],
+        })),
         source: Some(
             json!({"kind": "chat-question", "sessionId": q.session_id, "requestId": q.request_id}),
         ),
     }
+}
+
+/// The session and request of a chat question card's Inbox item; None for any other item.
+pub fn chat_question_of(item: &crate::inbox::InboxItem) -> Option<(String, String)> {
+    let s = item
+        .source
+        .as_ref()
+        .filter(|s| s["kind"] == "chat-question")?;
+    Some((
+        s["sessionId"].as_str()?.to_string(),
+        s["requestId"].as_str()?.to_string(),
+    ))
+}
+
+/// The card's answers from an Inbox answer, keyed by the question's text as the chat card sends them: `answers` as
+/// the window's card gives them, else the typed words (phone, terminal) for every question.
+pub fn inbox_answers(form: Option<&Value>, answer: &Value) -> Result<Value, String> {
+    if let Some(given) = answer["answers"].as_object() {
+        if given
+            .values()
+            .any(|v| v.as_str().is_some_and(|t| !t.trim().is_empty()))
+        {
+            return Ok(Value::Object(given.clone()));
+        }
+        return Err("Write or pick an answer first.".into());
+    }
+    let words = answer["text"].as_str().unwrap_or("").trim();
+    if words.is_empty() {
+        return Err("Write or pick an answer first.".into());
+    }
+    let mut out = serde_json::Map::new();
+    for q in form
+        .and_then(|f| f["questions"].as_array())
+        .into_iter()
+        .flatten()
+    {
+        if let Some(text) = q["question"].as_str() {
+            out.insert(text.to_string(), json!(words));
+        }
+    }
+    if out.is_empty() {
+        return Err("This card's questions are not known here; answer it in its chat.".into());
+    }
+    Ok(Value::Object(out))
 }
 
 /// The question card `request_id` in a session's stored lines, when it was asked and never answered (the request).
@@ -165,5 +258,103 @@ mod tests {
         );
         assert!(ended_question(&[ask, answered], "q1").is_none());
         assert!(ended_question(&lines, "q2").is_none());
+    }
+
+    fn two_questions() -> Value {
+        json!([
+            {"question": "Which port?", "header": "Port", "multiSelect": false,
+             "options": [{"label": "8080", "description": ""}, {"label": "3000", "description": ""}]},
+            {"question": "Which checks?", "header": "Checks", "multiSelect": true,
+             "options": [{"label": "Lint", "description": ""}, {"label": "Tests", "description": ""}]},
+        ])
+    }
+
+    fn waiting(ended: bool) -> WaitingQuestion {
+        WaitingQuestion {
+            session_id: "s1".into(),
+            request_id: "q1".into(),
+            text: "Which port? / Which checks?".into(),
+            questions: two_questions(),
+            ended,
+        }
+    }
+
+    #[test]
+    fn a_waiting_card_is_an_inbox_question_with_its_questions_as_the_form() {
+        let item = question_item(&waiting(false), "First chat");
+        assert_eq!(item.kind_of, "answer");
+        let form = item.form.as_ref().unwrap();
+        assert_eq!(form["type"], "chat-question");
+        assert_eq!(form["questions"], two_questions());
+        assert_eq!(form["ended"], false);
+        assert_eq!(form["chat"], "First chat");
+        // The phone and the terminal show the text and one answer box with one button.
+        assert_eq!(form["choices"][0]["id"], "go");
+        assert!(form["text"].is_string());
+        assert!(
+            item.text.starts_with("First chat:")
+                && item.text.contains("Which port?\n  Options: 8080, 3000")
+                && item
+                    .text
+                    .contains("Which checks?\n  Options (one or several): Lint, Tests"),
+            "{}",
+            item.text
+        );
+        assert!(!item.text.contains(ENDED_NOTE));
+        let ended = question_item(&waiting(true), "");
+        assert!(ended.text.contains(ENDED_NOTE), "{}", ended.text);
+        assert_eq!(ended.form.unwrap()["ended"], true);
+    }
+
+    #[test]
+    fn inbox_answers_follow_the_card() {
+        let form = json!({"questions": two_questions()});
+        // The window's card: one answer per question, several picks in one.
+        let given = json!({"choice": "go", "answers": {"Which port?": "8080", "Which checks?": "Lint, Tests"}});
+        assert_eq!(
+            inbox_answers(Some(&form), &given).unwrap(),
+            given["answers"]
+        );
+        // Words typed on the phone answer every question.
+        let typed = json!({"choice": "go", "text": " use 8080, run both "});
+        assert_eq!(
+            inbox_answers(Some(&form), &typed).unwrap(),
+            json!({"Which port?": "use 8080, run both", "Which checks?": "use 8080, run both"})
+        );
+        assert!(inbox_answers(Some(&form), &json!({"choice": "go"})).is_err());
+        assert!(inbox_answers(Some(&form), &json!({"answers": {"Which port?": " "}})).is_err());
+        assert!(inbox_answers(None, &typed).is_err());
+    }
+
+    #[test]
+    fn only_a_chat_cards_item_names_its_session() {
+        let new = question_item(&waiting(false), "");
+        let item = crate::inbox::InboxItem {
+            id: "i1".into(),
+            at: 0,
+            kind_of: new.kind_of,
+            kind: new.kind,
+            title: new.title,
+            text: new.text,
+            read: false,
+            key: new.key,
+            open: None,
+            form: new.form,
+            source: new.source,
+            status: "open".into(),
+            answer: None,
+            answered_by: None,
+            answered_at: None,
+            machine: None,
+        };
+        assert_eq!(
+            chat_question_of(&item),
+            Some(("s1".to_string(), "q1".to_string()))
+        );
+        let other = crate::inbox::InboxItem {
+            source: Some(json!({"kind": "hold"})),
+            ..item
+        };
+        assert_eq!(chat_question_of(&other), None);
     }
 }

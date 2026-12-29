@@ -2307,6 +2307,7 @@ fn hold_question(
             crate::agent_exit::OpenQuestion {
                 session: session_id.to_string(),
                 text: crate::agent_exit::question_text(&request["input"]),
+                questions: request["input"]["questions"].clone(),
                 asked: now(),
                 ended: false,
                 told: false,
@@ -2367,6 +2368,7 @@ fn finish_process(
             .or_insert_with(|| crate::agent_exit::OpenQuestion {
                 session: session_id.to_string(),
                 text: crate::agent_exit::question_text(&request["input"]),
+                questions: request["input"]["questions"].clone(),
                 asked: now(),
                 ended: false,
                 told: false,
@@ -3454,11 +3456,48 @@ impl Agents {
                     session_id: o.session.clone(),
                     request_id: rid.clone(),
                     text: o.text.clone(),
+                    questions: o.questions.clone(),
                     ended: o.ended,
                 });
             }
         }
         out
+    }
+
+    /// Tests elsewhere: session `session_id` runs a process (a long sleep) whose question card `request_id` waits.
+    #[cfg(test)]
+    pub(crate) fn hold_question_for_test(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        request: &Value,
+    ) {
+        let mut child = if cfg!(windows) {
+            let mut c = Command::new("cmd");
+            c.args(["/c", "ping -n 30 127.0.0.1 >NUL"]);
+            c
+        } else {
+            let mut c = Command::new("sleep");
+            c.arg("30");
+            c
+        }
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let r = Running {
+            stdin,
+            child,
+            project_id: "p".into(),
+            pending: Arc::default(),
+            channel: Arc::new(Mutex::new(Sink::new(|_: AgentEvent| true))),
+            interrupted: Arc::default(),
+        };
+        hold_question(&r.pending, &self.questions, session_id, request_id, request);
+        self.map
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(session_id.to_string(), r);
     }
 
     /// Writes `prompt` to session `id`, starting its agent again as it was last started when it is not running.
@@ -5423,6 +5462,7 @@ mod tests {
         let told = agents.questions_to_tell(now());
         assert_eq!(told.len(), 1);
         assert!(told[0].ended && told[0].text == "Which port?" && told[0].session_id == "s1");
+        assert_eq!(told[0].questions, request["input"]["questions"]);
         assert!(agents.questions_to_tell(now()).is_empty());
         let item = crate::agent_exit::question_item(&told[0], "First");
         crate::inbox::add_new(&db, &item).unwrap();

@@ -18,7 +18,8 @@
     /** Its agent ended before it was answered: answering starts the agent again. */
     ended?: boolean;
     onanswer: (answers: Record<string, string>) => void;
-    onskip: () => void;
+    /** "Not now"; none hides it (the Inbox: the card stays there until answered). */
+    onskip?: () => void;
   } = $props();
 
   let picked = $state<string[][]>([]);
@@ -106,7 +107,7 @@
       <button type="button" class="send" disabled={!ready} onclick={send} title="Send (Ctrl or Cmd + Enter)"
         >Send answer</button
       >
-      <button type="button" class="skip" onclick={onskip}>Not now</button>
+      {#if onskip}<button type="button" class="skip" onclick={onskip}>Not now</button>{/if}
     </div>
   {:else if status !== "allowed"}
     <div class="decision">{status === "stopped" ? "Stopped by you, not answered" : "Not answered"}</div>

@@ -34,6 +34,11 @@ export interface AnswerForm {
   secret?: boolean;
   /** n1: the question laid out (a blocked or unfinished plan step); `text` holds the same as plain text. */
   card?: HoldCard;
+  /** "chat-question": a chat's question card (its `questions` as the agent asked them; read by chatCardForm). */
+  type?: string;
+  questions?: unknown;
+  ended?: boolean;
+  chat?: string;
 }
 
 /** What a question belongs to; "hold" is a plan step a run set aside for the owner. */

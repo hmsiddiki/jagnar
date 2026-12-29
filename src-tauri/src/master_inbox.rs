@@ -88,6 +88,14 @@ impl Master {
                 if super::v2_answer::v2_card_key(item_key.as_deref()) {
                     return Err(super::v2_answer::V2_CARD_REFUSED.into());
                 }
+                // A chat's question card (PLAN-JUDGE-CHAT 4): the answers go to its agent first, as the chat card's do.
+                if item_key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("chat-question:"))
+                    && let Some(item) = inbox::list(db)?.into_iter().find(|i| i.key == item_key)
+                {
+                    return self.answer_chat_question(&item, &answer, &by);
+                }
                 let done = match (opt(args, "id"), opt(args, "key")) {
                     (Some(id), _) => inbox::answer(db, &id, &answer, &by)?,
                     (None, Some(key)) => inbox::answer_key(db, &key, &answer, &by)?,
@@ -148,6 +156,36 @@ impl Master {
             }
             _ => Err(format!("This master does not know the command {cmd}.")),
         }
+    }
+
+    /// The Inbox answer to a chat's question card: its answers go to the session's agent as the chat card's do (an
+    /// agent that ended is started again with them), so the card in the chat shows answered; then the item is answered
+    /// and goes. Null when it was answered already; an error (the item stays) when no answer was given or the agent
+    /// could not take it.
+    fn answer_chat_question(
+        &self,
+        item: &inbox::InboxItem,
+        answer: &Value,
+        by: &str,
+    ) -> Result<Value, String> {
+        let db = &self.db;
+        let Some((session_id, request_id)) = crate::agent_exit::chat_question_of(item) else {
+            return Err("Which question?".into());
+        };
+        if item.status != "open" {
+            return to(Ok(None::<inbox::InboxItem>));
+        }
+        let answers = crate::agent_exit::inbox_answers(item.form.as_ref(), answer)?;
+        self.agents
+            .answer_or_resume(db, &session_id, &request_id, &answers, |prompt| {
+                self.agents.resume(db, &session_id, prompt, "window")
+            })?;
+        let done = inbox::answer(db, &item.id, answer, by)?;
+        if let Some(answered) = &done {
+            self.inbox_changed("answer", Some(answered));
+        }
+        self.question_answered(&request_id);
+        to(Ok(done))
     }
 
     /// The answer to a step's "waits for you" alert: the owner's act on the step (I did it, or let the run do it).

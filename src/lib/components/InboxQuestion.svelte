@@ -14,11 +14,15 @@
   import { defaultPlannerModel } from "$lib/stores/planner.svelte";
   import V2Card from "./V2Card.svelte";
   import { v2Form } from "$lib/plan/v2Card";
+  import AgentQuestionCard from "./AgentQuestionCard.svelte";
+  import { chatCardAnswer, chatCardForm } from "$lib/agent/inboxCard";
 
   let { item, onopen }: { item: InboxItem; onopen?: (item: InboxItem) => void } = $props();
 
   // Runner v2's cards (a blocker, a plan change) are answered with their own answers, so the answer acts on the run.
   const v2 = $derived(v2Form(item));
+  // A chat's question card (PLAN-JUDGE-CHAT 4): the same card as in the chat; its answers go to the chat's agent.
+  const chatCard = $derived(chatCardForm(item));
 
   let text = $state("");
   let busy = $state(false);
@@ -38,6 +42,13 @@
     if (!q.verdict || busy) return;
     busy = true;
     late = !(await inbox.answer(item.id, { choice: choices[0].id, text: q.verdict }));
+    busy = false;
+  }
+
+  async function sendCard(answers: Record<string, string>) {
+    if (busy) return;
+    busy = true;
+    late = !(await inbox.answer(item.id, chatCardAnswer(answers)));
     busy = false;
   }
 
@@ -63,6 +74,17 @@
 
 {#if v2}
   <V2Card {item} form={v2} {onopen} />
+{:else if chatCard}
+  <div class="question">
+    {#if chatCard.chat}<p class="why">In the chat {chatCard.chat}</p>{/if}
+    <AgentQuestionCard
+      questions={chatCard.questions}
+      status="pending"
+      ended={chatCard.ended}
+      onanswer={(a) => void sendCard(a)}
+    />
+    {#if late}<p class="late">Already answered somewhere else, or the chat could not take it.</p>{/if}
+  </div>
 {:else}
   <div class="question">
     {#if item.form?.card}

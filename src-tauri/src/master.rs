@@ -8087,6 +8087,68 @@ mod tests {
         assert!(call(&m, "inbox_add", json!({"item": {}})).is_err());
     }
 
+    /// PLAN-JUDGE-CHAT 4: a chat's question card waiting ten minutes is answered from the Inbox: the answers go to the
+    /// waiting agent as the chat card's do, the chat's record shows the card answered, and the Inbox item goes.
+    #[test]
+    fn a_chat_card_is_answered_from_the_inbox() {
+        let data = tempfile::tempdir().unwrap();
+        let m = Master::open(data.path()).unwrap().shared();
+        let project = projects::add(&m.db, &data.path().to_string_lossy()).unwrap();
+        m.db.conn()
+            .execute(
+                "INSERT INTO sessions (id, project_id, title, agent, model, mode, status, created_at, updated_at)
+                 VALUES ('s1', ?1, 'First', 'claude-code', 'm', 'default', 'waiting', 1, 1)",
+                [&project.id],
+            )
+            .unwrap();
+        let request = json!({"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": [
+            {"question": "Which port?", "multiSelect": false, "options": [{"label": "8080"}, {"label": "3000"}]},
+            {"question": "Which checks?", "multiSelect": true, "options": [{"label": "Lint"}, {"label": "Tests"}]},
+        ]}});
+        m.agents.hold_question_for_test("s1", "q1", &request);
+        let told = m
+            .agents
+            .questions_to_tell(crate::store::now() + crate::agent_exit::QUESTION_TELL_SECS);
+        assert_eq!(told.len(), 1);
+        let (item, _) =
+            crate::inbox::add_new(&m.db, &crate::agent_exit::question_item(&told[0], "First"))
+                .unwrap();
+        assert_eq!(item.kind_of, "answer");
+        assert_eq!(item.form.as_ref().unwrap()["type"], "chat-question");
+        // Nothing picked or written: the card still waits.
+        assert!(
+            call(
+                &m,
+                "inbox_answer",
+                json!({"id": item.id, "answer": {"choice": "go"}})
+            )
+            .is_err()
+        );
+        assert_eq!(
+            call(&m, "inbox_list", json!({})).unwrap()[0]["status"],
+            "open"
+        );
+        let answers = json!({"Which port?": "8080", "Which checks?": "Lint, Tests"});
+        let done = call(
+            &m,
+            "inbox_answer",
+            json!({"id": item.id, "answer": {"choice": "go", "answers": answers}, "by": "main"}),
+        )
+        .unwrap();
+        assert_eq!(done["status"], "answered");
+        let lines = agent::session_events(&m.db, "s1").unwrap();
+        let note: Value = serde_json::from_str(lines.last().unwrap()).unwrap();
+        assert_eq!(
+            (note["type"].as_str(), note["request_id"].as_str()),
+            (Some("jagnar_permission"), Some("q1"))
+        );
+        assert_eq!(note["answers"], answers);
+        assert_eq!(call(&m, "inbox_list", json!({})).unwrap(), json!([]));
+        // The card is answered: a second answer (the chat, the phone) is too late.
+        assert!(m.agents.answer(&m.db, "s1", "q1", &answers).is_err());
+        m.agents.stop("s1");
+    }
+
     // Migration M1a: the pipes a master lends to a viewer, through its own commands, as a viewer reaches them.
     struct TestLink {
         m: Arc<Master>,

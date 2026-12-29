@@ -28,6 +28,8 @@ export interface HoldCard {
 export interface InboxAnswer {
   choice: AnswerChoice;
   text?: string;
+  /** A chat's question card answered in the Inbox: one answer per question, keyed by its text. */
+  answers?: Record<string, string>;
 }
 
 /** n1: the answer box of a blocked or unfinished step (the master words its Inbox form the same). */
