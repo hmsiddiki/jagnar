@@ -809,3 +809,85 @@ fn a_step_that_read_a_file_another_lane_changed_is_told_once() {
         text.contains("step 4") && text.contains("src/app.js") && text.contains("Read it again")
     );
 }
+
+/// PLAN-JUDGE-CHAT step 2: words that name no lane go to the judge, which passes them on to the lane running the step
+/// they are about; that lane's live session gets them while its turn runs, and the timeline has "Told step 2: ..."
+/// and, after the agent's reply, "Step 2: ...".
+#[test]
+fn the_judge_passes_the_owners_words_to_the_lane_running_that_step() {
+    let w = world();
+    add_step(&w, "1", &[], "1.txt", "done");
+    add_step(&w, "2", &[], "2.txt", "done");
+    let controls = Arc::new(Controls::default());
+    let (c, db, root, plan) = (controls.clone(), w.db.clone(), w.root.clone(), w.plan);
+    let said = Arc::new(AtomicBool::new(false));
+    let session2 = Arc::new(Mutex::new(String::new()));
+    let s2 = session2.clone();
+    w.env.set_agent(move |call| {
+        if call.mode == "plan" {
+            let result = call.prompt.contains("QUESTION (owner_chat)").then(|| {
+                assert!(call.prompt.contains("Steps at work now"), "{}", call.prompt);
+                json!({"verdict": "decided", "answer": "short names in step 2", "overturns": [],
+                       "pass_on": "", "tell": [{"step": "2", "words": "keep the file name short"}], "which": ""})
+                .to_string()
+            });
+            return AgentReply {
+                cost: Some(0.0),
+                result,
+                ..Default::default()
+            };
+        }
+        let Some(step) = step_of(&db, plan, call) else {
+            return AgentReply::default();
+        };
+        if step.number == "2" && !said.swap(true, Ordering::SeqCst) {
+            *s2.lock().unwrap() = call.session_id.to_string();
+            c.owner_message("the second file should have a short name");
+            assert!(until(|| {
+                db::timeline_of_run(&db, RUN)
+                    .unwrap()
+                    .iter()
+                    .any(|e| e.event == runjudge::TOLD_STEP_EVENT)
+            }));
+        }
+        std::fs::write(root.join(format!("{}.txt", step.number)), "done\n").unwrap();
+        ready(&db, &root, &step, call);
+        AgentReply {
+            ticks: 3,
+            result: Some("Renamed nothing; the name 2.txt is short.".into()),
+            ..Default::default()
+        }
+    });
+    let mut cfg = RunConfig::new(
+        &w.root,
+        &w.root.join("jagnar.db"),
+        Path::new("/bin/jagnar"),
+        RUN,
+        "test-model",
+    );
+    cfg.lanes = 2;
+    let report = run_plan(&w.db, w.plan, cfg, &w.env, &controls, &mut |_| {}).unwrap();
+
+    assert_eq!(report.status, "finished", "{report:?}");
+    let s2 = db::steps(&w.db, w.plan).unwrap()[1].id;
+    let told = events(&w, runjudge::TOLD_STEP_EVENT);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].reason, "Told step 2: keep the file name short");
+    assert_eq!(told[0].step_id, Some(s2));
+    // Step 2's own live session got the words as a message while it worked; no other session did.
+    let session = session2.lock().unwrap().clone();
+    let sent: Vec<_> = w
+        .env
+        .sent()
+        .into_iter()
+        .filter(|(_, t)| t.contains("keep the file name short"))
+        .collect();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].0, session);
+    let did = events(&w, runjudge::STEP_DID_EVENT);
+    assert_eq!(did.len(), 1, "{did:?}");
+    assert_eq!(
+        did[0].reason,
+        "Step 2: Renamed nothing; the name 2.txt is short."
+    );
+}

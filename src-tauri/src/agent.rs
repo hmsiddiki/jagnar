@@ -73,8 +73,23 @@ fn mcp_config(
             .as_deref(),
         memory_db.as_deref().map(|db| (db, project.id.as_str())),
     );
+    let config = with_session_arg(&config, session_id);
     std::fs::write(&file, config).map_err(|e| e.to_string())?;
     Ok(file)
+}
+
+/// Step 8 (PLAN-JUDGE-CHAT): Jagnar's own server, when it has the memory, is told its chat session (`--session`), so it
+/// can offer `chat_turns`: the turns of the session the chat continues from.
+pub fn with_session_arg(config: &str, session_id: &str) -> String {
+    let Ok(mut v) = serde_json::from_str::<Value>(config) else {
+        return config.to_string();
+    };
+    if let Some(args) = v["mcpServers"]["jagnar"]["args"].as_array_mut()
+        && args.iter().any(|a| a == "--memory")
+    {
+        args.extend([json!("--session"), json!(session_id)]);
+    }
+    v.to_string()
 }
 
 /// O3: the session's MCP config file with Jagnar's own server told where the kept originals are (`jagnar_retrieve`).
@@ -6033,6 +6048,38 @@ Fix it"
         assert_eq!(
             v["mcpServers"]["jagnar"]["args"],
             json!(["--mcp", "/p", "--memory", "/d/jagnar.db", "--scope", "p1"])
+        );
+    }
+
+    #[test]
+    fn the_memory_server_is_told_its_chat_session() {
+        let with = mcp_config_json("q", "/p", true, None, Some(("/d/jagnar.db", "p1")));
+        let v: Value = serde_json::from_str(&with_session_arg(&with, "s7")).unwrap();
+        assert_eq!(
+            v["mcpServers"]["jagnar"]["args"],
+            json!([
+                "--mcp",
+                "/p",
+                "--memory",
+                "/d/jagnar.db",
+                "--scope",
+                "p1",
+                "--session",
+                "s7"
+            ])
+        );
+        let bare = mcp_config_json("q", "/p", true, None, None);
+        let v: Value = serde_json::from_str(&with_session_arg(&bare, "s7")).unwrap();
+        assert_eq!(v["mcpServers"]["jagnar"]["args"], json!(["--mcp", "/p"]));
+        assert_eq!(
+            crate::mcp_session_arg(&[
+                "jagnar".into(),
+                "--mcp".into(),
+                "/p".into(),
+                "--session".into(),
+                "s7".into()
+            ]),
+            Some("s7")
         );
     }
 }

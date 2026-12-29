@@ -4085,6 +4085,17 @@ impl<'a> Runner<'a> {
             self.owner_model = Some(m);
         }
         self.note.asked |= watch.note_asked;
+        // PLAN-JUDGE-CHAT step 2: owner words the judge passed to this step were taken by this turn: the agent's reply,
+        // in short, follows the judge's "Told step N" line.
+        if self.controls.told_waiting() == 0 {
+            let reply = t
+                .last
+                .as_ref()
+                .and_then(|e| e.result.clone())
+                .unwrap_or_default();
+            let run_id = self.cfg.run_id.clone();
+            runjudge::told_reply(&self.db, self.plan_id, Some(&run_id), step, &reply)?;
+        }
         self.chat_to_judge(step, &watch.messages)?;
         Ok((t, watch.handover))
     }
@@ -4104,7 +4115,18 @@ impl<'a> Runner<'a> {
             .filter(|m| !matches!(m.kind, Kind::Stop | Kind::Pause))
             .map(|m| m.text.clone())
             .collect();
-        self.judge_reads_chat(step, &words)
+        let at_work = self.at_work(step);
+        self.judge_reads_chat(step, &words, true, &at_work)
+    }
+
+    /// This runner's step at work, reached through its own controls (the turn's watch hands its agent the owner's
+    /// words, so it already has them).
+    fn at_work(&self, step: &Step) -> Vec<runjudge::AtWork<'a>> {
+        vec![runjudge::AtWork {
+            step: step.clone(),
+            lane: self.lane.map(|l| l.n as usize),
+            controls: self.controls,
+        }]
     }
 
     /// Step 61: words the owner typed after the last step's turns (no turn came to take them) are not lost: the plan's
@@ -4120,30 +4142,40 @@ impl<'a> Runner<'a> {
             .or(all.last())
             .cloned();
         if let Some(step) = last {
-            self.words_waiting(&step)?;
+            self.words_waiting(&step, false)?;
         }
         Ok(())
     }
 
     /// Step 61: the owner's words waiting in the run's controls, typed after the step's last turn ended (during its
     /// checks, or while the judge decided). The judge reads them at once, as words from a turn; answers the words.
-    fn words_waiting(&mut self, step: &Step) -> Res<Vec<String>> {
+    /// `live`: the step is still at work (its verdict reads the words); else no step is at work any more.
+    fn words_waiting(&mut self, step: &Step, live: bool) -> Res<Vec<String>> {
         let words = self.controls.take_all_said();
         if !words.is_empty() {
-            self.judge_reads_chat(step, &words)?;
+            let at_work = if live { self.at_work(step) } else { Vec::new() };
+            self.judge_reads_chat(step, &words, live, &at_work)?;
         }
         Ok(words)
     }
 
     /// The owner's chat words go into the plan judge's log, and the judge reads every word it has not read yet.
-    fn judge_reads_chat(&mut self, step: &Step, words: &[String]) -> Res<()> {
+    /// `had`: the agent of `step` already has the words; `at_work`: the steps at work the judge may pass words to
+    /// (PLAN-JUDGE-CHAT step 2).
+    fn judge_reads_chat(
+        &mut self,
+        step: &Step,
+        words: &[String],
+        had: bool,
+        at_work: &[runjudge::AtWork],
+    ) -> Res<()> {
         let run_id = self.cfg.run_id.clone();
-        runjudge::chat_record(&self.judge(), Some(&run_id), step, words)?;
+        runjudge::chat_record(&self.judge(), Some(&run_id), step, words, had)?;
         let unread = runjudge::chat_unread(&self.db, self.plan_id)?;
         if unread.is_empty() {
             return Ok(());
         }
-        let ask = runjudge::chat_ask(&self.db, self.plan_id, &unread)?;
+        let ask = runjudge::chat_ask(&self.db, self.plan_id, &unread, at_work)?;
         let a = match self.ask_judge(
             Some(step),
             "owner_chat",
@@ -4157,10 +4189,17 @@ impl<'a> Runner<'a> {
         };
         let t = runjudge::chat_apply(&self.judge(), Some(&run_id), step, &ask, &a)?;
         self.audit_cost += t.cost;
+        let told = runjudge::tell_steps(&self.judge(), Some(&run_id), step, &ask, &t, at_work)?;
         let mut l = format!(
             "step {}: the judge read your words in the run chat",
             step.number
         );
+        if !told.is_empty() {
+            l.push_str(&format!(
+                "; it passed them on to step {}",
+                told.join(", step ")
+            ));
+        }
         if !t.overturned.is_empty() {
             l.push_str(&format!(
                 "; they overturn {} of its answers",
@@ -4885,14 +4924,14 @@ impl<'a> Runner<'a> {
         held: Vec<String>,
         v: &mut Verdict,
     ) -> Res<()> {
-        let mut words = self.words_waiting(step)?;
+        let mut words = self.words_waiting(step, true)?;
         loop {
             let notes = self.review_notes.len();
             self.verdict_once(step, stage, held.clone(), &words, v)?;
             if v.stage.is_some() {
                 return Ok(());
             }
-            let more = self.words_waiting(step)?;
+            let more = self.words_waiting(step, true)?;
             if more.is_empty() {
                 return Ok(());
             }

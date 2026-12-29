@@ -165,6 +165,11 @@ fn user_text(line: &str) -> Option<String> {
     (!t.starts_with(HANDOVER_MARK) && !t.starts_with(RESUME_MARK)).then(|| t.to_string())
 }
 
+/// The user's own words in a session line, when it is one (not Jagnar's handover request or resume message).
+pub fn owner_words(line: &str) -> Option<String> {
+    user_text(line)
+}
+
 /// The note the agent wrote after the request (from its "Handover note" line when there is one). Without one (it did
 /// not answer, or was stopped), the end of the conversation before the request stands in for it.
 /// Whether the agent's words in `after` hold its handover note.

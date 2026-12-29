@@ -607,7 +607,7 @@ impl<'a> Runner<'a> {
     }
 
     /// The owner's words in the run chat: words that name a lane at work ("lane 2: ..." or "step 5: ...") go to that
-    /// lane's agent; any other words go to the plan's judge.
+    /// lane's agent; any other words go to the plan's judge, which passes those about a step at work to its lane.
     fn route_words(&mut self, ctl: &[Controls], busy: &[Option<Step>]) -> Res<()> {
         let words = self.controls.take_all_said();
         if words.is_empty() {
@@ -649,7 +649,19 @@ impl<'a> Runner<'a> {
             .or_else(|| all.iter().find(|s| !finished(s)).cloned())
             .or_else(|| all.last().cloned());
         if let Some(step) = step {
-            self.judge_reads_chat(&step, &to_judge)?;
+            // PLAN-JUDGE-CHAT step 2: the judge passes words about a step at work to the lane running it.
+            let at_work: Vec<runjudge::AtWork> = busy
+                .iter()
+                .enumerate()
+                .filter_map(|(i, b)| {
+                    b.as_ref().map(|s| runjudge::AtWork {
+                        step: s.clone(),
+                        lane: Some(i + 1),
+                        controls: &ctl[i],
+                    })
+                })
+                .collect();
+            self.judge_reads_chat(&step, &to_judge, false, &at_work)?;
         }
         Ok(())
     }

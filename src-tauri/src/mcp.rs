@@ -66,6 +66,8 @@ pub struct Server {
     index: ProjectIndex,
     /// The user's memory and the project it is searched for.
     memory: Option<(crate::store::Db, String)>,
+    /// Step 8 (PLAN-JUDGE-CHAT): the chat session this server was started for (`chat_turns` reads the one before it).
+    session: Option<String>,
     /// O3: where shortened tool output is kept, for `jagnar_retrieve` (a Claude Code session through the compression).
     retrieve: Option<PathBuf>,
     /// The sites whose saved sign-in `screen_act` typed in this chat: the press that completes it is not asked.
@@ -398,6 +400,7 @@ impl Server {
             read_parts: Default::default(),
             index: ProjectIndex::default(),
             memory: None,
+            session: None,
             retrieve: None,
             signed_in: Vec::new(),
             mouse_stops: (0, None),
@@ -419,6 +422,12 @@ impl Server {
 
     pub fn with_memory(mut self, db: crate::store::Db, scope: &str) -> Self {
         self.memory = Some((db, scope.to_string()));
+        self
+    }
+
+    /// The chat session the server serves: with the memory, it offers `chat_turns`.
+    pub fn with_session(mut self, id: &str) -> Self {
+        self.session = Some(id.to_string());
         self
     }
 
@@ -691,6 +700,19 @@ impl Server {
                     .as_ref()
                     .ok_or("The project index is not available here.")?;
                 crate::project_index::get(db, &self.root, scope, &s("section"), &s("filter"))
+            }
+            "chat_turns" => {
+                let (db, _) = self
+                    .memory
+                    .as_ref()
+                    .ok_or("The earlier chat is not available here.")?;
+                let id = self
+                    .session
+                    .as_deref()
+                    .ok_or("This server does not know its chat session.")?;
+                let from = args["from"].as_u64().ok_or("Give the first turn (from).")? as usize;
+                let to = args["to"].as_u64().map_or(from, |t| t as usize);
+                crate::chat_index::read(db, id, from, to)
             }
             "decisions_list" => {
                 let (db, scope) = self
@@ -989,6 +1011,19 @@ impl Tools for Server {
                     "section": {"type": "string", "description": "code_map, recent or decisions."},
                     "filter": {"type": "string", "description": "Optional: a piece of a path."}
                 }, "required": ["section"]}
+            }));
+        }
+        if self.memory.is_some()
+            && self.session.is_some()
+            && let Some(list) = all.as_array_mut()
+        {
+            list.push(json!({
+                "name": crate::chat_index::READ_TOOL,
+                "description": "Read turns of the earlier chat this session took over (after a handover; the whole chain of earlier sessions): the user's words, the agent's replies, one line per tool call, long outputs cut. Turns are numbered as in the handover's index. At most 30 turns per call.",
+                "inputSchema": {"type": "object", "properties": {
+                    "from": {"type": "integer", "description": "The first turn, from 1."},
+                    "to": {"type": "integer", "description": "The last turn (inclusive); the same as from for one turn."}
+                }, "required": ["from"]}
             }));
         }
         if self.retrieve.is_some()

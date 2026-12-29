@@ -1137,11 +1137,15 @@ pub const PASSED_ON_EVENT: &str = "judge_passed_on";
 pub const CHAT_READ_EVENT: &str = "judge_read_chat";
 
 /// The judge's question about the owner's words in the run chat (step 52a).
-pub const CHAT_QUESTION: &str = "The owner said this in the run chat while a step worked; the step's agent already \
-has it and acts on it. It is the owner's own word, final. Answer \"decided\" with: \"answer\" (what it means for the \
-plan, in a line), \"overturns\" (the ids of your earlier answers below that it goes against, else []), and \
-\"pass_on\" (what the plan's other steps must follow from now on, in the owner's sense and as one clear line; \"\" \
-when it only concerns the step at work), and \"plan_change\" (true when the words ask to change the plan itself: add, \
+pub const CHAT_QUESTION: &str = "The owner said this in the run chat while the plan ran; the steps at work are listed \
+below, with whether their agent already has the words. It is the owner's own word, final. Answer \"decided\" with: \
+\"answer\" (what it means for the plan, in a line), \"overturns\" (the ids of your earlier answers below that it goes \
+against, else []), and \"pass_on\" (what the plan's other steps must follow from now on, in the owner's sense and as \
+one clear line; \"\" when it only concerns a step at work), \"tell\" (a list of {\"step\": the number of a step at \
+work below, \"words\": what its agent must hear, in the owner's sense, as one clear instruction}, for words about a \
+step at work whose agent has not got them, whether the owner names the step or plainly means it from what it does; \
+[] when none), \"which\" (when the words are for a step at work but you cannot tell which one: one short question \
+asking the owner which step; else \"\"), and \"plan_change\" (true when the words ask to change the plan itself: add, \
 change, split or drop a step, or change the brief; or when they answer a plan change card that waits, listed below; \
 else false). A plan change is not made by you or by the step at work: the plan agent shows the owner its card and it \
 takes effect only on the owner's confirm, so \"pass_on\" never says the plan has it. Never guess: when the words are \
@@ -1156,12 +1160,40 @@ pub struct ChatTaken {
     pub pass_on: String,
     /// The words ask a plan change or answer a waiting card: they go to the plan agent (`change::say`).
     pub plan_change: bool,
+    /// PLAN-JUDGE-CHAT step 2: the owner's words for steps at work, as the judge put them: (step number, words).
+    pub tell: Vec<(String, String)>,
+    /// The judge's question to the owner when it cannot tell which step at work the words are for ("" when none).
+    pub which: String,
     pub cost: f64,
 }
 
+/// PLAN-JUDGE-CHAT step 2: a step at work when the judge reads the owner's words, and the controls that reach its
+/// live session (with lanes, the lane running it).
+pub struct AtWork<'a> {
+    pub step: Step,
+    pub lane: Option<usize>,
+    pub controls: &'a crate::plan::turn::Controls,
+}
+
+/// The timeline line when the judge passed the owner's words to a step at work ("Told step N: ...").
+pub const TOLD_STEP_EVENT: &str = "judge_told_step";
+/// The timeline line with the told step's next reply, in short ("Step N: ...").
+pub const STEP_DID_EVENT: &str = "judge_step_did";
+/// The timeline line when the judge asks the owner which step their words are for.
+pub const ASKS_WHICH_EVENT: &str = "judge_asks_which_step";
+/// How long the told step's reply line may be.
+const DID_CHARS: usize = 200;
+
 /// Step 52a: the owner's words in the run chat reach the plan's judge. Each is the owner's final word in the judge's
-/// log at once (read with its next question, and learned from as the owner's way).
-pub fn chat_record(j: &Judge, run_id: Option<&str>, step: &Step, words: &[String]) -> Res<()> {
+/// log at once (read with its next question, and learned from as the owner's way). `had`: the agent of `step`, at work,
+/// already has the words (a turn took them, or the step's own verdict reads them).
+pub fn chat_record(
+    j: &Judge,
+    run_id: Option<&str>,
+    step: &Step,
+    words: &[String],
+    had: bool,
+) -> Res<()> {
     let need = format!(
         "what the owner said in the run chat during step {}",
         step.number
@@ -1178,7 +1210,7 @@ pub fn chat_record(j: &Judge, run_id: Option<&str>, step: &Step, words: &[String
                 step.number
             ),
             "",
-            &json!({"need": need, "word": w, "chat": true}),
+            &json!({"need": need, "word": w, "chat": true, "had": had}),
             "",
             0.0,
         )?;
@@ -1210,9 +1242,11 @@ pub struct ChatAsk {
     pub said: String,
     pub evidence: String,
     standing: Vec<Judged>,
+    /// The steps whose agent already has the words (a word recorded with the step at work, taken by it).
+    had: Vec<i64>,
 }
 
-pub fn chat_ask(db: &Db, plan_id: i64, unread: &[Entry]) -> Res<ChatAsk> {
+pub fn chat_ask(db: &Db, plan_id: i64, unread: &[Entry], at_work: &[AtWork]) -> Res<ChatAsk> {
     let steps = db::steps(db, plan_id)?;
     let said = unread
         .iter()
@@ -1233,6 +1267,29 @@ pub fn chat_ask(db: &Db, plan_id: i64, unread: &[Entry]) -> Res<ChatAsk> {
         evidence.push_str(&format!(
             "({step}) {}\n",
             e.data["word"].as_str().unwrap_or(&e.text)
+        ));
+    }
+    let had: Vec<i64> = unread
+        .iter()
+        .filter(|e| e.data["had"] == true)
+        .filter_map(|e| e.step_id)
+        .collect();
+    evidence.push_str(
+        "\nSteps at work now (a step's agent hears what you \"tell\" it at its next turn):\n",
+    );
+    if at_work.is_empty() {
+        evidence.push_str("none (no step is at work: tell no step)\n");
+    }
+    for a in at_work {
+        let lane = a.lane.map(|n| format!(" (lane {n})")).unwrap_or_default();
+        let has = if had.contains(&a.step.id) {
+            "its agent already has the words of this step above"
+        } else {
+            "its agent has not got these words"
+        };
+        evidence.push_str(&format!(
+            "step {}{lane}: {}; {has}\n",
+            a.step.number, a.step.title
         ));
     }
     evidence.push_str("\nYour earlier answers that stand (id, step, question: answer):\n");
@@ -1265,6 +1322,7 @@ pub fn chat_ask(db: &Db, plan_id: i64, unread: &[Entry]) -> Res<ChatAsk> {
         said,
         evidence,
         standing,
+        had,
     })
 }
 
@@ -1354,6 +1412,26 @@ pub fn chat_apply(
         taken.pass_on = pass_on;
     }
     taken.plan_change = decided && a.raw["plan_change"].as_bool() == Some(true);
+    if decided {
+        taken.tell = a.raw["tell"]
+            .as_array()
+            .map(|v| {
+                v.iter()
+                    .filter_map(|t| {
+                        let n = match &t["step"] {
+                            Value::String(s) => s.clone(),
+                            Value::Number(n) => n.to_string(),
+                            _ => return None,
+                        };
+                        let words = text(t, "words");
+                        (!n.trim().is_empty() && !words.is_empty())
+                            .then(|| (n.trim().to_string(), words))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        taken.which = text(&a.raw, "which");
+    }
     add(
         j.db,
         j.plan_id,
@@ -1367,6 +1445,161 @@ pub fn chat_apply(
         0.0,
     )?;
     Ok(taken)
+}
+
+/// PLAN-JUDGE-CHAT step 2: the judge passes the owner's words to the steps at work they are about. Each step's live
+/// session hears them through its controls at its next turn, and the step goes on (it is not stopped); the timeline
+/// and the judge's log get "Told step N: <words>". Words the step's agent already has are not sent again, and a step
+/// not at work is told nothing. When the judge cannot tell which step is meant, its question to the owner is a
+/// timeline line, and the owner's next words are read with it. Answers the steps told.
+pub fn tell_steps(
+    j: &Judge,
+    run_id: Option<&str>,
+    step: &Step,
+    ask: &ChatAsk,
+    taken: &ChatTaken,
+    at_work: &[AtWork],
+) -> Res<Vec<String>> {
+    // "3" or "step 3".
+    let bare = |n: &str| {
+        let n = n.trim();
+        n.get(..4)
+            .filter(|p| p.eq_ignore_ascii_case("step"))
+            .map_or(n, |_| n[4..].trim())
+            .to_string()
+    };
+    let mut told: Vec<String> = Vec::new();
+    for (number, words) in &taken.tell {
+        let number = bare(number);
+        let Some(a) = at_work
+            .iter()
+            .find(|a| a.step.number.eq_ignore_ascii_case(&number))
+        else {
+            continue;
+        };
+        if ask.had.contains(&a.step.id) || told.contains(&a.step.number) {
+            continue;
+        }
+        let n = &a.step.number;
+        // Sent before the lines are written, so a turn that ends right after taking the words finds its line.
+        a.controls.tell_agent(&format!(
+            "(Jagnar: the owner's words for step {n}, passed on by the plan's judge while you work (the owner's own \
+             word: act on it from here without stopping the step, and change work you already did that goes against \
+             it): {words} If you are not working on step {n}, ignore this.)"
+        ));
+        db::timeline_add(
+            j.db,
+            j.plan_id,
+            run_id,
+            Some(a.step.id),
+            "judge",
+            TOLD_STEP_EVENT,
+            &format!("Told step {n}: {words}"),
+            &json!({"words": words, "lane": a.lane, "said": ask.said}),
+        )?;
+        add(
+            j.db,
+            j.plan_id,
+            run_id,
+            Some(a.step.id),
+            "event",
+            &format!("you told step {n}'s agent the owner's words while it worked: {words}"),
+            "",
+            &json!({"told_step": a.step.id, "words": words}),
+            "",
+            0.0,
+        )?;
+        told.push(n.clone());
+    }
+    if !taken.which.is_empty() {
+        db::timeline_add(
+            j.db,
+            j.plan_id,
+            run_id,
+            Some(step.id),
+            "judge",
+            ASKS_WHICH_EVENT,
+            &format!("The judge asks: {}", taken.which),
+            &json!({"which": taken.which, "said": ask.said}),
+        )?;
+        add(
+            j.db,
+            j.plan_id,
+            run_id,
+            Some(step.id),
+            "event",
+            &format!(
+                "you asked the owner which step their words are for: {}",
+                taken.which
+            ),
+            "",
+            &json!({"which": taken.which}),
+            "",
+            0.0,
+        )?;
+    }
+    Ok(told)
+}
+
+/// PLAN-JUDGE-CHAT step 2: a step's turn ended. When the judge told it the owner's words since its last reply line, the
+/// agent's reply, in short, is the next line ("Step N: <what it did>"), once. Answers whether a line was written.
+/// The caller asks only once the words were taken (none waiting in the step's controls).
+pub fn told_reply(
+    db: &Db,
+    plan_id: i64,
+    run_id: Option<&str>,
+    step: &Step,
+    reply: &str,
+) -> Res<bool> {
+    let last: Option<String> = db
+        .conn()
+        .query_row(
+            "SELECT event FROM v2_timeline WHERE plan_id = ?1 AND step_id = ?2 AND event IN (?3, ?4)
+             ORDER BY id DESC LIMIT 1",
+            params![plan_id, step.id, TOLD_STEP_EVENT, STEP_DID_EVENT],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if last.as_deref() != Some(TOLD_STEP_EVENT) {
+        return Ok(false);
+    }
+    let first = reply
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("(its reply had no words)");
+    let did = cut_line(first, DID_CHARS);
+    db::timeline_add(
+        db,
+        plan_id,
+        run_id,
+        Some(step.id),
+        "judge",
+        STEP_DID_EVENT,
+        &format!("Step {}: {did}", step.number),
+        &json!({"reply": checks_tail(reply)}),
+    )?;
+    add(
+        db,
+        plan_id,
+        run_id,
+        Some(step.id),
+        "event",
+        &format!(
+            "step {}'s agent answered the owner's words you passed on: {did}",
+            step.number
+        ),
+        "",
+        &json!({"told_reply": step.id}),
+        "",
+        0.0,
+    )?;
+    Ok(true)
+}
+
+/// The end of a reply kept with its line (the whole reply is in the step's session).
+fn checks_tail(reply: &str) -> String {
+    super::checks::tail(reply, 2000)
 }
 
 /// The last owner entry of the plan's judge log already learned from (step 51).

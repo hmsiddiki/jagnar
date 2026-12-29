@@ -3139,3 +3139,187 @@ fn the_reviews_model_is_the_owners_pick_else_sonnet_else_the_least_costly() {
     );
     assert_eq!(pick_review_model(None, &codex, &[]), "");
 }
+
+/// PLAN-JUDGE-CHAT step 2: the judge's answer to the owner's words, as `chat_apply` reads it.
+fn chat_answer(raw: Value) -> Asked {
+    Asked {
+        verdict: Verdict::Decided {
+            answer: "go on".into(),
+            why: String::new(),
+            rests_on: String::new(),
+        },
+        by: "m-big".into(),
+        cost: 0.0,
+        entry: 0,
+        still_open: Vec::new(),
+        raw,
+    }
+}
+
+fn plan_events(w: &World, name: &str) -> Vec<db::Event> {
+    db::timeline(&w.db, w.plan, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.event == name)
+        .collect()
+}
+
+/// PLAN-JUDGE-CHAT step 2: owner words about a step at work whose agent has not got them reach that step's live
+/// session through its controls; the judge log and the timeline say "Told step N: ...", and after the agent's next
+/// reply "Step N: <what it did>", once.
+#[test]
+fn the_judge_tells_the_step_at_work_the_owners_words_and_logs_its_reply() {
+    use crate::plan::turn::Controls;
+    let w = world();
+    let (one, two) = (step(&w, "1"), step(&w, "2"));
+    let j = judge(&w, "m-big");
+    let (c1, c2) = (Controls::default(), Controls::default());
+    let at_work = vec![
+        AtWork {
+            step: one.clone(),
+            lane: Some(1),
+            controls: &c1,
+        },
+        AtWork {
+            step: two.clone(),
+            lane: Some(2),
+            controls: &c2,
+        },
+    ];
+    chat_record(
+        &j,
+        Some("run-1"),
+        &one,
+        &["the fruit is a pear".into()],
+        false,
+    )
+    .unwrap();
+    let unread = chat_unread(&w.db, w.plan).unwrap();
+    let ask = chat_ask(&w.db, w.plan, &unread, &at_work).unwrap();
+    assert!(
+        ask.evidence.contains("Steps at work now"),
+        "{}",
+        ask.evidence
+    );
+    assert!(
+        ask.evidence.contains("step 2 (lane 2): The owner's fruit")
+            && ask.evidence.contains("has not got these words"),
+        "{}",
+        ask.evidence
+    );
+    let a = chat_answer(
+        json!({"verdict": "decided", "answer": "the fruit is a pear", "overturns": [],
+        "pass_on": "", "tell": [{"step": "2", "words": "write pear in fruit.txt, not apple"}], "which": ""}),
+    );
+    let taken = chat_apply(&j, Some("run-1"), &one, &ask, &a).unwrap();
+    assert_eq!(
+        taken.tell,
+        vec![(
+            "2".to_string(),
+            "write pear in fruit.txt, not apple".to_string()
+        )]
+    );
+    let told = tell_steps(&j, Some("run-1"), &one, &ask, &taken, &at_work).unwrap();
+    assert_eq!(told, vec!["2".to_string()]);
+    // Step 2's live session gets the words as they are; step 1's gets nothing.
+    let sent = c2.take_told();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(
+        sent[0].contains("write pear in fruit.txt, not apple") && sent[0].contains("step 2"),
+        "{}",
+        sent[0]
+    );
+    assert!(c1.take_told().is_empty());
+    let lines = plan_events(&w, TOLD_STEP_EVENT);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(
+        lines[0].reason,
+        "Told step 2: write pear in fruit.txt, not apple"
+    );
+    assert_eq!(lines[0].step_id, Some(two.id));
+    assert_eq!(lines[0].actor, "judge");
+    assert!(
+        log(&w.db, w.plan)
+            .unwrap()
+            .iter()
+            .any(|e| e.kind == "event" && e.data["told_step"] == json!(two.id)),
+        "the judge's own log has it"
+    );
+
+    // The agent's next reply: one short line, once.
+    assert!(!told_reply(&w.db, w.plan, Some("run-1"), &one, "Done.").unwrap());
+    assert!(
+        told_reply(
+            &w.db,
+            w.plan,
+            Some("run-1"),
+            &two,
+            "\nChanged fruit.txt to pear.\nThe tests pass."
+        )
+        .unwrap()
+    );
+    assert!(!told_reply(&w.db, w.plan, Some("run-1"), &two, "Done again.").unwrap());
+    let did = plan_events(&w, STEP_DID_EVENT);
+    assert_eq!(did.len(), 1, "{did:?}");
+    assert_eq!(did[0].reason, "Step 2: Changed fruit.txt to pear.");
+    assert_eq!(did[0].step_id, Some(two.id));
+}
+
+/// PLAN-JUDGE-CHAT step 2: words the step's agent already has are not sent again, a step not at work is told nothing,
+/// and when the judge cannot tell which step is meant it asks the owner back.
+#[test]
+fn the_judge_sends_nothing_twice_and_asks_back_when_it_cannot_tell_the_step() {
+    use crate::plan::turn::Controls;
+    let w = world();
+    let (one, two) = (step(&w, "1"), step(&w, "2"));
+    let j = judge(&w, "m-big");
+    let (c1, c2) = (Controls::default(), Controls::default());
+    let at_work = vec![
+        AtWork {
+            step: one.clone(),
+            lane: Some(1),
+            controls: &c1,
+        },
+        AtWork {
+            step: two.clone(),
+            lane: Some(2),
+            controls: &c2,
+        },
+    ];
+    chat_record(&j, Some("run-1"), &one, &["make it shorter".into()], true).unwrap();
+    let unread = chat_unread(&w.db, w.plan).unwrap();
+    let ask = chat_ask(&w.db, w.plan, &unread, &at_work).unwrap();
+    assert!(
+        ask.evidence
+            .contains("step 1 (lane 1): Two files; its agent already has"),
+        "{}",
+        ask.evidence
+    );
+    let a = chat_answer(
+        json!({"verdict": "decided", "answer": "shorter", "overturns": [], "pass_on": "",
+        "tell": [{"step": "1", "words": "make it shorter"}, {"step": "5", "words": "make it shorter"}],
+        "which": "Which step should be shorter: step 1 or step 2?"}),
+    );
+    let taken = chat_apply(&j, Some("run-1"), &one, &ask, &a).unwrap();
+    assert_eq!(
+        taken.which,
+        "Which step should be shorter: step 1 or step 2?"
+    );
+    let told = tell_steps(&j, Some("run-1"), &one, &ask, &taken, &at_work).unwrap();
+    assert!(told.is_empty(), "{told:?}");
+    assert!(c1.take_told().is_empty() && c2.take_told().is_empty());
+    assert!(plan_events(&w, TOLD_STEP_EVENT).is_empty());
+    let asks = plan_events(&w, ASKS_WHICH_EVENT);
+    assert_eq!(asks.len(), 1, "{asks:?}");
+    assert_eq!(
+        asks[0].reason,
+        "The judge asks: Which step should be shorter: step 1 or step 2?"
+    );
+    // A "which" outside a decided answer, or with nothing at work, takes nothing.
+    let none = chat_ask(&w.db, w.plan, &unread, &[]).unwrap();
+    assert!(
+        none.evidence.contains("no step is at work"),
+        "{}",
+        none.evidence
+    );
+}

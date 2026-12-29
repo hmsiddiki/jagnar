@@ -12,6 +12,7 @@ fn main() {
         jagnar_lib::run_mcp(
             args.get(2).map(String::as_str).unwrap_or("."),
             jagnar_lib::mcp_memory_args(&args),
+            jagnar_lib::mcp_session_arg(&args),
         );
         return;
     }

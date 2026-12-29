@@ -17,6 +17,7 @@ pub mod browser_hands;
 pub mod browser_mcp;
 pub mod chat_compact;
 pub mod chat_handover;
+pub mod chat_index;
 pub mod chat_limit_wait;
 pub mod checks;
 pub mod claude_models;
@@ -166,7 +167,7 @@ pub fn run_agent(args: &[String]) -> i32 {
 }
 
 /// Runs the code-index tools for an agent (see `mcp.rs`).
-pub fn run_mcp(folder: &str, memory: Option<(&str, &str)>) {
+pub fn run_mcp(folder: &str, memory: Option<(&str, &str)>, session: Option<&str>) {
     let root = std::path::Path::new(folder)
         .canonicalize()
         .unwrap_or_else(|_| PathBuf::from(folder));
@@ -175,6 +176,10 @@ pub fn run_mcp(folder: &str, memory: Option<(&str, &str)>) {
         && let Ok(db) = store::Db::open(std::path::Path::new(db_file))
     {
         server = server.with_memory(db, scope);
+        // Step 8 (PLAN-JUDGE-CHAT): the chat's session, for `chat_turns` (the turns of the session it continues from).
+        if let Some(id) = session {
+            server = server.with_session(id);
+        }
         // The memory database sits in the master's data folder: the chat reaches the screen through that master.
         if let Some(dir) = std::path::Path::new(db_file).parent() {
             server = server.with_master(dir);
@@ -196,6 +201,14 @@ pub fn mcp_memory_args(args: &[String]) -> Option<(&str, &str)> {
             .map(String::as_str)
     };
     Some((at("--memory")?, at("--scope")?))
+}
+
+/// `--mcp <folder> ... --session <id>`: the chat session the server was started for.
+pub fn mcp_session_arg(args: &[String]) -> Option<&str> {
+    args.iter()
+        .position(|a| a == "--session")
+        .and_then(|i| args.get(i + 1))
+        .map(String::as_str)
 }
 
 /// `jagnar --mcp-run <folder> --db <database> --run <run id> --step <step id> [--session <id>]`: runner v2's tools

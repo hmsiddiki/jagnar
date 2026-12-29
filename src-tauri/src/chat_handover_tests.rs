@@ -539,3 +539,278 @@ fn a_session_that_took_over_counts_from_its_first_call_in_the_middle_of_a_turn()
     assert_eq!(hub.writes().len(), 1);
     assert_eq!(not_now_at(&db, "long2"), 30_005);
 }
+
+// Step 8 (PLAN-JUDGE-CHAT): an index over the old chat and a tool to read its turns.
+
+/// A project with sessions `ids`, each going on from the one before it, and the project's folder.
+fn chain_of(ids: &[&str]) -> (Db, tempfile::TempDir, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(&dir.path().join("jagnar.db")).unwrap();
+    let project = crate::projects::add(&db, &dir.path().to_string_lossy()).unwrap();
+    for (i, id) in ids.iter().enumerate() {
+        db.conn()
+            .execute(
+                "INSERT INTO sessions (id, project_id, title, agent, model, mode, status, created_at, updated_at)
+                 VALUES (?1, ?2, 'Shop work', 'claude-code', 'm', 'default', 'idle', 1, 1)",
+                params![id, project.id],
+            )
+            .unwrap();
+        if i > 0 {
+            agent::link(&db, id, ids[i - 1]).unwrap();
+        }
+    }
+    (db, dir, project.path)
+}
+
+fn owner(db: &Db, id: &str, text: &str) {
+    agent::append_event(
+        db,
+        id,
+        &json!({"type": "jagnar_user", "text": text}).to_string(),
+    );
+}
+
+fn agent_line(db: &Db, id: &str, line: Value) {
+    agent::append_event(db, id, &line.to_string());
+}
+
+fn tool(name: &str, input: Value) -> Value {
+    json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t", "name": name, "input": input}]}})
+}
+
+fn result(text: &str) -> Value {
+    json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t", "content": text}]}})
+}
+
+const CORRECTION: &str =
+    "No, don't add steps to PLAN.md. I told you twice: keep prices in cents, never as floats.";
+
+#[test]
+fn the_chat_index_lists_each_owner_turn_with_its_files_and_lifts_a_correction_word_for_word() {
+    let (db, _dir, root) = chain_of(&["s0"]);
+    owner(&db, "s0", "Build the cart page");
+    agent_line(
+        &db,
+        "s0",
+        tool("Read", json!({"file_path": format!("{root}/src/shop.rs")})),
+    );
+    agent_line(&db, "s0", result("fn shop() {}"));
+    agent_line(
+        &db,
+        "s0",
+        tool("Edit", json!({"file_path": format!("{root}/src/cart.rs")})),
+    );
+    agent_line(
+        &db,
+        "s0",
+        said("The cart page is built; totals use floats."),
+    );
+    owner(&db, "s0", CORRECTION);
+    agent_line(
+        &db,
+        "s0",
+        tool(
+            "Write",
+            json!({"file_path": format!("{root}/src/price.rs")}),
+        ),
+    );
+    agent_line(&db, "s0", said("Prices are now kept in cents."));
+    // The handover request and the note are Jagnar's lines, not an owner turn.
+    owner(&db, "s0", &request(160_000));
+    agent_line(&db, "s0", said(NOTE));
+
+    let turns = crate::chat_index::turns(&db, "s0");
+    assert_eq!(turns.len(), 2, "{turns:?}");
+    assert_eq!(turns[0].changed, vec!["src/cart.rs"]);
+    assert_eq!(turns[0].read, vec!["src/shop.rs"]);
+    assert_eq!(turns[1].changed, vec!["src/price.rs"]);
+
+    let index = crate::chat_index::index_of(&db, "s0");
+    assert!(
+        index.index.contains("1. Build the cart page"),
+        "{}",
+        index.index
+    );
+    assert!(index.index.contains("src/cart.rs"), "{}", index.index);
+    assert!(
+        index.index.contains("The cart page is built"),
+        "{}",
+        index.index
+    );
+    assert!(
+        index.index.contains("2. No, don't add steps"),
+        "{}",
+        index.index
+    );
+    assert!(index.index.contains("src/price.rs"), "{}", index.index);
+    assert!(
+        index.index.contains("chat_turns"),
+        "how to read a turn: {}",
+        index.index
+    );
+    // Word for word, with its turn.
+    assert!(
+        index.lifted.contains(&format!("Turn 2: {CORRECTION}")),
+        "{}",
+        index.lifted
+    );
+    assert!(
+        index.lifted.contains("Turn 1: Build the cart page"),
+        "{}",
+        index.lifted
+    );
+    assert!(!index.lifted.contains("Handover"), "{}", index.lifted);
+}
+
+#[test]
+fn the_chat_turns_tool_reads_exactly_the_asked_turns_and_follows_continues_from() {
+    let (db, dir, root) = chain_of(&["s0", "s1", "s2"]);
+    owner(&db, "s0", "turn one words");
+    agent_line(&db, "s0", said("reply one"));
+    owner(&db, "s0", "turn two words");
+    agent_line(
+        &db,
+        "s0",
+        tool("Bash", json!({"command": "cargo test cart"})),
+    );
+    agent_line(&db, "s0", result("test result: ok. 3 passed"));
+    agent_line(&db, "s0", said("reply two"));
+    owner(
+        &db,
+        "s1",
+        &resume_prompt(NOTE, "turn two words", 160_000, ""),
+    );
+    agent_line(&db, "s1", said("going on from the note"));
+    owner(&db, "s1", "turn three words");
+    agent_line(
+        &db,
+        "s1",
+        tool("Edit", json!({"file_path": format!("{root}/src/cart.rs")})),
+    );
+    agent_line(&db, "s1", said("reply three"));
+    owner(&db, "s1", "turn four words");
+    agent_line(&db, "s1", said("reply four"));
+    owner(&db, "s2", "the new session's own words");
+
+    // The index at the s1 -> s2 handover numbers the whole chain.
+    let index = crate::chat_index::index_of(&db, "s1");
+    assert!(
+        index.index.contains("4. turn four words"),
+        "{}",
+        index.index
+    );
+    assert!(
+        index.lifted.contains("Turn 1: turn one words"),
+        "{}",
+        index.lifted
+    );
+
+    let read = crate::chat_index::read(&db, "s2", 2, 3).unwrap();
+    for want in [
+        "Turn 2",
+        "turn two words",
+        "cargo test cart",
+        "3 passed",
+        "reply two",
+        "going on from the note",
+        "Turn 3",
+        "turn three words",
+        "src/cart.rs",
+        "reply three",
+    ] {
+        assert!(read.contains(want), "{want}: {read}");
+    }
+    for not in [
+        "turn one words",
+        "reply one",
+        "turn four words",
+        "the new session's own words",
+    ] {
+        assert!(!read.contains(not), "{not}: {read}");
+    }
+    // Past the end, and a chat that continues from nothing.
+    assert!(
+        crate::chat_index::read(&db, "s2", 9, 12)
+            .unwrap_err()
+            .contains("4 turns")
+    );
+    assert!(crate::chat_index::read(&db, "s0", 1, 1).is_err());
+
+    // The jagnar MCP server offers it to the session it was started for.
+    let mut server = crate::mcp::Server::new(dir.path())
+        .with_memory(db.clone(), "p1")
+        .with_session("s2");
+    let names: Vec<String> = crate::mcp::Tools::list(&server)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert!(names.contains(&"chat_turns".to_string()));
+    let out = server
+        .call("chat_turns", &json!({"from": 3, "to": 3}))
+        .unwrap();
+    assert!(
+        out.contains("turn three words") && !out.contains("turn two words"),
+        "{out}"
+    );
+    let bare = crate::mcp::Server::new(dir.path()).with_memory(db, "p1");
+    assert!(
+        !crate::mcp::Tools::list(&bare)
+            .to_string()
+            .contains("chat_turns")
+    );
+}
+
+#[test]
+fn the_chat_index_and_turn_reads_stay_bounded() {
+    let (db, _dir, root) = chain_of(&["s0", "s1"]);
+    let big = "x".repeat(50_000);
+    for n in 0..400 {
+        owner(
+            &db,
+            "s0",
+            &format!("please do job {n} {}", "and more words ".repeat(30)),
+        );
+        agent_line(
+            &db,
+            "s0",
+            tool("Edit", json!({"file_path": format!("{root}/src/f{n}.rs")})),
+        );
+        agent_line(&db, "s0", result(&big));
+        agent_line(&db, "s0", said(&big));
+    }
+    owner(&db, "s0", CORRECTION);
+    owner(&db, "s0", &big);
+    let index = crate::chat_index::index_of(&db, "s0");
+    assert!(
+        index.index.chars().count() <= crate::chat_index::INDEX_MAX,
+        "{}",
+        index.index.len()
+    );
+    assert!(
+        index.lifted.chars().count() <= crate::chat_index::LIFT_MAX,
+        "{}",
+        index.lifted.len()
+    );
+    // A short correction is never cut, however long the chat; a pasted wall is.
+    assert!(
+        index.lifted.contains(&format!("Turn 401: {CORRECTION}")),
+        "{}",
+        index.lifted
+    );
+    assert!(index.lifted.contains("Turn 402: xxx"), "{}", index.lifted);
+    assert!(!index.lifted.contains(&big));
+
+    let read = crate::chat_index::read(&db, "s1", 1, 400).unwrap();
+    assert!(
+        read.chars().count() <= crate::chat_index::READ_MAX + 200,
+        "{}",
+        read.len()
+    );
+    assert!(
+        read.contains("Turn 1") && !read.contains("Turn 40\n"),
+        "{read}"
+    );
+    assert!(read.contains("ask for"), "says how to go on: {read}");
+}

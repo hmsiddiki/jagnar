@@ -184,6 +184,11 @@ impl Controls {
         self.asks().direct.pop_front()
     }
 
+    /// Words for the agent not taken by a turn yet.
+    pub fn told_waiting(&self) -> usize {
+        self.asks().direct.len()
+    }
+
     /// Tests: the words waiting for the agent as they are, taken.
     #[cfg(test)]
     pub fn take_told(&self) -> Vec<String> {

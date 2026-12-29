@@ -107,7 +107,7 @@ pub struct Hint<'a> {
 }
 
 /// The tools whose answers are Jagnar's own words or code read through its index: the plan run's tools (`jagnar-run`)
-/// and the code index (`read_lines`, `outline`, `find_symbol`, `index_get`, `project_map`).
+/// and the code index (`read_lines`, `outline`, `find_symbol`, `index_get`, `project_map`) and the earlier chat's turns (`chat_turns`).
 pub fn is_own_words(tool: &str) -> bool {
     let t = tool.to_ascii_lowercase();
     t.contains("jagnar-run__")
@@ -117,6 +117,7 @@ pub fn is_own_words(tool: &str) -> bool {
             "find_symbol",
             "index_get",
             "project_map",
+            "chat_turns",
         ]
         .iter()
         .any(|n| t == *n || t.ends_with(&format!("__{n}")))
