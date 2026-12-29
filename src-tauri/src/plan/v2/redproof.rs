@@ -308,11 +308,17 @@ fn put_back(copy: &Path, changes: &[Changed], before: Before) -> Result<(), Stri
     Ok(())
 }
 
-fn run(dir: &Path, command: &str, env: &Env, extra: &[(String, String)]) -> (bool, String) {
+/// One run of the test command: whether it passed, its output, and whether it finished at all (it could not start,
+/// or it timed out: no verdict either way).
+fn run(dir: &Path, command: &str, env: &Env, extra: &[(String, String)]) -> (bool, String, bool) {
     let vars: Vec<(String, String)> = env.vars.iter().chain(extra).cloned().collect();
     match crate::checks::run_with_env(dir, command, env.timeout, &vars) {
-        Ok(r) => (r.ok && !r.timed_out, hide(&r.output, &env.vars)),
-        Err(e) => (false, format!("could not run `{command}`: {e}")),
+        Ok(r) => (
+            r.ok && !r.timed_out,
+            hide(&r.output, &env.vars),
+            !r.timed_out,
+        ),
+        Err(e) => (false, format!("could not run `{command}`: {e}"), false),
     }
 }
 
@@ -379,8 +385,17 @@ pub fn prove(env: &Env, changes: &[Changed], before: Before, command: &str) -> R
     } else {
         Vec::new()
     };
-    let (before_ok, before_out) = run(&copy, command, env, &extra);
-    let (now_ok, now_out) = run(&env.root, command, env, &[]);
+    let (before_ok, before_out, finished) = run(&copy, command, env, &extra);
+    // A run that could not start or timed out says nothing about the old code: never counted as red.
+    if !finished {
+        let mut p = RedProof::new(
+            "not_run",
+            "the tests on the code from before the step did not finish (could not start or timed out)",
+        );
+        p.before_tail = tail(&before_out, 2000);
+        return p;
+    }
+    let (now_ok, now_out, _) = run(&env.root, command, env, &[]);
     let (b, n) = (per_test(&before_out), per_test(&now_out));
     let mut proof = RedProof::new("proved", "");
     proof.before_tail = tail(&before_out, 2000);
@@ -640,6 +655,19 @@ mod tests {
             fs::read_to_string(shared.path().join("built.log")).unwrap(),
             "4\n"
         );
+    }
+
+    /// The old code's run that could not start or did not finish is no red: not run, never proved (the full test
+    /// run 2026-12-30 saw "proved" for a test that passes both ways when the old run could not start under load).
+    #[test]
+    fn an_old_run_that_did_not_finish_is_not_run_not_proved() {
+        let test = "echo 'test cart::always_true ... ok'\n";
+        let (dir, changes) = project("TOTAL=3\n", "TOTAL=4\n", test);
+        let mut env = Env::new(dir.path());
+        env.timeout = std::time::Duration::from_millis(300);
+        let p = prove(&env, &changes, &old_code, &format!("sleep 3; {RUNNER}"));
+        assert_eq!(p.status, "not_run", "{p:?}");
+        assert!(p.reason.contains("did not finish"), "{}", p.reason);
     }
 
     #[test]
