@@ -22,8 +22,7 @@
   import Shrink from "@lucide/svelte/icons/shrink";
   import ChevronDown from "@lucide/svelte/icons/chevron-down";
   import Check from "@lucide/svelte/icons/check";
-  import Eye from "@lucide/svelte/icons/eye";
-  import { LIVE_NOTICE, liveLines, liveStatus } from "$lib/stores/liveMode";
+  import { LIVE_NOTICE } from "$lib/stores/liveEyes";
   import { voice } from "$lib/stores/voice.svelte";
   import { followWords } from "$lib/voiceFollow";
   import { runner } from "$lib/stores/runner.svelte";
@@ -69,15 +68,8 @@
       ? run?.current
         ? `Plan run: ${run.current}`
         : "A plan is running"
-      : liveStatus(voice.live) || (mode === "idle" && followWords(voice.chatFollow)) || (WORDS[mode] ?? mode),
+      : (mode === "idle" && followWords(voice.chatFollow)) || (WORDS[mode] ?? mode),
   );
-  /** Live mode (PLAN-LIVE-MODE step 6): the button starts or stops it; the red dot shows while it watches. */
-  let liveOn = $derived(voice.live.state !== "off");
-  async function toggleLive(): Promise<void> {
-    if (liveOn) await voice.stopLive().catch((e) => (error = String(e)));
-    else await voice.startLive();
-  }
-
   let size = $derived(layer.size);
   // Docked covers the console below its own bar (its tabs and buttons stay in reach).
   let dockH = $derived(Math.max(160, (consoleHeight || 290) - 34));
@@ -204,7 +196,7 @@
         {thinking}
         dim={mode === "off" || mode === "muted"}
         {status}
-        lines={liveLines(voice.lines, voice.live)}
+        lines={voice.lines}
         {run}
         talker={voice.talkerNow}
         showTasks={size === "full"}
@@ -222,20 +214,6 @@
         {/snippet}
       </AssistantStage>
       <div class="tools" bind:offsetWidth={toolsW}>
-        <button
-          type="button"
-          class={iconOnly ? "icon live" : "text live"}
-          class:on={liveOn}
-          title={liveOn
-            ? "Stop live mode (it stops hearing you and watching your screen)"
-            : "Live mode: talk while Jagnar watches your screen (Google Gemini Live)"}
-          aria-label={liveOn ? "Stop live mode" : "Start live mode"}
-          aria-pressed={liveOn}
-          onclick={toggleLive}
-        >
-          {#if voice.live.state === "watching" && !voice.live.paused}<span class="dot" aria-hidden="true"
-            ></span>{:else}<Eye size={13} />{/if}{#if !iconOnly}{liveOn ? "Stop live" : "Live"}{/if}
-        </button>
         <div class="size-menu" bind:this={menuEl}>
           <button
             type="button"
@@ -317,16 +295,15 @@
         </button>
       </div>
     {/if}
-    {#if voice.liveNoticeAsk}
-      <div class="live-notice" role="dialog" aria-label="Live mode notice" transition:fade={{ duration: 140 }}>
+    {#if voice.liveNotice}
+      <div class="live-notice" role="dialog" aria-label="Gemini Live notice" transition:fade={{ duration: 140 }}>
         <p>{LIVE_NOTICE}</p>
         <div class="row">
-          <button type="button" class="text" onclick={() => voice.declineLive()}>Not now</button>
-          <button type="button" class="text" onclick={() => voice.startLive(true)}>Start live mode</button>
+          <button type="button" class="text" onclick={() => voice.closeLiveNotice()}>OK</button>
         </div>
       </div>
     {/if}
-    {#if error || voice.liveError}<span class="error">{error || voice.liveError}</span>{/if}
+    {#if error}<span class="error">{error}</span>{/if}
   </div>
 {/if}
 
@@ -539,26 +516,6 @@
 
   .menu .note {
     color: #8fa6b3;
-  }
-
-  button.live.on {
-    border-color: rgba(248, 113, 113, 0.8);
-    color: #fca5a5;
-  }
-
-  .dot {
-    width: 9px;
-    height: 9px;
-    border-radius: 50%;
-    background: #ef4444;
-    box-shadow: 0 0 6px #ef4444;
-    animation: live-pulse 1.6s ease-in-out infinite;
-  }
-
-  @keyframes live-pulse {
-    50% {
-      opacity: 0.45;
-    }
   }
 
   .live-notice {

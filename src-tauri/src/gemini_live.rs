@@ -1,7 +1,6 @@
-//! Live mode (docs/PLAN-LIVE-MODE.md): one open Gemini Live session (BidiGenerateContent over a WebSocket) that hears
-//! the mic, sees screen frames and answers with speech and tool calls. This file is the session itself: the messages
-//! it sends and reads, and a thread that keeps the connection (next key on a refused key, reconnect with the
-//! resumption handle on goAway or a dropped link).
+//! Gemini Live (BidiGenerateContent over a WebSocket): the session screen jobs see through (`Eyes`, PLAN-LIVE-MODE D).
+//! This file is the session itself: the messages it sends and reads, and a thread that keeps the connection (next key
+//! on a refused key, reconnect with the resumption handle on goAway or a dropped link).
 
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -691,38 +690,8 @@ fn connection_sending(
     }
 }
 
-/// How often the screen is looked at while live.
-pub const FRAME_EVERY: Duration = Duration::from_secs(1);
-/// A frame is sent at least this often, changed or not, so the model is never blind for long.
-pub const KEEP_FRESH: Duration = Duration::from_secs(10);
 /// The longest side of a frame sent (Gemini reads frames at low resolution anyway).
 pub const FRAME_SIDE: u32 = 1024;
-
-/// Decides which screen pictures go to the session: the first, any that changed since the last one sent, and one
-/// every KEEP_FRESH.
-#[derive(Default)]
-pub struct FrameGate {
-    last: Option<crate::screen::Frame>,
-    sent_at: Option<Instant>,
-}
-
-impl FrameGate {
-    /// Whether this picture (its thumbnail) is sent; when it is, it becomes the one later pictures are compared with.
-    pub fn take(&mut self, frame: crate::screen::Frame, now: Instant) -> bool {
-        let send = match (&self.last, self.sent_at) {
-            (Some(last), Some(at)) => {
-                now.duration_since(at) >= KEEP_FRESH
-                    || crate::screen::changed_area(last, &frame).is_some()
-            }
-            _ => true,
-        };
-        if send {
-            self.last = Some(frame);
-            self.sent_at = Some(now);
-        }
-        send
-    }
-}
 
 /// A PNG (base64) as a JPEG (base64) with its longest side at most `side`.
 pub fn png_to_jpeg(png_b64: &str, side: u32) -> Result<String, String> {
@@ -893,34 +862,6 @@ pub fn screen_png() -> Result<String, String> {
             .cloned()
             .unwrap_or_else(|| "no screen picture".into())
     })
-}
-
-/// Sends screen frames into the session until it ends: one look every FRAME_EVERY, sent when the gate lets it
-/// through, none while `paused`. `shoot` gives a PNG in base64 (screen_png, or a test's pictures).
-pub fn feed_frames(
-    session: Session,
-    paused: Arc<AtomicBool>,
-    shoot: impl Fn() -> Result<String, String> + Send + 'static,
-    every: Duration,
-) -> std::thread::JoinHandle<()> {
-    std::thread::Builder::new()
-        .name("live-frames".into())
-        .spawn(move || {
-            let mut gate = FrameGate::default();
-            while session.running() {
-                if !paused.load(Ordering::SeqCst)
-                    && let Ok(png) = shoot()
-                    && crate::screen::Frame::of_png(&png)
-                        .is_ok_and(|f| gate.take(f, Instant::now()))
-                    && let Ok(jpeg) = png_to_jpeg(&png, FRAME_SIDE)
-                    && !session.send(Out::Frame(jpeg))
-                {
-                    return;
-                }
-                std::thread::sleep(every);
-            }
-        })
-        .expect("live frames thread")
 }
 
 #[cfg(test)]

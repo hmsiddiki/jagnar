@@ -9,7 +9,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { callThisPc, onThisPcLinkEnd } from "$lib/remote";
 import { plainGate } from "$lib/gate";
-import { LIVE_NOTICE_KEY, LIVE_OFF, liveEvent, type Live } from "./liveMode";
+import { keepLiveNoticeSeen, liveEyes, liveNoticeSeen } from "./liveEyes";
 import { KeepListening, type KeepSwitch, type StayBy } from "$lib/voiceKeepListening";
 import { freeDecide } from "./brain.svelte";
 import { moodLine, personalityLines, type Personality } from "$lib/voiceMood";
@@ -854,19 +854,12 @@ export type TalkLine = { who: "you" | "jagnar"; text: string; at: number };
 export const TALK_LINES_KEPT = 200;
 
 /**
- * The lines with one more: empty text and a repeat of the last line are left out (`repeats` keeps a repeat: live mode's
- * lines are each a turn of their own, a second "yes" is a second answer); only the newest are kept.
+ * The lines with one more: empty text and a repeat of the last line are left out; only the newest are kept.
  */
-export function withLine(
-  lines: TalkLine[],
-  who: TalkLine["who"],
-  text: string,
-  at = Date.now(),
-  repeats = false,
-): TalkLine[] {
+export function withLine(lines: TalkLine[], who: TalkLine["who"], text: string, at = Date.now()): TalkLine[] {
   const t = text.trim();
   const last = lines[lines.length - 1];
-  if (!t || (!repeats && last && last.who === who && last.text === t)) return lines;
+  if (!t || (last && last.who === who && last.text === t)) return lines;
   return [...lines, { who, text: t, at }].slice(-TALK_LINES_KEPT);
 }
 
@@ -910,12 +903,8 @@ class Voice {
   checkOffer = $state<{ mic: string; speaker: string } | null>(null);
   /** The live watch: something it fixed by itself, or something to ask about (the microphone set too loud). */
   watchNote = $state<{ issue: string; say: string; changeDb?: number } | null>(null);
-  /** Live mode (docs/PLAN-LIVE-MODE.md): Gemini Live hearing the user and watching the screen while it is on. */
-  live = $state<Live>({ ...LIVE_OFF });
-  /** The one-time notice is waiting for the user's yes before the first start. */
-  liveNoticeAsk = $state(false);
-  /** Why the last start did not go ("" when it did). */
-  liveError = $state("");
+  /** PLAN-LIVE-MODE step 14: the one-time notice that Google sees the screen during screen jobs is up. */
+  liveNotice = $state(false);
   private following = false;
   private handlers = new Set<(e: VoiceEvent) => void>();
   /** This window leads the event being handled: only the lead speaks, logs and hands a stuck job on; the other
@@ -933,7 +922,6 @@ class Voice {
       const st = await callThisPc<VoiceStatus>("voice_follow", { onEvent: channel, main: isMainWindow() });
       this.status = st;
       this.state = st.state;
-      void this.liveRefresh();
       void onThisPcLinkEnd(() => {
         // The master started again: follow the new one.
         this.following = false;
@@ -955,11 +943,6 @@ class Voice {
     // An event without the mark (an older core) is led by every window, as before.
     this.#lead = e.lead !== false;
     const lead = this.#lead;
-    if (typeof e.ev === "string" && e.ev.startsWith("live")) {
-      const r = liveEvent(this.live, e as Record<string, unknown>);
-      this.live = r.live;
-      for (const l of r.lines) this.lines = withLine(this.lines, l.who, l.text, Date.now(), true);
-    }
     switch (e.ev) {
       case "setup":
         this.state = "setup";
@@ -1159,77 +1142,6 @@ class Voice {
         break;
     }
     for (const fn of this.handlers) fn(e);
-  }
-
-  /** Whether the one-time live notice was already said yes to. */
-  liveNoticeSeen(): boolean {
-    try {
-      return localStorage.getItem(LIVE_NOTICE_KEY) === "1";
-    } catch {
-      return false;
-    }
-  }
-
-  /**
-   * Starts live mode. The first time the notice is shown instead (liveNoticeAsk); the notice's yes calls this again
-   * with agreed. Gives back whether it started.
-   */
-  async startLive(agreed = false): Promise<boolean> {
-    if (agreed) {
-      try {
-        localStorage.setItem(LIVE_NOTICE_KEY, "1");
-      } catch {
-        // No storage: asked again next time.
-      }
-    }
-    if (!agreed && !this.liveNoticeSeen()) {
-      this.liveNoticeAsk = true;
-      return false;
-    }
-    this.liveNoticeAsk = false;
-    this.liveError = "";
-    this.live = { ...LIVE_OFF, state: "connecting" };
-    try {
-      const { liveVoice, liveModel } = appSettings.value;
-      await callThisPc("live_start", { voice: liveVoice ?? "", model: liveModel ?? "" });
-      return true;
-    } catch (e) {
-      this.live = { ...LIVE_OFF };
-      this.liveError = plainGate(String(e));
-      return false;
-    }
-  }
-
-  /** The notice's no: nothing starts. */
-  declineLive(): void {
-    this.liveNoticeAsk = false;
-  }
-
-  async stopLive(): Promise<void> {
-    this.liveNoticeAsk = false;
-    try {
-      await callThisPc("live_stop", {});
-    } finally {
-      // The core's "off" event follows; the window does not wait for it.
-      this.live = { ...LIVE_OFF };
-    }
-  }
-
-  /** Pauses (on) or resumes the screen frames; hearing goes on. */
-  async pauseLive(on: boolean): Promise<void> {
-    const st = await callThisPc<{ on: boolean; paused: boolean }>("live_pause", { on });
-    this.live = { ...this.live, paused: !!st?.paused };
-  }
-
-  /** The core's live state (a window opened while live mode runs). */
-  async liveRefresh(): Promise<void> {
-    try {
-      const st = await callThisPc<{ on: boolean; paused: boolean }>("live_state", {});
-      if (st?.on) this.live = { ...this.live, state: "watching", paused: !!st.paused };
-      else if (this.live.state !== "off") this.live = { ...LIVE_OFF };
-    } catch {
-      // No master yet.
-    }
   }
 
   async refresh(): Promise<void> {
@@ -1939,15 +1851,41 @@ class Voice {
   }
 
   /** V3: starts a job on the screen (look, act, look until the goal is met), in the user's speaking language. */
-  doOnScreen(goal: string, skill = "", reader = this.status?.settings.screen_reader ?? ""): Promise<ScreenJob> {
-    return callThisPc<ScreenJob>("voice_do", {
+  async doOnScreen(goal: string, skill = "", reader = this.status?.settings.screen_reader ?? ""): Promise<ScreenJob> {
+    const read = screenReaderArgs(reader, this.have.models);
+    // PLAN-LIVE-MODE step 14: Gemini Live as the job's eyes. The key is asked each time: one added since counts.
+    const on = appSettings.value.screenLiveEyes !== false;
+    const key =
+      on &&
+      read.via === "auto" &&
+      (await callThisPc<boolean>("model_key_has", { endpoint: "gemini" }).catch(() => false)) === true;
+    const live = liveEyes(on, key, read.via);
+    const job = await callThisPc<ScreenJob>("voice_do", {
       goal,
       skill,
       language: this.languageName(),
-      ...screenReaderArgs(reader, this.have.models),
+      ...read,
+      ...(live ? { live: true } : {}),
       // PLAN-VOICE-HANDS 8: read by the voice's own side with the paid agent as worker: a stuck job is handed over.
       handoff: screenHandOff(reader, this.seat()),
-    }).then((j) => (this.doing = j));
+    });
+    if (live) this.#tellLiveNotice();
+    return (this.doing = job);
+  }
+
+  /** A free Gemini key: said once, with the first screen job Gemini Live sees. */
+  #tellLiveNotice(): void {
+    const paid = appSettings.value.brain.providers.find((p) => p.id === "gemini")?.plan === "paid";
+    if (paid || liveNoticeSeen()) return;
+    this.liveNotice = true;
+    // The notice is on the face: shown when hidden.
+    this.viewAsk = { view: "show", at: Date.now() };
+  }
+
+  /** The notice was read: not shown again. */
+  closeLiveNotice(): void {
+    keepLiveNoticeSeen();
+    this.liveNotice = false;
   }
 
   /** When the paid agent last hit its usage limit (ms; 0 = not lately), told by the chat. */

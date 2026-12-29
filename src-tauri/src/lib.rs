@@ -50,8 +50,6 @@ pub mod linux_access;
 #[cfg(any(target_os = "linux", test))]
 pub mod linux_fonts;
 pub mod live;
-pub mod live_mode;
-pub mod live_tools;
 pub mod llm;
 pub mod local_agent;
 pub mod local_servers;

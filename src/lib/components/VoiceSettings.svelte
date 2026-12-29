@@ -45,8 +45,6 @@
   import { paidAgent } from "$lib/agents/providers";
   import { automaticWords, paidModelChoices, reviewOffWarning } from "$lib/agents/paidVoice";
   import { PERSONALITIES, type Personality } from "$lib/voiceMood";
-  /** Gemini Live voices for live mode. */
-  const LIVE_VOICES = ["Kore", "Puck", "Charon", "Fenrir", "Aoede", "Leda", "Orus", "Zephyr"];
 
   // Teach it my voice: the user says "Hey Jagnar" five times (close, and from where they sit); how the listener writes
   // each one is kept, so their own way of saying the name wakes it.
@@ -519,35 +517,23 @@
           onchange={(e) => void settings.set("readReminders", e.currentTarget.checked)}
         />
       </label>
-      <div class="row">
-        <span>
-          <strong>Live mode voice</strong>
-          <span class="muted"
-            >Live mode (the Live button on the face, or say "watch my screen") works through Google Gemini Live with
-            your free Google AI Studio key; it hears you and sees your screen only while it is on. Jagnar's own voice
-            says its answers, as everywhere else; a Gemini voice answers a little sooner, in a different voice.</span
-          >
-        </span>
-        <select
-          value={settings.value.liveVoice ?? ""}
-          onchange={(e) => void settings.set("liveVoice", e.currentTarget.value)}
-        >
-          <option value="">Jagnar's own voice</option>
-          {#each LIVE_VOICES as v (v)}<option value={v}>Gemini voice: {v}</option>{/each}
-        </select>
-      </div>
-      <label class="row">
-        <span>
-          <strong>Live mode model</strong>
-          <span class="muted">Empty: Jagnar's default Gemini Live model.</span>
-        </span>
-        <input
-          type="text"
-          placeholder="gemini-4-live"
-          value={settings.value.liveModel ?? ""}
-          onchange={(e) => void settings.set("liveModel", e.currentTarget.value.trim())}
-        />
-      </label>
+      {#if thinkers?.geminiKey}
+        <label class="row check">
+          <span>
+            <strong>Screen jobs see through Gemini Live</strong>
+            <span class="muted"
+              >With your Google AI Studio key, a job on the screen keeps one Gemini Live session as its eyes while it
+              runs, so the next act comes back sooner; nothing is sent between jobs. Used while the screen reader is on
+              Automatic. Off: a screenshot is sent for each step.</span
+            >
+          </span>
+          <input
+            type="checkbox"
+            checked={settings.value.screenLiveEyes !== false}
+            onchange={(e) => void settings.set("screenLiveEyes", e.currentTarget.checked)}
+          />
+        </label>
+      {/if}
       <label class="row check">
         <span>
           <strong>Decide simple things on this computer</strong>

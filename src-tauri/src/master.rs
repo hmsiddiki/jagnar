@@ -1852,10 +1852,6 @@ impl Master {
             c if c.starts_with("voice_") || c.starts_with("web_") => {
                 self.voice_cmd(c, args, stream)
             }
-            // Live mode (PLAN-LIVE-MODE) is answered with the voice's commands.
-            "live_start" | "live_stop" | "live_state" | "live_pause" => {
-                self.voice_cmd(cmd, args, stream)
-            }
             // A chat's sign_in act is done by the voice's sign-in code.
             "screen_sign_in" | "screen_fill_card" => self.voice_cmd(cmd, args, stream),
             // Stage V: the screen helper in the signed-in session links here (screen_helper.rs).
@@ -2805,31 +2801,6 @@ impl Master {
                     Box::new(|_| {}),
                 )
             }
-            // Live mode (docs/PLAN-LIVE-MODE.md): a Gemini Live session that hears the user, sees the screen and
-            // acts through live_tools; optional "voice" and "model".
-            "live_start" => {
-                let (voice, dir, db) = (self.voice.clone(), self.dir.clone(), self.db.clone());
-                let job: crate::live_mode::JobFn = Arc::new(move |goal, ended| {
-                    let thinker = crate::screen_loop::Thinker::from_args(&json!({}))?;
-                    screen_job_with(&voice, &dir, &db, goal, "", thinker, None, false, ended)
-                });
-                crate::live_mode::start(
-                    crate::live_mode::Parts {
-                        voice: self.voice.clone(),
-                        url: crate::gemini_live::LIVE_URL.to_string(),
-                        keys: crate::model_keys::keys("gemini"),
-                        screen: Box::new(crate::screen::run),
-                        shoot: Box::new(crate::gemini_live::screen_png),
-                        job,
-                        frame_every: crate::gemini_live::FRAME_EVERY,
-                    },
-                    &s(args, "voice"),
-                    &s(args, "model"),
-                )
-            }
-            "live_stop" => Ok(json!({"stopped": crate::live_mode::stop()})),
-            "live_state" => Ok(crate::live_mode::state()),
-            "live_pause" => Ok(crate::live_mode::pause(b(args, "on"))),
             "voice_do_stop" => Ok(json!({"stopped": crate::screen_loop::stop()})),
             "voice_do_answer" => Ok(json!({"taken": crate::screen_loop::answer(b(args, "yes"), args["me"].as_bool())})),
             // Voice hands step 6: the owner's words while a job waits for a one-time code go here, never to a model.
@@ -5185,7 +5156,7 @@ pub fn stop_service_because(dir: &Path, why: &str) -> bool {
     false
 }
 
-/// A screen job (V3) with the voice's mouth and the windows' events (Master::screen_job, and live mode's do_on_screen).
+/// A screen job (V3) with the voice's mouth and the windows' events (Master::screen_job).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn screen_job_with(
     voice: &Arc<crate::voice::Voice>,
@@ -5821,32 +5792,6 @@ mod tests {
         let bare = call(&m, "voice_see", json!({"maxSide": 0, "windowsDeep": 0})).unwrap();
         assert_eq!(bare["screens"][0]["png"], "");
         assert_eq!(bare["elements"].as_array().unwrap().len(), 0);
-    }
-
-    /// Live mode's commands reach the master through dispatch (the Mac test build 2026-12-24 said "does not know the
-    /// command live_start": only voice_* names went to voice_cmd).
-    #[test]
-    fn live_mode_commands_are_answered_through_dispatch() {
-        let data = tempfile::tempdir().unwrap();
-        mark_app_data(data.path());
-        let m = Master::open(data.path()).unwrap();
-        assert_eq!(
-            call(&m, "live_state", json!({})).unwrap(),
-            json!({"on": false, "paused": false})
-        );
-        assert_eq!(
-            call(&m, "live_stop", json!({})).unwrap(),
-            json!({"stopped": false})
-        );
-        assert_eq!(
-            call(&m, "live_pause", json!({"on": true})).unwrap(),
-            json!({"on": false, "paused": false})
-        );
-        // Without a Gemini key live_start says so (never "does not know the command").
-        if crate::model_keys::keys("gemini").is_empty() {
-            let e = call(&m, "live_start", json!({})).unwrap_err();
-            assert!(!e.contains("does not know the command"), "{e}");
-        }
     }
 
     /// PLAN-SEARCH: the web commands reach their code through the master (the Mac test build of 2026-12-25 said

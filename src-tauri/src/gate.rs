@@ -104,7 +104,7 @@ pub fn feature_of(cmd: &str, args: &Value) -> Option<Feature> {
         | "voice_look" | "voice_warm" | "voice_dictate" | "voice_pc" | "voice_search"
         | "web_read" | "web_research_start" | "voice_meaning" | "voice_meaning_warm"
         | "voice_see" | "voice_act" | "voice_do" | "voice_do_answer" | "voice_do_code"
-        | "screen_sign_in" | "screen_fill_card" | "live_start" => Some(Feature::Voice),
+        | "screen_sign_in" | "screen_fill_card" => Some(Feature::Voice),
         "voice_admin" if args["on"] == true => Some(Feature::Voice),
         // PLAN-SELF 5: the voice reaching another machine is work there; turning the voice on by a spoken change too.
         "voice_machine_files" | "voice_machine_run" => Some(Feature::Machines),
