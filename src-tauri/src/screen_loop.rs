@@ -1707,16 +1707,18 @@ pub struct Job {
 struct Progress {
     /// The last act that failed, and how often in a row it failed.
     failed: Option<(String, u32)>,
-    /// The last look's text, and how many looks in a row showed it.
+    /// The last look (its text and pictures), and how many looks in a row showed it.
     look: Option<(u64, u32)>,
 }
 
 impl Progress {
-    /// After a look: three looks in a row showing the same screen are no progress.
-    fn looked(&mut self, look: &str) -> Option<&'static str> {
+    /// After a look: three looks in a row showing the same screen are no progress. The pictures count too: a
+    /// browser that lists few parts (Zorin 2026-12-29) gives the same text for a scrolled or changed page.
+    fn looked(&mut self, look: &str, pictures: &[String]) -> Option<&'static str> {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         look.hash(&mut h);
+        pictures.hash(&mut h);
         let h = h.finish();
         let n = match self.look {
             Some((last, n)) if last == h => n + 1,
@@ -2130,7 +2132,7 @@ fn run_steps(
             }
         }
         let (look, pictures) = describe(&seen);
-        if let Some(why) = progress.looked(&look)
+        if let Some(why) = progress.looked(&look, &pictures)
             && let Some(end) = job.stuck_now(why)
         {
             return end;
@@ -4747,14 +4749,20 @@ mod skill_runs {
     #[test]
     fn a_stuck_job_is_seen_by_facts() {
         let mut p = Progress::default();
-        assert_eq!(p.looked("a"), None);
-        assert_eq!(p.looked("a"), None);
+        let pic = vec!["png1".to_string()];
+        assert_eq!(p.looked("a", &pic), None);
+        assert_eq!(p.looked("a", &pic), None);
         assert_eq!(
-            p.looked("a"),
+            p.looked("a", &pic),
             Some("no_progress"),
             "three looks, the same screen"
         );
-        assert_eq!(p.looked("b"), None, "the screen changed");
+        assert_eq!(p.looked("b", &pic), None, "the screen changed");
+        // Zorin 2026-12-29: Brave listed few parts, so a scrolled page gave the same look text; the pictures differ.
+        let mut q = Progress::default();
+        for png in ["p1", "p2", "p3", "p4"] {
+            assert_eq!(q.looked("same few parts", &[png.to_string()]), None, "the picture changed");
+        }
         assert_eq!(p.acted("click 3", false), None);
         assert_eq!(p.acted("click 4", false), None, "another act");
         assert_eq!(p.acted("click 4", false), Some("failed_twice"));
