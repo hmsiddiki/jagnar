@@ -53,10 +53,11 @@ fn secret_like(word: &str) -> bool {
         return true;
     }
     // host:port
-    if let Some((_, port)) = w.rsplit_once(':') {
-        if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) {
-            return true;
-        }
+    if let Some((_, port)) = w.rsplit_once(':')
+        && !port.is_empty()
+        && port.chars().all(|c| c.is_ascii_digit())
+    {
+        return true;
     }
     // A domain name (a dot and a known ending).
     if [

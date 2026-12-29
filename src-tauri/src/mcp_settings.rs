@@ -327,9 +327,10 @@ pub fn plan_change(all: &Map<String, Value>, key: &str, value: &Value) -> Result
         ));
     };
     if new.as_str().is_some_and(address_like) {
-        return Err(format!(
+        return Err(
             "Nothing was changed: addresses are set by the user in Settings, not by a chat."
-        ));
+                .to_string(),
+        );
     }
     let target = if voice {
         let mut values = Map::new();
