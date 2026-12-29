@@ -966,14 +966,49 @@ pub fn without_made_up(raw: &str) -> String {
 /// The text to read a step from: the answer without made-up tool calls when a step is left, else the step written
 /// inside such a call, else the answer as it came.
 pub fn step_text(raw: &str) -> String {
-    if !crate::voice_think::made_up_tool_call(raw) {
-        return raw.to_string();
+    let first = if !crate::voice_think::made_up_tool_call(raw) {
+        raw.to_string()
+    } else {
+        let clean = without_made_up(raw);
+        if has_step(&clean) {
+            return clean;
+        }
+        unwrap_made_up(raw).unwrap_or_else(|| raw.to_string())
+    };
+    if has_step(&first) {
+        return first;
     }
-    let clean = without_made_up(raw);
-    if has_step(&clean) {
-        return clean;
+    let bare = without_bare_tags(&first);
+    if has_step(&bare) { bare } else { first }
+}
+
+/// An answer without its bare tags (`<invoke>`, `</invoke>`, `<br>`: a name, no attributes) and code-fence lines:
+/// Zorin 2026-12-29, Claude wrapped plain commands in them and the step was lost.
+fn without_bare_tags(raw: &str) -> String {
+    let mut out = String::new();
+    let mut rest = raw;
+    while let Some(at) = rest.find('<') {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        let name = after.strip_prefix('/').unwrap_or(after);
+        let len = name
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(name.len());
+        if len > 0 && name[len..].starts_with('>') {
+            rest = &name[len + 1..];
+        } else {
+            out.push('<');
+            rest = after;
+        }
     }
-    unwrap_made_up(raw).unwrap_or_else(|| raw.to_string())
+    out.push_str(rest);
+    out.lines()
+        .filter(|l| !l.trim_start().starts_with("```"))
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
 }
 
 /// Whether an answer holds a step at all (one JSON object), so one that does not can be asked again.
@@ -3995,6 +4030,28 @@ mod tests {
             r#"{"say":"x","done":true}"#
         );
         assert!(!has_step(&step_text(r#"<invoke name="x"> </invoke>"#)));
+    }
+
+    /// Zorin 2026-12-29: Claude wrapped plain commands in bare tags or a code fence (`<invoke>press escape`, `<br>`),
+    /// and the step was asked again or lost.
+    #[test]
+    fn commands_in_bare_tags_or_a_fence_are_read() {
+        assert!(has_step("press escape\nlook"), "the plain form is a step");
+        for raw in [
+            "<invoke>press escape\nlook",
+            "<invoke>focus window \"Facebook - Brave\"</invoke> </invoke>",
+            "<br> press pagedown\nlook",
+            "<invoke>click 0 870 418\nlook </invoke>",
+            "```\npress escape\nlook\n```",
+            "```text\npress escape\nlook\n```",
+        ] {
+            assert!(
+                has_step(&step_text(raw)),
+                "not read: {raw:?} -> {:?}",
+                step_text(raw)
+            );
+        }
+        assert!(!has_step(&step_text("<invoke> </invoke>")));
     }
 
     #[test]
