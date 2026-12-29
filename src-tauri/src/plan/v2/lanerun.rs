@@ -390,6 +390,17 @@ pub(super) fn lane_note_text(by_step: &str, path: &str) -> String {
 }
 
 /// A file's content as a number (0: the file is gone).
+/// PLAN-JUDGE-CHAT step 5: words for a step's agent sent to the run's own controls (a rule saved in the plan's chat,
+/// the judge tab's words for a step at work) reach the lanes at work: each such message names its step and tells any
+/// other step's agent to ignore it. With no lane at work they are dropped (later steps read rules from their packet).
+pub(super) fn told_to_lanes(run: &Controls, ctl: &[Controls], busy: &[Option<Step>]) {
+    for words in run.take_told() {
+        for (i, _) in busy.iter().enumerate().filter(|(_, b)| b.is_some()) {
+            ctl[i].tell_agent(&words);
+        }
+    }
+}
+
 fn file_hash(root: &Path, rel: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     match std::fs::read(root.join(rel)) {
@@ -720,6 +731,7 @@ impl<'a> Runner<'a> {
                         )?;
                     }
                 }
+                told_to_lanes(self.controls, &ctl, &busy);
                 self.route_words(&ctl, &busy)?;
                 self.pass_notes(&shared, &ctl, &busy)?;
                 if ended.is_none() && self.stop_asked() {

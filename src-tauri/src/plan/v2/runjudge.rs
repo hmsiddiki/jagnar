@@ -1460,57 +1460,15 @@ pub fn tell_steps(
     taken: &ChatTaken,
     at_work: &[AtWork],
 ) -> Res<Vec<String>> {
-    // "3" or "step 3".
-    let bare = |n: &str| {
-        let n = n.trim();
-        n.get(..4)
-            .filter(|p| p.eq_ignore_ascii_case("step"))
-            .map_or(n, |_| n[4..].trim())
-            .to_string()
-    };
-    let mut told: Vec<String> = Vec::new();
-    for (number, words) in &taken.tell {
-        let number = bare(number);
-        let Some(a) = at_work
-            .iter()
-            .find(|a| a.step.number.eq_ignore_ascii_case(&number))
-        else {
-            continue;
-        };
-        if ask.had.contains(&a.step.id) || told.contains(&a.step.number) {
-            continue;
-        }
-        let n = &a.step.number;
-        // Sent before the lines are written, so a turn that ends right after taking the words finds its line.
-        a.controls.tell_agent(&format!(
-            "(Jagnar: the owner's words for step {n}, passed on by the plan's judge while you work (the owner's own \
-             word: act on it from here without stopping the step, and change work you already did that goes against \
-             it): {words} If you are not working on step {n}, ignore this.)"
-        ));
-        db::timeline_add(
-            j.db,
-            j.plan_id,
-            run_id,
-            Some(a.step.id),
-            "judge",
-            TOLD_STEP_EVENT,
-            &format!("Told step {n}: {words}"),
-            &json!({"words": words, "lane": a.lane, "said": ask.said}),
-        )?;
-        add(
-            j.db,
-            j.plan_id,
-            run_id,
-            Some(a.step.id),
-            "event",
-            &format!("you told step {n}'s agent the owner's words while it worked: {words}"),
-            "",
-            &json!({"told_step": a.step.id, "words": words}),
-            "",
-            0.0,
-        )?;
-        told.push(n.clone());
-    }
+    let told = tell_at_work(
+        j.db,
+        j.plan_id,
+        run_id,
+        &ask.said,
+        &ask.had,
+        &taken.tell,
+        at_work,
+    )?;
     if !taken.which.is_empty() {
         db::timeline_add(
             j.db,
@@ -1537,6 +1495,73 @@ pub fn tell_steps(
             "",
             0.0,
         )?;
+    }
+    Ok(told)
+}
+
+/// PLAN-JUDGE-CHAT steps 2 and 5: the owner's words for steps at work, as the judge put them (`tells`: step number,
+/// words), sent to each step's live session through its controls (heard at its next turn; the step is not stopped),
+/// with a "Told step N: <words>" line in the timeline and the judge's log. A step not at work, or whose agent already
+/// has the words (`had`: step ids), is told nothing. `said`: the owner's own words. Answers the step numbers told.
+pub fn tell_at_work(
+    db: &Db,
+    plan_id: i64,
+    run_id: Option<&str>,
+    said: &str,
+    had: &[i64],
+    tells: &[(String, String)],
+    at_work: &[AtWork],
+) -> Res<Vec<String>> {
+    // "3" or "step 3".
+    let bare = |n: &str| {
+        let n = n.trim();
+        n.get(..4)
+            .filter(|p| p.eq_ignore_ascii_case("step"))
+            .map_or(n, |_| n[4..].trim())
+            .to_string()
+    };
+    let mut told: Vec<String> = Vec::new();
+    for (number, words) in tells {
+        let number = bare(number);
+        let Some(a) = at_work
+            .iter()
+            .find(|a| a.step.number.eq_ignore_ascii_case(&number))
+        else {
+            continue;
+        };
+        if had.contains(&a.step.id) || told.contains(&a.step.number) {
+            continue;
+        }
+        let n = &a.step.number;
+        // Sent before the lines are written, so a turn that ends right after taking the words finds its line.
+        a.controls.tell_agent(&format!(
+            "(Jagnar: the owner's words for step {n}, passed on by the plan's judge while you work (the owner's own \
+             word: act on it from here without stopping the step, and change work you already did that goes against \
+             it): {words} If you are not working on step {n}, ignore this.)"
+        ));
+        db::timeline_add(
+            db,
+            plan_id,
+            run_id,
+            Some(a.step.id),
+            "judge",
+            TOLD_STEP_EVENT,
+            &format!("Told step {n}: {words}"),
+            &json!({"words": words, "lane": a.lane, "said": said}),
+        )?;
+        add(
+            db,
+            plan_id,
+            run_id,
+            Some(a.step.id),
+            "event",
+            &format!("you told step {n}'s agent the owner's words while it worked: {words}"),
+            "",
+            &json!({"told_step": a.step.id, "words": words}),
+            "",
+            0.0,
+        )?;
+        told.push(n.clone());
     }
     Ok(told)
 }

@@ -189,8 +189,7 @@ impl Controls {
         self.asks().direct.len()
     }
 
-    /// Tests: the words waiting for the agent as they are, taken.
-    #[cfg(test)]
+    /// The words waiting for the agent as they are, taken (a lane run passes the run's own to its lanes).
     pub fn take_told(&self) -> Vec<String> {
         self.asks().direct.drain(..).collect()
     }

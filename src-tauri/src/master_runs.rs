@@ -30,6 +30,14 @@ impl Watchers {
             .push(sink);
     }
 
+    /// PLAN-JUDGE-CHAT step 5: the plan's judge tab has new lines (up to timeline id `last_id`).
+    pub(super) fn judge(&self, project_id: &str, plan_id: i64, last_id: i64) {
+        self.send(
+            project_id,
+            json!({"kind": "judge", "planId": plan_id, "lastId": last_id}),
+        );
+    }
+
     fn send(&self, project_id: &str, v: Value) {
         let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(list) = map.get_mut(project_id) {

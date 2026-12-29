@@ -1898,6 +1898,10 @@ pub enum Answer {
     Applied(Vec<String>),
     /// Left as it was: the plan did not change.
     Left(String),
+    /// PLAN-JUDGE-CHAT step 5 (the judge tab): the owner's words were passed to the steps at work ("Told step N: ...").
+    Told(String),
+    /// PLAN-JUDGE-CHAT step 5: the judge asks the owner (a question card that is an Inbox item at once).
+    Asked(String),
 }
 
 impl Answer {
@@ -1908,7 +1912,9 @@ impl Answer {
             | Answer::Ask(t)
             | Answer::Talk(t)
             | Answer::Saved(t)
-            | Answer::Left(t) => t.clone(),
+            | Answer::Left(t)
+            | Answer::Told(t)
+            | Answer::Asked(t) => t.clone(),
             Answer::Applied(done) => format!("Done: {}.", done.join("; ")),
         }
     }
@@ -1931,6 +1937,14 @@ pub struct Reading {
     pub why: String,
     pub answer: String,
     pub plainer: String,
+    /// The judge tab only (PLAN-JUDGE-CHAT step 5): for tell, the steps at work and what each must hear
+    /// (step number, words).
+    pub tell: Vec<(String, String)>,
+    /// The judge tab only: for ask, the judge's question to the owner and the answers it offers.
+    pub question: String,
+    pub options: Vec<String>,
+    /// The judge tab only: the words answer the judge's question that is still open.
+    pub answers_question: bool,
 }
 
 fn text(v: &Value, k: &str) -> String {
@@ -1969,7 +1983,7 @@ pub fn parse_reading(answer: &str) -> Option<Reading> {
     let v = crate::plan::js::json_in(answer)?;
     let meaning = v.get("meaning")?.as_str()?.trim().to_lowercase();
     if ![
-        "change", "rule", "confirm", "decline", "talk", "unclear", "step",
+        "change", "rule", "confirm", "decline", "talk", "unclear", "step", "tell", "ask",
     ]
     .contains(&meaning.as_str())
     {
@@ -2003,6 +2017,33 @@ pub fn parse_reading(answer: &str) -> Option<Reading> {
         why: text(&v, "why"),
         answer: text(&v, "answer"),
         plainer: text(&v, "plainer"),
+        tell: v["tell"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|t| {
+                        let n = match &t["step"] {
+                            Value::String(s) => s.trim().to_string(),
+                            Value::Number(n) => n.to_string(),
+                            _ => return None,
+                        };
+                        let words = text(t, "words");
+                        (!n.is_empty() && !words.is_empty()).then_some((n, words))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        question: text(&v, "question"),
+        options: v["options"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|o| o.as_str().map(|t| t.trim().to_string()))
+                    .filter(|t| !t.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        answers_question: v["answers_question"].as_bool().unwrap_or(false),
     })
 }
 
@@ -2159,7 +2200,7 @@ fn e(err: rusqlite::Error) -> String {
 /// once; with a card waiting, a clear yes applies it, a clear no leaves the plan as it is, and a new change takes its
 /// place. Talk is answered and changes nothing; anything unclear, unreadable or with no model is asked again plainer.
 pub fn say(chat: &Chat, plan_id: i64, about: Option<i64>, words: &str) -> Result<Answer, String> {
-    Ok(say_in(chat, plan_id, about, words, false)?
+    Ok(say_in(chat, plan_id, about, words, Mode::Plan)?
         .expect("every reading is answered unless passed on"))
 }
 
@@ -2179,16 +2220,30 @@ pub fn say_for_stopped_step(
     plan_id: i64,
     words: &str,
 ) -> Result<Option<Answer>, String> {
-    say_in(chat, plan_id, None, words, true)
+    say_in(chat, plan_id, None, words, Mode::StoppedStep)
 }
 
-fn say_in(
+/// Where the owner's words in the plan's chat were said.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Mode {
+    /// The plan's chat (a run chat's words about the plan, a change's Inbox item, a finished run's session).
+    Plan,
+    /// The chat of a step the run stopped at (F54): only plan words are the plan chat's.
+    StoppedStep,
+    /// The plan's judge tab (PLAN-JUDGE-CHAT step 5, `judgechat.rs`): the same chat, read with the whole plan record,
+    /// and it may also pass words to the steps at work and ask the owner with a question card.
+    Judge,
+}
+
+pub(crate) fn say_in(
     chat: &Chat,
     plan_id: i64,
     about: Option<i64>,
     words: &str,
-    stopped_step: bool,
+    mode: Mode,
 ) -> Result<Option<Answer>, String> {
+    let stopped_step = mode == Mode::StoppedStep;
+    let judge = mode == Mode::Judge;
     let db = chat.db;
     let words = words.trim();
     let waiting = match about {
@@ -2214,12 +2269,23 @@ fn say_in(
     if !stopped_step {
         own_words(db)?;
     }
-    let prompt = planner_prompt(db, plan_id, waiting.as_ref(), &history, words).map_err(e)?;
-    let r = &chat.reader;
-    let system = if stopped_step {
-        format!("{PLANNER_SYSTEM}{STOPPED_STEP_SYSTEM}")
+    let mut prompt = planner_prompt(db, plan_id, waiting.as_ref(), &history, words).map_err(e)?;
+    let open_question = if judge {
+        super::judgechat::open_question(chat, plan_id)?
     } else {
-        PLANNER_SYSTEM.to_string()
+        None
+    };
+    if judge {
+        // The whole plan record goes before the owner's words.
+        let record = super::judgechat::record(db, plan_id, open_question.as_ref()).map_err(e)?;
+        let at = prompt.rfind("\nThe owner says:\n").unwrap_or(prompt.len());
+        prompt.insert_str(at, &format!("\n{record}"));
+    }
+    let r = &chat.reader;
+    let system = match mode {
+        Mode::StoppedStep => format!("{PLANNER_SYSTEM}{STOPPED_STEP_SYSTEM}"),
+        Mode::Judge => format!("{PLANNER_SYSTEM}{}", super::judgechat::TALK_SYSTEM),
+        Mode::Plan => PLANNER_SYSTEM.to_string(),
     };
     let read = super::handover::ask_small(
         r.env,
@@ -2259,9 +2325,19 @@ fn say_in(
     )
     .map_err(e)?;
     let w = waiting.as_ref();
+    // The judge tab: words that answer the judge's open question close its card in the chat and the Inbox.
+    if let (Some(q), Some(r)) = (&open_question, &reading)
+        && r.answers_question
+    {
+        super::judgechat::answered(chat, plan_id, q, words, "chat")?;
+    }
     let out = match reading {
         None => Answer::Ask(ask_again(w, "")),
         Some(r) => match r.meaning.as_str() {
+            "tell" if judge => super::judgechat::tell(chat, plan_id, &r.tell, words)?,
+            "ask" if judge && !r.question.is_empty() => {
+                super::judgechat::ask(chat, plan_id, &r.question, &r.options)?
+            }
             "change" => propose_asked(chat, plan_id, w, r)?,
             "rule" if !r.rule.is_empty() => save_rule(chat, plan_id, &r.rule)?,
             "confirm" if w.is_some_and(|c| r.all && fault_of(c).is_some()) => {

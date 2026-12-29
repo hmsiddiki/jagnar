@@ -23,6 +23,7 @@ pub mod index;
 pub mod index_first;
 pub mod interview;
 pub mod judge;
+pub mod judgechat;
 pub mod judgeread;
 pub mod kept;
 pub mod lanes;

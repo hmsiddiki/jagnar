@@ -1010,6 +1010,20 @@ export const api = {
         before,
         size,
       }),
+    /**
+     * PLAN-JUDGE-CHAT step 5: the owner's words to the plan's judge (its tab), while the plan runs or after it ended.
+     * `kind`: talk / saved / told / asked / card / applied / left / ask. `lastId`: the plan's newest timeline id. The
+     * run watch (`plan_run_watch`) also gets `{kind: "judge", planId, lastId}` after each turn.
+     */
+    judgeSay: (projectId: string, planId: number, words: string) =>
+      invoke<{ kind: string; text: string; planId: number; lastId: number }>("plan_judge_say", {
+        projectId,
+        planId,
+        words,
+      }),
+    /** The judge tab's lines after timeline id `after` (0: all), oldest first: judge-level lines only. */
+    judgeTimeline: (projectId: string, planId: number, after = 0) =>
+      invoke<JudgePage>("plan_judge_timeline", { projectId, planId, after }),
     /** Runner v2's end report of the plan's newest run (or `runId`). `plan` false: not a v2 plan; `report` null: no run yet. */
     v2Report: (projectId: string, file: string, runId?: string) =>
       invoke<{ plan: boolean; report: import("$lib/plan/runReport").RunReport | null }>("plan_run_v2_report", {
@@ -1036,3 +1050,25 @@ export const api = {
       invoke<string>("agent_config_write", { provider, id, projectId, text, expectedHash }),
   },
 };
+
+/** One line of a plan's judge tab (plan/v2/judgechat.rs `Line`). */
+export interface JudgeLine {
+  id: number;
+  /** Seconds. */
+  at: number;
+  kind: "step_started" | "step_done" | "blocked" | "asked" | "told" | "rule_saved" | "change" | "question" | "chat";
+  /** blocked: blocked / settled; asked: asked / answered; told: told / replied / which; rule_saved: saved /
+   * passed_on; change: proposed / confirmed / declined / settled / superseded; question: open / answered; chat:
+   * owner / judge. */
+  state: string;
+  step: string | null;
+  text: string;
+  /** A question's Inbox item. */
+  itemId: string | null;
+}
+
+export interface JudgePage {
+  lines: JudgeLine[];
+  /** Ask for lines after this next. */
+  lastId: number;
+}

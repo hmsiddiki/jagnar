@@ -1840,6 +1840,9 @@ impl Master {
                 args["limit"].as_u64().map_or(50, |n| n as usize),
             )),
             "runs_list_all" => to(runs::list_all(db, n(args, "limit").max(1) as usize)),
+            // The plan's judge tab (PLAN-JUDGE-CHAT step 5, master_v2_answer.rs).
+            "plan_judge_say" => self.v2_judge_say(&s(args, "projectId"), args, None),
+            "plan_judge_timeline" => self.v2_judge_timeline(&s(args, "projectId"), args),
             c if c.starts_with("plan_run_") => self.plan_run(c, args, stream),
             c if c.starts_with("inbox_") => self.inbox(c, args, stream),
             c if c.starts_with("tasks_") => self.tasks(c, args, stream),

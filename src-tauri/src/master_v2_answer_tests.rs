@@ -936,3 +936,65 @@ fn signing_a_form_no_run_waited_for_starts_nothing() {
     let r = sign_form(&w);
     assert!(r.get("goesOn").is_none(), "{r}");
 }
+
+/// PLAN-JUDGE-CHAT step 5: the judge tab's commands name the plan by id or file, keep to their project, and the
+/// timeline gives judge-level lines only.
+#[test]
+fn the_judge_tab_commands_keep_to_their_plan_and_give_judge_level_lines() {
+    let w = world();
+    let s1 = step(&w, "1");
+    for (event, reason) in [
+        ("step_started", "step 1 started"),
+        ("agent_tool", "Edit page.txt"),
+        ("step_done", "step 1 done"),
+    ] {
+        v2db::timeline_add(
+            &w.m.db,
+            w.plan,
+            Some("run-1"),
+            Some(s1.id),
+            "runner",
+            event,
+            reason,
+            &json!({}),
+        )
+        .unwrap();
+    }
+    let by_id = call(
+        &w,
+        "plan_judge_timeline",
+        json!({"projectId": w.pid, "planId": w.plan, "after": 0}),
+    )
+    .unwrap();
+    let by_file = call(
+        &w,
+        "plan_judge_timeline",
+        json!({"projectId": w.pid, "file": "PLAN.md"}),
+    )
+    .unwrap();
+    assert_eq!(by_id, by_file);
+    let kinds: Vec<&str> = by_id["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, vec!["step_started", "step_done"]);
+    assert_eq!(by_id["lines"][0]["step"], "1");
+    assert!(by_id["lastId"].as_i64().unwrap() > 0);
+    // Another project's plan, and empty words, are refused before any model is asked.
+    let e = call(
+        &w,
+        "plan_judge_timeline",
+        json!({"projectId": "other", "planId": w.plan}),
+    )
+    .unwrap_err();
+    assert!(e.contains("not in this project"), "{e}");
+    let e = call(
+        &w,
+        "plan_judge_say",
+        json!({"projectId": w.pid, "planId": w.plan, "words": "  "}),
+    )
+    .unwrap_err();
+    assert!(e.contains("Say something"), "{e}");
+}

@@ -54,6 +54,8 @@ fn answer_json(a: &Answer) -> Value {
         Answer::Saved(_) => "saved",
         Answer::Applied(_) => "applied",
         Answer::Left(_) => "left",
+        Answer::Told(_) => "told",
+        Answer::Asked(_) => "asked",
     };
     json!({"kind": kind, "text": a.words()})
 }
@@ -610,6 +612,124 @@ impl Master {
             })?;
         Ok(
             json!({"kind": "started", "text": "The step's chat is at work; what it says comes in the run's timeline."}),
+        )
+    }
+}
+
+/// The judge tab's commands (docs/PLAN-JUDGE-CHAT.md step 5, plan/v2/judgechat.rs). Both name the plan by `planId`
+/// (or by its `file`) in `projectId`:
+/// - `plan_judge_say` {projectId, planId | file, words}: the owner's words to the plan's judge, while the plan runs or
+///   after it finished. Answers `{"kind", "text", "planId", "lastId"}`, kind = talk / saved / told / asked / card /
+///   applied / left / ask (see `answer_json`); `lastId` is the plan's newest timeline id. The project's run watchers
+///   (`plan_run_watch`) get `{"kind": "judge", "planId", "lastId"}` so an open tab reads its new lines.
+/// - `plan_judge_timeline` {projectId, planId | file, after}: the tab's judge-level lines after timeline id `after`,
+///   oldest first: `{"lines": [{id, at, kind, state, step, text, itemId}], "lastId"}` (judgechat::Line).
+impl Master {
+    fn judge_plan(&self, project_id: &str, args: &Value) -> Result<v2db::Plan, String> {
+        let plan = match args["planId"].as_i64() {
+            Some(id) => v2db::plan_get(&self.db, id).map_err(|e| format!("No plan {id}: {e}"))?,
+            None => v2db::plan_find(&self.db, project_id, &s(args, "file"))
+                .map_err(|e| e.to_string())?
+                .ok_or("This plan is not a v2 plan.")?,
+        };
+        if plan.project_id != project_id {
+            return Err(format!("Plan {} is not in this project.", plan.id));
+        }
+        Ok(plan)
+    }
+
+    /// `plan_judge_say` (see above). `answering`: the Inbox key of the judge question the words answer (an Inbox answer).
+    pub(super) fn v2_judge_say(
+        &self,
+        project_id: &str,
+        args: &Value,
+        answering: Option<&str>,
+    ) -> Result<Value, String> {
+        use crate::plan::v2::judgechat;
+        let plan = self.judge_plan(project_id, args)?;
+        let words = s(args, "words").trim().to_string();
+        if words.is_empty() {
+            return Err("Say something to the judge.".into());
+        }
+        let env = self.run_env(project_id)?;
+        let project = projects::get(&self.db, project_id)?;
+        let inbox = EnvInbox(&env);
+        let agent = crate::settings::get_all(&self.db)
+            .ok()
+            .and_then(|m| m.get("agent").and_then(Value::as_str).map(str::to_string))
+            .filter(|a| !a.is_empty())
+            .unwrap_or_else(|| "claude-code".into());
+        let setup = TurnSetup {
+            provider: agent,
+            ruled: true,
+            ..Default::default()
+        };
+        // The judge's own model when the plan has had a judge, else the machine agent's small model.
+        let model = Some(runjudge::known_model(&self.db, plan.id))
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| handover::small_model(&setup, ""));
+        // While a run goes, a step at work hears the judge's words through the run's controls.
+        let shared = self
+            .runs
+            .busy(project_id)
+            .then(|| self.runs.shared(project_id));
+        let run_id = v2db::run_last(&self.db, plan.id)
+            .ok()
+            .flatten()
+            .filter(|(_, status)| shared.is_some() && status == "running")
+            .map(|(id, _)| id);
+        let view_root = super::plan_runs::v2_view_root(
+            &self.db,
+            project_id,
+            &plan.file,
+            &PathBuf::from(&project.path),
+        );
+        let chat = Chat {
+            db: &self.db,
+            inbox: &inbox,
+            reader: Reader {
+                env: &env,
+                setup: &setup,
+                model: &model,
+                judge: None,
+            },
+            // Only this plan's run: a run of another plan in the project never hears these words.
+            controls: shared
+                .as_ref()
+                .filter(|_| run_id.is_some())
+                .map(|s| &s.controls),
+            run_id: run_id.as_deref(),
+            view: Some(view_root.join(&plan.file)),
+        };
+        let open_before = self.v2_open_steps(plan.id);
+        let answer = match answering {
+            Some(key) => judgechat::answer_from_inbox(&chat, plan.id, key, &words)?,
+            None => judgechat::say(&chat, plan.id, &words)?,
+        };
+        let mut out = answer_json(&answer);
+        if matches!(answer, Answer::Applied(_)) && run_id.is_none() {
+            self.v2_new_steps_run(project_id, &plan, &open_before, &mut out);
+        }
+        let last = judgechat::timeline(&self.db, plan.id, 0)
+            .map(|p| p.last_id)
+            .unwrap_or(0);
+        out["planId"] = json!(plan.id);
+        out["lastId"] = json!(last);
+        self.watchers.judge(project_id, plan.id, last);
+        Ok(out)
+    }
+
+    /// `plan_judge_timeline` (see above).
+    pub(super) fn v2_judge_timeline(
+        &self,
+        project_id: &str,
+        args: &Value,
+    ) -> Result<Value, String> {
+        let plan = self.judge_plan(project_id, args)?;
+        let after = args["after"].as_i64().unwrap_or(0);
+        super::to(
+            crate::plan::v2::judgechat::timeline(&self.db, plan.id, after)
+                .map_err(|e| e.to_string()),
         )
     }
 }

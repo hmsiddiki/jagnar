@@ -88,6 +88,14 @@ impl Master {
                 if super::v2_answer::v2_card_key(item_key.as_deref()) {
                     return Err(super::v2_answer::V2_CARD_REFUSED.into());
                 }
+                // A plan judge's question (PLAN-JUDGE-CHAT 5): the answer goes to the judge tab's chat.
+                if item_key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with(crate::plan::v2::judgechat::QUESTION_KEY))
+                    && let Some(item) = inbox::list(db)?.into_iter().find(|i| i.key == item_key)
+                {
+                    return self.answer_judge_question(&item, &answer, &by);
+                }
                 // A chat's question card (PLAN-JUDGE-CHAT 4): the answers go to its agent first, as the chat card's do.
                 if item_key
                     .as_deref()
@@ -186,6 +194,48 @@ impl Master {
         }
         self.question_answered(&request_id);
         to(Ok(done))
+    }
+
+    /// The Inbox answer to a judge question (key `judgechat::QUESTION_KEY`): the item is answered there, then the
+    /// plan's judge reads the answer as the owner's words in its tab. The words: the typed text, else the card's
+    /// answers.
+    fn answer_judge_question(
+        &self,
+        item: &crate::inbox::InboxItem,
+        answer: &Value,
+        by: &str,
+    ) -> Result<Value, String> {
+        let src = item.source.clone().unwrap_or(Value::Null);
+        let (project_id, plan_id) = (s(&src, "project"), src["planId"].as_i64());
+        let plan_id = plan_id.ok_or("Which plan? (the item names none)")?;
+        if item.status != "open" {
+            return Err("This question was answered already.".into());
+        }
+        let mut words = s(answer, "text").trim().to_string();
+        if words.is_empty()
+            && let Some(given) = answer["answers"].as_object()
+        {
+            words = given
+                .values()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .collect::<Vec<_>>()
+                .join("; ");
+        }
+        if words.is_empty() {
+            return Err("Give an answer.".into());
+        }
+        let done = inbox::answer(&self.db, &item.id, answer, by)?;
+        if let Some(answered) = &done {
+            self.inbox_changed("answer", Some(answered));
+        }
+        let key = item.key.clone().unwrap_or_default();
+        self.v2_judge_say(
+            &project_id,
+            &json!({"planId": plan_id, "words": words}),
+            Some(&key),
+        )
     }
 
     /// The answer to a step's "waits for you" alert: the owner's act on the step (I did it, or let the run do it).

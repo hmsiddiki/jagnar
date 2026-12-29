@@ -891,3 +891,35 @@ fn the_judge_passes_the_owners_words_to_the_lane_running_that_step() {
         "Step 2: Renamed nothing; the name 2.txt is short."
     );
 }
+
+/// PLAN-JUDGE-CHAT step 5: words for a step's agent sent to the run's own controls (the judge tab, a saved rule)
+/// reach every lane at work, none at rest; with no lane at work they are not kept.
+#[test]
+fn words_told_to_the_run_reach_the_lanes_at_work() {
+    use super::lanerun::told_to_lanes;
+    use crate::plan::turn::Controls;
+    let w = world();
+    let s = db::step_add(
+        &w.db,
+        w.plan,
+        &NewStep {
+            number: "1".into(),
+            title: "A".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let run = Controls::default();
+    let ctl = [Controls::default(), Controls::default()];
+    run.tell_agent("(Jagnar: the owner's words for step 1: use EUR)");
+    told_to_lanes(&run, &ctl, &[None, Some(s.clone())]);
+    assert!(ctl[0].take_told().is_empty());
+    assert_eq!(
+        ctl[1].take_told(),
+        vec!["(Jagnar: the owner's words for step 1: use EUR)".to_string()]
+    );
+    assert_eq!(run.told_waiting(), 0);
+    run.tell_agent("later");
+    told_to_lanes(&run, &ctl, &[None, None]);
+    assert_eq!((run.told_waiting(), ctl[1].told_waiting()), (0, 0));
+}
