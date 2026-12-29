@@ -2230,12 +2230,16 @@ impl Master {
         self.offer_home_install();
         // Tasks and reminders (T1, T2): due ones are run by this master, window or not.
         self.start_task_timer();
-        // Claude Code's current models, asked again when its version changed since the kept answer (plan steps and
-        // the picker read the kept answer; nothing waits for this).
+        // Claude Code's current models, asked again when its version changed or the kept answer is older than
+        // claude_models::KEPT_FOR_SECS (plan steps and the picker read the kept answer; nothing waits for this).
+        // Looked at every hour, so a master that runs for days still sees a new model the day it comes.
         if !cfg!(test) {
             std::thread::spawn(|| {
                 std::thread::sleep(Duration::from_secs(5));
-                crate::claude_models::refresh();
+                loop {
+                    crate::claude_models::refresh();
+                    std::thread::sleep(Duration::from_secs(3600));
+                }
             });
         }
         let me = Arc::downgrade(self);
