@@ -725,7 +725,12 @@ impl Gate {
             Kind::Service | Kind::Container => service_name(&o.target) == service_name(&gtarget),
             Kind::Url => {
                 let oh = commands::parse(&format!("curl {}", o.target)).hosts();
-                o.target.starts_with(&gtarget) || oh.iter().any(|h| same_host(h, &gtarget))
+                let base = gtarget.trim_end_matches('/');
+                let at_base = !o.target.contains("..")
+                    && o.target
+                        .strip_prefix(base)
+                        .is_some_and(|r| r.is_empty() || r.starts_with(['/', '?', '#']));
+                o.target.starts_with(&gtarget) || at_base || oh.iter().any(|h| same_host(h, &gtarget))
             }
             Kind::Program => o.target == gtarget || o.target.starts_with(&format!("{gtarget} ")),
             _ => o.target.eq_ignore_ascii_case(&gtarget),
@@ -2221,6 +2226,12 @@ mod tests {
             "curl -X POST https://qanuvi.com/wp-json/jagnar/v1/release -d @r.json"
         ));
         assert!(!allowed(&mut g, "curl -X POST https://example.com/x"));
+        // quranapp 2026-12-28: a grant ending in "/" covers the same address without it (it was asked again).
+        g.grants
+            .push(grant(4, "url", "https://aloelo.dev/quranapp/", "write"));
+        assert!(allowed(&mut g, "curl -X POST https://aloelo.dev/quranapp -d a=1"));
+        assert!(allowed(&mut g, "curl -X POST https://aloelo.dev/quranapp?x=1 -d a=1"));
+        assert!(!allowed(&mut g, "curl -X POST https://aloelo.dev/quranapp2 -d a=1"));
         g.grants
             .push(grant(5, "path", "~/Library/Application Support/x", "write"));
         assert!(allowed(
