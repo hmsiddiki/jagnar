@@ -334,6 +334,15 @@ fn keep(data: &Path, k: &Kept) -> Result<(), String> {
     std::fs::rename(&part, &path).map_err(|e| e.to_string())
 }
 
+/// How long a kept answer holds when Claude Code's version did not change: new models come to the same version
+/// (Opus 5.6 reached Claude Code 2.1.358 after its answer was kept, so a Mac kept showing Opus 5.5 for days).
+pub const KEPT_FOR_SECS: i64 = 6 * 3600;
+
+/// The kept answer still holds: the same Claude Code version, asked within `KEPT_FOR_SECS`.
+pub fn still_good(k: &Kept, version: &str, now: i64) -> bool {
+    !version.is_empty() && k.version == version && now - k.asked_at < KEPT_FOR_SECS
+}
+
 /// Only one question at a time (the start and the window may ask together).
 static ASKING: Mutex<()> = Mutex::new(());
 
@@ -349,7 +358,7 @@ pub fn refresh() -> Option<Kept> {
     let version = crate::claude_update::installed().unwrap_or_default();
     if had
         .as_ref()
-        .is_some_and(|k| !version.is_empty() && k.version == version)
+        .is_some_and(|k| still_good(k, &version, crate::store::now()))
     {
         return had;
     }
@@ -483,6 +492,19 @@ pub fn today() -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_kept_answer_is_asked_again_after_some_hours_or_a_new_version() {
+        let k = Kept {
+            version: "2.1.358".into(),
+            models: vec![],
+            asked_at: 1_000,
+        };
+        assert!(still_good(&k, "2.1.358", 1_000 + KEPT_FOR_SECS - 1));
+        assert!(!still_good(&k, "2.1.358", 1_000 + KEPT_FOR_SECS));
+        assert!(!still_good(&k, "2.1.359", 1_001));
+        assert!(!still_good(&k, "", 1_001));
+    }
     use super::*;
 
     fn answer_line() -> String {
