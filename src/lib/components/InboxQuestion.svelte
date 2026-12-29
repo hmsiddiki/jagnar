@@ -140,7 +140,7 @@
         >
       {/each}
       {#if item.open && onopen}
-        <button type="button" class="link" onclick={() => onopen?.(item)}>{item.open.label}</button>
+        <button type="button" class="link" onclick={() => onopen?.(item)}>{item.open.label || "Open"}</button>
       {/if}
     </div>
     {#if late}<p class="late">Already answered somewhere else.</p>{/if}

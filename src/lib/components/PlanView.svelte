@@ -30,6 +30,8 @@
   import IconButton from "./IconButton.svelte";
   import Sparkles from "@lucide/svelte/icons/sparkles";
   import { layout } from "$lib/layout/layout.svelte";
+  import { judgeTabs } from "$lib/stores/judgeTabs.svelte";
+  import { judgeTitle } from "$lib/agent/judgeTabs";
   import { taskListPrompt } from "$lib/plan/prompts";
   import { listToSteps } from "$lib/plan/liststeps";
   import Play from "@lucide/svelte/icons/play";
@@ -122,8 +124,16 @@
   /** Opens a new agent session with a ready-made request to write or extend the task list. */
   function askAgent() {
     if (!layout.state.agentVisible) layout.toggleAgent();
+    judgeTabs.chat(project.id);
     agent.newSession();
     agent.prepare(taskListPrompt(file || "DEVELOPMENT-TASKLIST.md", agent.provider));
+  }
+
+  /** Opens (or shows) this plan's judge tab in the chat pane; the run and the judge go on as they are. */
+  function openJudge() {
+    if (!judgeOf) return;
+    if (!layout.state.agentVisible) layout.toggleAgent();
+    judgeTabs.open(project.id, judgeOf.planId, judgeTitle(judgeOf.title, file));
   }
 
   interface Props {
@@ -148,6 +158,8 @@
   let setAside = $state<string[]>([]);
   /** Steps that wait for the owner (left open, or the owner chose to do them). */
   let forOwner = $state<string[]>([]);
+  /** The plan's record (v2) for its judge tab (PLAN-JUDGE-CHAT 6); null before the plan has one. */
+  let judgeOf = $state<{ planId: number; title: string } | null>(null);
   let hash = $state("");
   let error = $state("");
   let filter = $state<"all" | "open" | "done">("all");
@@ -302,6 +314,7 @@
   async function load() {
     if (!file) {
       text = "";
+      judgeOf = null;
       return;
     }
     try {
@@ -313,6 +326,7 @@
           v2 = !!r?.plan;
           setAside = r?.screen?.setAside ?? [];
           forOwner = r?.screen?.forOwner ?? [];
+          judgeOf = r?.screen?.planId ? { planId: r.screen.planId, title: r.screen.title } : null;
         }
       }
       const c = await api.planRun.copyNext(project.id, file).catch(() => null);
@@ -547,6 +561,14 @@
     </div>
     {#if file}
       <button type="button" class="link" onclick={() => editor.open(project.id, file)}>Open file</button>
+    {/if}
+    {#if judgeOf && settings.value.ai}
+      <button
+        type="button"
+        class="link"
+        title="Open this plan's judge as a tab beside the chat: see what it decides and talk to it (running or finished)"
+        onclick={openJudge}>Open judge</button
+      >
     {/if}
     {#if file && settings.value.ai}
       {#if thisRunning}

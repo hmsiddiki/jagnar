@@ -26,6 +26,7 @@ import { agent } from "./agent.svelte";
 import { projects } from "./projects.svelte";
 import { gate } from "./gate.svelte";
 import { settings } from "./settings.svelte";
+import { judgeTabs } from "./judgeTabs.svelte";
 import { runSessionInfo, type PlanSessionInfo } from "$lib/agent/handover";
 
 /** How long what earlier runs taught is kept before it is read again. */
@@ -216,13 +217,16 @@ class RunnerStore {
     type Streamed =
       | { kind: "view"; view: RunView }
       | { kind: "agent"; sessionId: string | null; event: AgentEvent }
-      | { kind: "event"; event: string; value: unknown };
+      | { kind: "event"; event: string; value: unknown }
+      | { kind: "judge"; planId: number; lastId: number };
     const events = new Channel<Streamed>();
     events.onmessage = (m) => {
       // The window shows only the machine picked in the machines dropdown (F23, Zorin 2026-12-10): a run heard from
       // another machine (its stream goes on after the owner picked another) never drives the chat or the run panel.
       // Its view is read again from that machine when it is shown.
       if (m.kind !== "event" && owner !== shownMachine()) return;
+      // PLAN-JUDGE-CHAT 6: an open judge tab reads its new lines after a judge turn and as the run moves.
+      if (m.kind === "judge" || m.kind === "view") judgeTabs.heard(projectId);
       if (m.kind === "view") this.#take(m.view);
       else if (m.kind === "agent") this.#agentEvent({ projectId, sessionId: m.sessionId, event: m.event });
       // A master runner's plan data (holds, state, notes) as it changes there; its Inbox changes come on its own

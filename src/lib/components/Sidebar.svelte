@@ -41,6 +41,7 @@
   import FolderX from "@lucide/svelte/icons/folder-x";
   import { layout } from "$lib/layout/layout.svelte";
   import { projects, kindStyle } from "$lib/stores/projects.svelte";
+  import { judgeTabs } from "$lib/stores/judgeTabs.svelte";
   import { agent } from "$lib/stores/agent.svelte";
   import { ui } from "$lib/stores/ui.svelte";
   import { settings } from "$lib/stores/settings.svelte";
@@ -57,6 +58,16 @@
   function pickMode(id: PanelView) {
     if (collapsed && id !== "workspace") layout.toggleSidebarCollapsed();
     panel.show(id);
+  }
+
+  /** A chat picked here is shown in the chat tab (an open judge tab stays, its judge goes on). */
+  function showChatTab() {
+    if (projects.current) judgeTabs.chat(projects.current.id);
+  }
+
+  function openChat(id: string) {
+    showChatTab();
+    void agent.select(id);
   }
 
   /** Where the Inbox drop-down opens: beside the Inbox entry. */
@@ -337,7 +348,10 @@
                 class="add"
                 title="New session"
                 aria-label="New session"
-                onclick={() => agent.newSession()}
+                onclick={() => {
+                  showChatTab();
+                  agent.newSession();
+                }}
               >
                 <Plus size={14} />
               </button>
@@ -350,7 +364,7 @@
                 class="session-main"
                 oncontextmenu={(e) =>
                   contextMenu.show(e, [
-                    [{ label: "Open", action: () => agent.select(s.id) }],
+                    [{ label: "Open", action: () => openChat(s.id) }],
                     [
                       {
                         label: s.saved ? "Unstar" : "Star (keep under Saved)",
@@ -365,7 +379,7 @@
                     ],
                   ])}
                 title="{s.title} · {s.model}"
-                onclick={() => agent.select(s.id)}
+                onclick={() => openChat(s.id)}
               >
                 <span class="session-title">{s.title}</span>
                 <span class="dot {dot(s.status)}" title={s.status}></span>

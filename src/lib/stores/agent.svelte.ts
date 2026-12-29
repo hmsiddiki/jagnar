@@ -31,6 +31,7 @@ import { freeDecide, ownSetup, setupFor } from "./brain.svelte";
 import { snapshotChanges, type Snap } from "./changes";
 import { branchPreamble } from "$lib/agent/sessionTools";
 import { contextSize } from "$lib/plan/guidance";
+import { judgeTabs } from "./judgeTabs.svelte";
 import {
   chainOf,
   contextLimit,
@@ -594,6 +595,7 @@ ${text}`
   /** Jagnar came forward for a waiting chat: it is shown, above Settings and the Inbox. */
   #openWaiting(id: string): void {
     ui.closeSettings();
+    if (this.#projectId) judgeTabs.chat(this.#projectId);
     ui.inboxOpen = false;
     if (!layout.state.agentVisible) layout.toggleAgent();
     if (this.selectedId !== id) void this.select(id);

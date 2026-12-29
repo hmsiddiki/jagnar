@@ -25,6 +25,8 @@
   import { switcher } from "$lib/stores/switcher.svelte";
   import { pick } from "$lib/stores/machines";
   import { windows } from "$lib/stores/windows.svelte";
+  import { judgeTabs } from "$lib/stores/judgeTabs.svelte";
+  import { judgeTabOf } from "$lib/agent/judgeTabs";
 
   /** Which machines' items show: "all", "" (This PC) or a master's id. */
   let only = $state("all");
@@ -76,6 +78,13 @@
     const other = machine !== switcher.shown ? windows.windowOfMachine(machine) : null;
     if (other) return windows.openInboxIn(other, item.id);
     if (machine !== switcher.shown) await pick(machine, projects.persist);
+    // A judge question (PLAN-JUDGE-CHAT 6) opens its plan's judge tab beside the Plan screen.
+    const judge = judgeTabOf(item);
+    if (judge) {
+      if (projects.current?.id !== judge.projectId) projects.select(judge.projectId);
+      if (!layout.state.agentVisible) layout.toggleAgent();
+      judgeTabs.open(judge.projectId, judge.planId, judge.title);
+    }
     if (item.open.projectId && projects.current?.id !== item.open.projectId) projects.select(item.open.projectId);
     if (!layout.state.workVisible) layout.toggleWork();
     ui.show(item.open.view);
@@ -83,6 +92,7 @@
 
   function openSession(id: string) {
     ui.inboxOpen = false;
+    if (projects.current) judgeTabs.chat(projects.current.id);
     if (!layout.state.agentVisible) layout.toggleAgent();
     agent.select(id);
   }
@@ -230,7 +240,9 @@
           <p class="text gone">{machineOf(item).name} is not connected.</p>
         {:else}
           <div class="actions">
-            {#if item.open}<button type="button" class="btn" onclick={() => open(item)}>{item.open.label}</button>{/if}
+            {#if item.open}<button type="button" class="btn" onclick={() => open(item)}
+                >{item.open.label || (judgeTabOf(item) ? "Open judge" : "Open")}</button
+              >{/if}
             <button type="button" class="link" onclick={() => inbox.remove(item.id)}>Remove</button>
           </div>
         {/if}

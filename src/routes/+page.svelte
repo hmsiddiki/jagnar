@@ -16,6 +16,9 @@
   import TitleBar from "$lib/components/TitleBar.svelte";
   import Sidebar from "$lib/components/Sidebar.svelte";
   import AgentPane from "$lib/components/AgentPane.svelte";
+  import ChatTabs from "$lib/components/ChatTabs.svelte";
+  import JudgeChat from "$lib/components/JudgeChat.svelte";
+  import { judgeTabs } from "$lib/stores/judgeTabs.svelte";
   import WorkPane from "$lib/components/WorkPane.svelte";
   import MachineHeld from "$lib/components/MachineHeld.svelte";
   import { switcher } from "$lib/stores/switcher.svelte";
@@ -431,6 +434,11 @@
   let s = $derived(layout.state);
   // With AI features off the agent pane is not shown, and the work pane always is.
   let showAgent = $derived(s.agentVisible && settings.value.ai);
+  // PLAN-JUDGE-CHAT 6: the project's judge tab shown in the chat pane (the chat stays mounted under it, hidden).
+  const judgeShown = $derived.by(() => {
+    const p = judgeTabs.of(projects.current?.id);
+    return p.tabs.find((t) => t.planId === p.active) ?? null;
+  });
   let showWork = $derived(s.workVisible || !showAgent);
   let workOnly = $derived(!showAgent && showWork);
   let agentOnly = $derived(showAgent && !showWork);
@@ -469,7 +477,15 @@
             class:fill={agentOnly}
             style:width={agentOnly ? undefined : `${s.agentWidth}px`}
           >
-            <AgentPane />
+            <ChatTabs projectId={projects.current?.id ?? ""} />
+            <div class="chat-shown" class:hidden={!!judgeShown}><AgentPane /></div>
+            {#if judgeShown && projects.current}
+              {#key `${projects.current.id}:${judgeShown.planId}`}
+                <div class="chat-shown">
+                  <JudgeChat projectId={projects.current.id} planId={judgeShown.planId} title={judgeShown.title} />
+                </div>
+              {/key}
+            {/if}
           </div>
         {/if}
         {#if showAgent && showWork}
@@ -560,6 +576,17 @@
   .agent {
     flex: none;
     min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .chat-shown {
+    flex: 1;
+    min-height: 0;
+  }
+
+  .chat-shown.hidden {
+    display: none;
   }
 
   .work {
