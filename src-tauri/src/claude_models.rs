@@ -335,8 +335,10 @@ fn keep(data: &Path, k: &Kept) -> Result<(), String> {
 }
 
 /// How long a kept answer holds when Claude Code's version did not change: new models come to the same version
-/// (Opus 5.6 reached Claude Code 2.1.358 after its answer was kept, so a Mac kept showing Opus 5.5 for days).
-pub const KEPT_FOR_SECS: i64 = 6 * 3600;
+/// (Opus 5.6 reached Claude Code 2.1.358 after its answer was kept, so a Mac kept showing Opus 5.5 for days). Just
+/// under the master's hourly look, so Claude Code is asked at every look, like the update and knowledge check (no
+/// tokens are spent); a window opened in between reads the kept answer.
+pub const KEPT_FOR_SECS: i64 = 55 * 60;
 
 /// The kept answer still holds: the same Claude Code version, asked within `KEPT_FOR_SECS`.
 pub fn still_good(k: &Kept, version: &str, now: i64) -> bool {

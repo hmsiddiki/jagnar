@@ -2230,9 +2230,9 @@ impl Master {
         self.offer_home_install();
         // Tasks and reminders (T1, T2): due ones are run by this master, window or not.
         self.start_task_timer();
-        // Claude Code's current models, asked again when its version changed or the kept answer is older than
-        // claude_models::KEPT_FOR_SECS (plan steps and the picker read the kept answer; nothing waits for this).
-        // Looked at every hour, so a master that runs for days still sees a new model the day it comes.
+        // Claude Code's current models, asked again every hour like the update and knowledge check (a new version
+        // or a kept answer older than claude_models::KEPT_FOR_SECS), so a new model shows within the hour; plan steps
+        // and the picker read the kept answer, nothing waits for this.
         if !cfg!(test) {
             std::thread::spawn(|| {
                 std::thread::sleep(Duration::from_secs(5));
