@@ -983,7 +983,7 @@ pub fn step_text(raw: &str) -> String {
 }
 
 /// An answer without its bare tags (`<invoke>`, `</invoke>`, `<br>`: a name, no attributes) and code-fence lines:
-/// Zorin 2026-12-29, Claude wrapped plain commands in them and the step was lost.
+/// Zorin 2026-12-29, the reader model wrapped plain commands in them and the step was lost.
 fn without_bare_tags(raw: &str) -> String {
     let mut out = String::new();
     let mut rest = raw;
@@ -4032,7 +4032,7 @@ mod tests {
         assert!(!has_step(&step_text(r#"<invoke name="x"> </invoke>"#)));
     }
 
-    /// Zorin 2026-12-29: Claude wrapped plain commands in bare tags or a code fence (`<invoke>press escape`, `<br>`),
+    /// Zorin 2026-12-29: the reader model wrapped plain commands in bare tags or a code fence (`<invoke>press escape`, `<br>`),
     /// and the step was asked again or lost.
     #[test]
     fn commands_in_bare_tags_or_a_fence_are_read() {
