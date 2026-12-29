@@ -65,13 +65,27 @@ pub const READ_EVENT: &str = "plan_chat_read";
 pub const RULE_EVENT: &str = "plan_rule_saved";
 /// What the reply to a saved rule starts with.
 pub const SAVED_LEAD: &str = "Saved for this plan: ";
+/// A check change card settled by the owner's earlier yes for every card with the same fault (PLAN-JUDGE-CHAT step 3).
+pub const SETTLED_EVENT: &str = "plan_change_settled";
+/// What the owner's fact for a yes for all like this starts with (the fault follows, then the owner's words).
+pub const SAME_FAULT_LEAD: &str = "Yes for every check change with the fault: ";
+const SAME_FAULT_SAID: &str = " (the owner said: \"";
+/// The reader's role when a new check change card may carry a fault the owner already said yes for all to.
+pub const SAME_FAULT_SYSTEM: &str = "You compare the fault of a proposed check change with the faults the owner already \
+said yes to for every check change like it, by meaning, in any language. The same fault is the same cause of a wrong \
+check (\"the db check runs on the live database\" and \"the check queries production data\" are the same; a different \
+cause is not), whatever step or check it is on. Answer with JSON only: {\"same\": <the number of the saved fault that \
+is the same, or 0 when none is>}. Never guess: when unsure, 0.";
 /// The words the message to a step at work starts with (tests find it by them).
 pub const HOLD_MARK: &str = "(Jagnar: the owner is changing the plan";
 
 /// The plan agent's role (tests find its question by these words).
 pub const PLANNER_SYSTEM: &str = "You are the plan agent. You read what the owner says about a plan, by its meaning, in \
 any language. Answer with JSON only: {\"meaning\": \"change\" | \"rule\" | \"confirm\" | \"decline\" | \"talk\" | \"unclear\", \
-\"rule\": \"<for rule: the rule as one clear line, in the owner's sense>\", \"edits\": [<the exact edits, for change>], \"why\": \"<why, in the owner's words, for change>\", \"answer\": \"<for \
+\"rule\": \"<for rule: the rule as one clear line, in the owner's sense>\", \"all\": <for confirm of a check change card \
+with a fault: true only when the yes is clearly meant for every card like it (\"yes for all like this\", in any words or \
+language)>, \"same\": [<for all: the numbers of the other open check change cards listed whose fault is the same as \
+the waiting card's, by meaning>], \"edits\": [<the exact edits, for change>], \"why\": \"<why, in the owner's words, for change>\", \"answer\": \"<for \
 talk: your answer in plain words>\", \"plainer\": \"<when unclear: one plainer question, in the owner's language>\"}. \
 \"change\" means the owner clearly asks to change the plan (with a card waiting: to change that change; give the whole \
 change again as it should be). \"rule\" means the owner states a standing fact or rule for this plan that every step \
@@ -295,6 +309,10 @@ pub enum Change {
         check_id: i64,
         why: String,
         replace: Option<NewCheck>,
+        /// The fault in short, in the proposer's words ("check runs on the live database"): one owner yes for all like
+        /// this covers every card with the same fault, read by meaning (PLAN-JUDGE-CHAT step 3). Empty on old cards.
+        #[serde(default)]
+        fault: String,
     },
     /// The owner's change asked in chat: its edits, applied together.
     Edits { edits: Vec<Edit> },
@@ -412,13 +430,14 @@ pub fn card(db: &Db, step: &Step, change: &Change) -> Res<String> {
             check_id,
             why,
             replace,
+            fault,
         } => {
             let old = db::checks(db, step.plan_id, Some(step.id))?
                 .into_iter()
                 .find(|c| c.id == *check_id)
                 .map(|c| super::view::check_words(&c))
                 .unwrap_or_else(|| format!("check {check_id}"));
-            match replace {
+            let line = match replace {
                 Some(n) => format!(
                     "Step {}: replace the check \"{old}\" with \"{}\", because {why}",
                     step.number,
@@ -428,6 +447,11 @@ pub fn card(db: &Db, step: &Step, change: &Change) -> Res<String> {
                     "Step {}: remove the check \"{old}\", because {why}",
                     step.number
                 ),
+            };
+            if fault.trim().is_empty() {
+                line
+            } else {
+                format!("{line}\nFault: {}", fault.trim())
             }
         }
         Change::Edits { edits } => edits_card(db, step.plan_id, edits)?,
@@ -1897,6 +1921,10 @@ pub struct Reading {
     pub meaning: String,
     /// For rule: the rule as one line.
     pub rule: String,
+    /// For confirm: the yes is for every check change card with the same fault.
+    pub all: bool,
+    /// For all: the other open check change cards with the same fault.
+    pub same: Vec<i64>,
     pub edits: Vec<Edit>,
     /// Edits were given that could not be read: why.
     pub unreadable: Option<String>,
@@ -1961,6 +1989,15 @@ pub fn parse_reading(answer: &str) -> Option<Reading> {
     Some(Reading {
         meaning,
         rule: text(&v, "rule"),
+        all: v["all"].as_bool().unwrap_or(false),
+        same: v["same"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_i64().or_else(|| x.as_str()?.trim().parse().ok()))
+                    .collect()
+            })
+            .unwrap_or_default(),
         edits,
         unreadable,
         why: text(&v, "why"),
@@ -2040,10 +2077,21 @@ pub fn planner_prompt(
 ) -> Res<String> {
     let mut p = format!("The plan as it is now:\n{}\n\n", plan_text(db, plan_id)?);
     match waiting {
-        Some(c) => p.push_str(&format!(
-            "The plan change card waiting for the owner's confirm (change {}):\n{}\n\n",
-            c.id, c.card
-        )),
+        Some(c) => {
+            p.push_str(&format!(
+                "The plan change card waiting for the owner's confirm (change {}):\n{}\n\n",
+                c.id, c.card
+            ));
+            if fault_of(c).is_some() {
+                let others = same_fault_candidates(db, plan_id, c.id)?;
+                if !others.is_empty() {
+                    p.push_str(&format!(
+                        "The other open check change cards, with their faults (for a yes for all like this):\n{}\n\n",
+                        others.join("\n")
+                    ));
+                }
+            }
+        }
         None => p.push_str("No plan change card is waiting.\n\n"),
     }
     p.push_str(EDITS_HELP);
@@ -2216,6 +2264,9 @@ fn say_in(
         Some(r) => match r.meaning.as_str() {
             "change" => propose_asked(chat, plan_id, w, r)?,
             "rule" if !r.rule.is_empty() => save_rule(chat, plan_id, &r.rule)?,
+            "confirm" if w.is_some_and(|c| r.all && fault_of(c).is_some()) => {
+                confirm_all(chat, w.expect("waiting"), &r.same, words)?
+            }
             "confirm" if w.is_some() => confirm(chat, w.map(|c| c.id).unwrap_or_default())?,
             "decline" if w.is_some() => leave(chat, w.map(|c| c.id).unwrap_or_default())?,
             "talk" if !r.answer.is_empty() => Answer::Talk(checks::tail(&r.answer, 4000)),
@@ -2347,6 +2398,174 @@ pub fn confirm(chat: &Chat, change_id: i64) -> Result<Answer, String> {
         format!("plan change {change_id} applied; its Inbox item could not be removed: {err}")
     })?;
     Ok(Answer::Applied(done))
+}
+
+/// The fault of a check change card, when it has one.
+pub fn fault_of(c: &PlanChange) -> Option<String> {
+    match &c.change {
+        Change::Check { fault, .. } if !fault.trim().is_empty() => Some(fault.trim().to_string()),
+        _ => None,
+    }
+}
+
+/// The other open check change cards of the plan that carry a fault, one line each, for the plan agent to match.
+fn same_fault_candidates(db: &Db, plan_id: i64, but: i64) -> Res<Vec<String>> {
+    let mut lines = Vec::new();
+    for c in pending(db, plan_id)? {
+        let Some(fault) = fault_of(&c).filter(|_| c.id != but) else {
+            continue;
+        };
+        let step = match c.step_id {
+            Some(id) => format!(" (step {})", db::step_get(db, id)?.number),
+            None => String::new(),
+        };
+        lines.push(format!("- change {}{step}: fault: {fault}", c.id));
+    }
+    Ok(lines)
+}
+
+/// The owner's yes for every check change card like the waiting one (PLAN-JUDGE-CHAT step 3): the waiting card and
+/// the open cards the plan agent read as having the same fault are confirmed, and the fault with the owner's words is
+/// saved as the owner's fact for the plan, so a later card with the same fault is settled without him
+/// (`settle_same_fault`).
+fn confirm_all(
+    chat: &Chat,
+    waiting: &PlanChange,
+    same: &[i64],
+    words: &str,
+) -> Result<Answer, String> {
+    let db = chat.db;
+    let fault = fault_of(waiting).unwrap_or_default();
+    let mut done = match confirm(chat, waiting.id)? {
+        Answer::Applied(d) => d,
+        other => return Ok(other),
+    };
+    for id in same.iter().filter(|id| **id != waiting.id) {
+        let Ok(c) = get(db, *id) else { continue };
+        if c.plan_id != waiting.plan_id || c.status != "proposed" || fault_of(&c).is_none() {
+            continue;
+        }
+        if let Answer::Applied(d) = confirm(chat, c.id)? {
+            done.push(format!("plan change {} (the same fault)", c.id));
+            done.extend(d);
+        }
+    }
+    let text = format!(
+        "{SAME_FAULT_LEAD}{fault}{SAME_FAULT_SAID}{}\")",
+        words.trim()
+    );
+    let known = db::facts(db, waiting.plan_id).map_err(e)?.iter().any(|f| {
+        f.kind == super::runjudge::OWNER_FACT
+            && saved_fault(&f.text).is_some_and(|s| s.eq_ignore_ascii_case(&fault))
+    });
+    if !known {
+        db::fact_add(
+            db,
+            waiting.plan_id,
+            None,
+            super::runjudge::OWNER_FACT,
+            &text,
+            "",
+        )
+        .map_err(e)?;
+    }
+    db::timeline_add(
+        db,
+        waiting.plan_id,
+        chat.run_id,
+        None,
+        "owner",
+        RULE_EVENT,
+        &format!("{SAVED_LEAD}yes for every check change with the fault \"{fault}\""),
+        &json!({"rule": text, "again": known, "fault": fault, "changes": same}),
+    )
+    .map_err(e)?;
+    done.push(format!(
+        "saved for this plan: yes for every check change with the fault \"{fault}\""
+    ));
+    Ok(Answer::Applied(done))
+}
+
+/// The fault of the owner's fact for a yes for all like this, if it is one.
+fn saved_fault(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix(SAME_FAULT_LEAD)?;
+    Some(
+        rest.rfind(SAME_FAULT_SAID)
+            .map_or(rest, |i| &rest[..i])
+            .trim(),
+    )
+}
+
+/// A check change card just proposed (by the doctor, in a run) whose fault the owner already said yes for all to is
+/// applied at once, with no Inbox item and no question (PLAN-JUDGE-CHAT step 3). The same words match at once; other
+/// words are read by the reader's model by meaning. No saved yes for all, no fault, no model or no match: None, and the
+/// card waits for the owner as before. Some: what was applied (its steps are open again).
+pub fn settle_same_fault(
+    db: &Db,
+    reader: &Reader,
+    c: &PlanChange,
+    run_id: Option<&str>,
+) -> Res<Option<Vec<String>>> {
+    let Some(fault) = fault_of(c).filter(|_| c.status == "proposed") else {
+        return Ok(None);
+    };
+    let saved: Vec<(i64, String, String)> = db::facts(db, c.plan_id)?
+        .into_iter()
+        .filter(|f| f.kind == super::runjudge::OWNER_FACT)
+        .filter_map(|f| saved_fault(&f.text).map(|s| (f.id, s.to_string(), f.text.clone())))
+        .collect();
+    if saved.is_empty() {
+        return Ok(None);
+    }
+    let found = match saved
+        .iter()
+        .find(|(_, s, _)| s.eq_ignore_ascii_case(&fault))
+    {
+        Some(f) => Some(f.clone()),
+        None => {
+            let list: Vec<String> = saved
+                .iter()
+                .map(|(id, s, _)| format!("{id}: {s}"))
+                .collect();
+            let prompt = format!(
+                "The faults the owner said yes to for every check change like it:\n{}\n\nThe new check change:\n{}\nIts fault: {fault}\n",
+                list.join("\n"),
+                c.card
+            );
+            let read = super::handover::ask_small(
+                reader.env,
+                reader.setup,
+                reader.model,
+                SAME_FAULT_SYSTEM,
+                "Runner: is this the fault you said yes to for all?",
+                &prompt,
+            );
+            let same = read
+                .ok()
+                .and_then(|(_, t, _)| crate::plan::js::json_in(&t))
+                .and_then(|v| v["same"].as_i64());
+            same.and_then(|id| saved.iter().find(|(f, _, _)| *f == id).cloned())
+        }
+    };
+    let Some((fact_id, _, text)) = found else {
+        return Ok(None);
+    };
+    let done = apply(db, c.id, run_id)?;
+    db::timeline_add(
+        db,
+        c.plan_id,
+        run_id,
+        c.step_id,
+        "runner",
+        SETTLED_EVENT,
+        &format!(
+            "plan change {} settled by the owner's yes for all like this ({text}): {}",
+            c.id,
+            done.join("; ")
+        ),
+        &json!({"change_id": c.id, "fact_id": fact_id, "fault": fault, "done": done}),
+    )?;
+    Ok(Some(done))
 }
 
 /// The owner said no to a waiting change: the plan stays as it is, its item goes at once, and the steps it paused go

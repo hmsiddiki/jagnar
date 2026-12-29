@@ -1904,3 +1904,218 @@ fn a_rule_with_no_run_going_is_saved_and_nobody_is_told() {
     let a = say(&chat(&w), w.plan, None, "remember that").unwrap();
     assert_eq!(a, Answer::Ask("What should every step follow?".into()));
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// One yes covers every check with the same fault (PLAN-JUDGE-CHAT step 3).
+// ---------------------------------------------------------------------------------------------------------------
+
+const LIVE_DB: &str = "check runs on the live database";
+const BACKSLASHES: &str = "PHP backslashes unquoted";
+
+/// The doctor's card: the step's own check is replaced, for a fault said in short.
+fn check_card(w: &World, s: &Step, fault: &str) -> PlanChange {
+    let check_id = db::checks(&w.db, w.plan, Some(s.id)).unwrap()[0].id;
+    db::step_set_status(&w.db, s.id, Status::SetAside).unwrap();
+    let c = propose(
+        &w.db,
+        s,
+        Some(RUN),
+        "doctor",
+        "the check itself is wrong",
+        Change::Check {
+            check_id,
+            why: format!("the check is wrong ({fault})"),
+            replace: Some(NewCheck {
+                kind: "command".into(),
+                spec: json!({"command": format!("echo fixed {}", s.number)}),
+            }),
+            fault: fault.into(),
+        },
+    )
+    .unwrap();
+    hold(&w.db, None, &c, Some(RUN)).unwrap();
+    c
+}
+
+fn yes_for_all_facts(w: &World) -> Vec<db::Fact> {
+    db::facts(&w.db, w.plan)
+        .unwrap()
+        .into_iter()
+        .filter(|f| {
+            f.kind == crate::plan::v2::runjudge::OWNER_FACT && f.text.starts_with(SAME_FAULT_LEAD)
+        })
+        .collect()
+}
+
+#[test]
+fn a_check_card_carries_its_fault_and_an_old_card_reads_without_one() {
+    let w = world();
+    let (s1, _, _) = three_steps(&w);
+    let c = check_card(&w, &s1, LIVE_DB);
+    assert!(c.card.contains(&format!("Fault: {LIVE_DB}")), "{}", c.card);
+    assert_eq!(
+        fault_of(&get(&w.db, c.id).unwrap()),
+        Some(LIVE_DB.to_string())
+    );
+    let old: Change = serde_json::from_value(
+        json!({"kind": "check", "check_id": 5, "why": "x", "replace": null}),
+    )
+    .unwrap();
+    assert!(matches!(old, Change::Check { ref fault, .. } if fault.is_empty()));
+}
+
+#[test]
+fn a_yes_for_all_confirms_every_open_card_with_the_same_fault_and_is_saved_for_the_plan() {
+    let w = world();
+    let (s1, s2, s3) = three_steps(&w);
+    let c1 = check_card(&w, &s1, LIVE_DB);
+    let c2 = check_card(&w, &s2, "the db check runs against the live database");
+    let c3 = check_card(&w, &s3, BACKSLASHES);
+    sync(&w.db, &w.db, w.plan, Some(RUN)).unwrap();
+    assert_eq!(items(&w.db).len(), 3);
+    let (id2, id3) = (c2.id, c3.id);
+    planner(&w, move |p| {
+        // The other open check cards are listed with their faults, for the plan agent to match by meaning.
+        assert!(
+            p.contains(&format!(
+                "change {id2} (step 2): fault: the db check runs against the live database"
+            )) && p.contains(&format!("change {id3} (step 3): fault: {BACKSLASHES}")),
+            "{p}"
+        );
+        Some(format!(
+            r#"{{"meaning": "confirm", "all": true, "same": [{id2}]}}"#
+        ))
+    });
+    let a = say(
+        &chat(&w),
+        w.plan,
+        Some(c1.id),
+        "oui, pour tous les cas pareils",
+    )
+    .unwrap();
+    assert!(
+        matches!(&a, Answer::Applied(d) if d.iter().any(|l| l.contains("step 1 reopened")) && d.iter().any(|l| l.contains("step 2 reopened"))),
+        "{a:?}"
+    );
+    assert_eq!(get(&w.db, c1.id).unwrap().status, "applied");
+    assert_eq!(get(&w.db, c2.id).unwrap().status, "applied");
+    assert_eq!(get(&w.db, c3.id).unwrap().status, "proposed");
+    assert_eq!(step(&w, s3.id).status, Status::SetAside);
+    let left = items(&w.db);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].key.as_deref(), Some(key(c3.id).as_str()));
+    let f = yes_for_all_facts(&w);
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert!(
+        f[0].text.contains(LIVE_DB) && f[0].text.contains("oui, pour tous les cas pareils"),
+        "{}",
+        f[0].text
+    );
+}
+
+#[test]
+fn a_plain_yes_confirms_only_its_card_and_saves_nothing() {
+    let w = world();
+    let (s1, s2, _) = three_steps(&w);
+    let c1 = check_card(&w, &s1, LIVE_DB);
+    let c2 = check_card(&w, &s2, LIVE_DB);
+    sync(&w.db, &w.db, w.plan, Some(RUN)).unwrap();
+    planner(&w, |_| Some(r#"{"meaning": "confirm"}"#.into()));
+    let a = say(&chat(&w), w.plan, Some(c1.id), "yes").unwrap();
+    assert!(matches!(a, Answer::Applied(_)), "{a:?}");
+    assert_eq!(get(&w.db, c1.id).unwrap().status, "applied");
+    assert_eq!(get(&w.db, c2.id).unwrap().status, "proposed");
+    assert_eq!(items(&w.db).len(), 1);
+    assert!(yes_for_all_facts(&w).is_empty());
+}
+
+fn reader(w: &World) -> Reader<'_> {
+    Reader {
+        env: &w.env,
+        setup: &w.setup,
+        model: MODEL,
+        judge: None,
+    }
+}
+
+#[test]
+fn a_later_card_with_a_fault_the_owner_said_yes_for_all_to_is_settled_without_him() {
+    let w = world();
+    let (s1, s2, s3) = three_steps(&w);
+    // No yes for all saved: nothing is asked, the card waits for the owner.
+    w.env
+        .set_agent(|call| panic!("nobody is asked: {}", call.prompt));
+    let c0 = check_card(&w, &s3, LIVE_DB);
+    assert_eq!(
+        settle_same_fault(&w.db, &reader(&w), &c0, Some(RUN)).unwrap(),
+        None
+    );
+    end_unapplied(
+        &w.db,
+        c0.id,
+        Some(RUN),
+        "declined",
+        DECLINED_EVENT,
+        "owner",
+        "test",
+    )
+    .unwrap();
+
+    let c1 = check_card(&w, &s1, LIVE_DB);
+    planner(&w, |_| {
+        Some(r#"{"meaning": "confirm", "all": true}"#.into())
+    });
+    say(
+        &chat(&w),
+        w.plan,
+        Some(c1.id),
+        "yes, for every one like this",
+    )
+    .unwrap();
+    let fact = yes_for_all_facts(&w).pop().expect("saved");
+
+    // The same fault in other words: the model reads it as the saved one; applied with no Inbox item.
+    let fid = fact.id;
+    w.env.set_agent(move |call| {
+        assert!(
+            call.prompt.starts_with(SAME_FAULT_SYSTEM),
+            "{}",
+            call.prompt
+        );
+        let same = if call
+            .prompt
+            .contains("the db check is pointed at the production database")
+        {
+            fid
+        } else {
+            0
+        };
+        AgentReply {
+            result: Some(format!(r#"{{"same": {same}}}"#)),
+            ..Default::default()
+        }
+    });
+    let c2 = check_card(
+        &w,
+        &s2,
+        "the db check is pointed at the production database",
+    );
+    let done = settle_same_fault(&w.db, &reader(&w), &c2, Some(RUN)).unwrap();
+    assert!(done.is_some_and(|d| d.iter().any(|l| l.contains("step 2 reopened"))));
+    assert_eq!(get(&w.db, c2.id).unwrap().status, "applied");
+    assert_eq!(step(&w, s2.id).status, Status::Open);
+    let e = events(&w, SETTLED_EVENT);
+    assert_eq!(e.len(), 1);
+    assert_eq!(e[0].data["change_id"], c2.id);
+    sync(&w.db, &w.db, w.plan, Some(RUN)).unwrap();
+    assert!(items(&w.db).is_empty());
+
+    // Another fault still waits for the owner.
+    db::step_set_status(&w.db, s3.id, Status::Open).unwrap();
+    let c3 = check_card(&w, &s3, BACKSLASHES);
+    assert_eq!(
+        settle_same_fault(&w.db, &reader(&w), &c3, Some(RUN)).unwrap(),
+        None
+    );
+    assert_eq!(get(&w.db, c3.id).unwrap().status, "proposed");
+}

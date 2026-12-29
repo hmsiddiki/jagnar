@@ -504,6 +504,7 @@ fn a_check_that_had_to_be_replaced_is_a_runner_mistake() {
             check_id: c.id,
             why: "the page needs a login".into(),
             replace: None,
+            fault: String::new(),
         },
     )
     .unwrap();

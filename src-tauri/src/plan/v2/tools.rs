@@ -1409,6 +1409,7 @@ pub fn definitions() -> Value {
                 }, "required": ["title", "checks"]}},
                 "check_id": {"type": "integer", "description": "check_wrong: the step's check that is wrong"},
                 "check_why": str_prop("check_wrong: why the check itself is wrong"),
+                "check_fault": str_prop("check_wrong: the fault in a few words, general enough to name the same fault on another check (\"check runs on the live database\")"),
                 "replace": {"type": "object", "description": "check_wrong: the right check ({kind, spec}); leave out to remove it"},
                 "question": str_prop("owner: the typed question for the owner"),
                 "answers": {"type": "array", "items": {"type": "string"}, "description": "owner: the answers offered"},

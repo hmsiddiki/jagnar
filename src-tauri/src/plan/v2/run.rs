@@ -3172,6 +3172,20 @@ impl<'a> Runner<'a> {
                 // The same path as a change asked in chat: the step waits for it, its card goes to the Inbox, and the
                 // owner's confirm (by meaning, `change::say`) applies it and the step goes on.
                 let c = doctor::propose(&self.db, &self.cfg.run_id, step, d)?;
+                // A check fault the owner already said yes for all to is settled now, without asking him again.
+                let model = handover::small_model(&self.cfg.setup, &self.cfg.model);
+                let reader = blockers::Reader {
+                    env: self.env,
+                    setup: &self.cfg.setup,
+                    model: &model,
+                    judge: None,
+                };
+                if change::settle_same_fault(&self.db, &reader, &c, Some(&self.cfg.run_id))?
+                    .is_some()
+                {
+                    self.write_view()?;
+                    return Ok(Worked::Held);
+                }
                 change::hold(&self.db, None, &c, Some(&self.cfg.run_id))?;
                 self.sync_blockers()?;
                 format!(

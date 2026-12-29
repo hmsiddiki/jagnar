@@ -69,6 +69,9 @@ pub struct Diagnosis {
     pub check_id: Option<i64>,
     #[serde(default)]
     pub check_why: String,
+    /// check_wrong: the fault in short, general enough to name the same fault on another check.
+    #[serde(default)]
+    pub check_fault: String,
     #[serde(default)]
     pub replace: Option<NewCheck>,
     #[serde(default)]
@@ -160,6 +163,7 @@ pub fn parse(args: &Value) -> (Diagnosis, Vec<String>) {
         approach: text(args, "approach"),
         check_id: args["check_id"].as_i64(),
         check_why: text(args, "check_why"),
+        check_fault: text(args, "check_fault"),
         replace: args["replace"]
             .is_object()
             .then(|| new_check(&args["replace"])),
@@ -551,8 +555,8 @@ pub fn prompt(
          test, and call step_ready.\n\
          - split: the step is bigger than one line of work; name the sub-steps, each with its goal and its own checks. \
          It becomes a plan change that waits for the owner's confirm.\n\
-         - check_wrong: the check itself is wrong (check_id, check_why, and replace with the right check, or none to \
-         remove it). It becomes a plan change that waits for the owner's confirm.\n\
+         - check_wrong: the check itself is wrong (check_id, check_why, check_fault: the fault in a few words that \
+         would name the same fault on another check, and replace with the right check, or none to remove it). It becomes a plan change that waits for the owner's confirm.\n\
          - owner: only the owner can unblock it (a secret, money, an action outside the plan's world that can't be \
          undone, or breaking the agreed design): the question and your reasons.\n\
          - cannot: it cannot be done in this plan, with your reasons.\n\n\
@@ -649,6 +653,12 @@ pub fn propose(db: &Db, run_id: &str, step: &Step, d: &Diagnosis) -> Res<PlanCha
             check_id: d.check_id.unwrap_or(0),
             why: d.check_why.clone(),
             replace: d.replace.clone(),
+            // No fault given: its why stands for it.
+            fault: if d.check_fault.is_empty() {
+                d.check_why.clone()
+            } else {
+                d.check_fault.clone()
+            },
         },
     };
     change::propose(db, step, Some(run_id), "doctor", &d.summary(), c)
