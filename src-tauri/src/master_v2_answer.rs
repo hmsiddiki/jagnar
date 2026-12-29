@@ -51,6 +51,7 @@ fn answer_json(a: &Answer) -> Value {
         Answer::Card(_) => "card",
         Answer::Ask(_) => "ask",
         Answer::Talk(_) => "talk",
+        Answer::Saved(_) => "saved",
         Answer::Applied(_) => "applied",
         Answer::Left(_) => "left",
     };

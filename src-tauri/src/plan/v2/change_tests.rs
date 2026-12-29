@@ -1796,3 +1796,111 @@ fn numbers_written_as_text_and_steps_as_numbers_are_read() {
     .unwrap();
     assert!(matches!(c, Change::Check { check_id: 5, .. }));
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// A rule said once (PLAN-JUDGE-CHAT step 1).
+// ---------------------------------------------------------------------------------------------------------------
+
+#[test]
+fn a_rule_is_read_with_its_line() {
+    let r = parse_reading(r#"{"meaning": "Rule", "rule": " aloelo.dev is localhost "}"#).unwrap();
+    assert_eq!(
+        (r.meaning.as_str(), r.rule.as_str()),
+        ("rule", "aloelo.dev is localhost")
+    );
+}
+
+#[test]
+fn a_rule_said_once_is_saved_for_the_whole_plan_and_told_to_the_running_step() {
+    let w = world();
+    let (s1, s2, _) = three_steps(&w);
+    db::step_set_status(&w.db, s1.id, Status::Working).unwrap();
+    planner(&w, |p| {
+        Some(match owner_said(p).as_str() {
+            "aloelo.dev c'est localhost, toujours" => {
+                r#"{"meaning": "rule", "rule": "aloelo.dev is localhost"}"#.into()
+            }
+            "ALOELO.DEV is localhost" => {
+                r#"{"meaning": "rule", "rule": "aloelo.dev is localhost "}"#.into()
+            }
+            _ => STEP2_CHANGE.into(),
+        })
+    });
+    let controls = Controls::default();
+    let ch = Chat {
+        controls: Some(&controls),
+        ..chat(&w)
+    };
+
+    // Saved at once, no card: the reply names it.
+    let a = say(&ch, w.plan, None, "aloelo.dev c'est localhost, toujours").unwrap();
+    assert_eq!(
+        a,
+        Answer::Saved("Saved for this plan: aloelo.dev is localhost".into())
+    );
+    assert_eq!(a.words(), "Saved for this plan: aloelo.dev is localhost");
+    let owner: Vec<_> = db::facts(&w.db, w.plan)
+        .unwrap()
+        .into_iter()
+        .filter(|f| f.kind == crate::plan::v2::runjudge::OWNER_FACT)
+        .collect();
+    assert_eq!(owner.len(), 1);
+    assert_eq!(owner[0].text, "aloelo.dev is localhost");
+    assert!(pending(&w.db, w.plan).unwrap().is_empty());
+    assert!(items(&w.db).is_empty());
+    assert_eq!(events(&w, RULE_EVENT).len(), 1);
+
+    // The step at work is told at once; the next step's packet holds it as settled.
+    let told = controls.take_told();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("aloelo.dev is localhost"), "{}", told[0]);
+    let p = super::super::handover::packet(&w.db, s2.id).unwrap();
+    assert!(
+        p.contains("the owner's own words for the whole plan")
+            && p.contains("aloelo.dev is localhost"),
+        "{p}"
+    );
+
+    // Said again: one fact still, said as saved all the same.
+    let a = say(&ch, w.plan, None, "ALOELO.DEV is localhost").unwrap();
+    assert_eq!(
+        a,
+        Answer::Saved("Saved for this plan: aloelo.dev is localhost".into())
+    );
+    let n = db::facts(&w.db, w.plan)
+        .unwrap()
+        .iter()
+        .filter(|f| f.kind == crate::plan::v2::runjudge::OWNER_FACT)
+        .count();
+    assert_eq!(n, 1);
+
+    // A change word still makes a change card.
+    let a = say(&ch, w.plan, None, "step 2 must prove saving").unwrap();
+    assert!(matches!(a, Answer::Card(_)), "{a:?}");
+}
+
+#[test]
+fn a_rule_with_no_run_going_is_saved_and_nobody_is_told() {
+    let w = world();
+    three_steps(&w);
+    planner(&w, |_| {
+        Some(r#"{"meaning": "rule", "rule": "never touch the live database"}"#.into())
+    });
+    let a = say(&chat(&w), w.plan, None, "never touch the live database").unwrap();
+    assert_eq!(
+        a,
+        Answer::Saved("Saved for this plan: never touch the live database".into())
+    );
+    let e = events(&w, RULE_EVENT);
+    assert_eq!(e.len(), 1);
+    assert_eq!(e[0].data["told"], false);
+    // A rule with no line is asked again, never saved empty.
+    planner(&w, |_| {
+        Some(
+            r#"{"meaning": "rule", "rule": "", "plainer": "What should every step follow?"}"#
+                .into(),
+        )
+    });
+    let a = say(&chat(&w), w.plan, None, "remember that").unwrap();
+    assert_eq!(a, Answer::Ask("What should every step follow?".into()));
+}

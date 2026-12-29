@@ -1348,7 +1348,7 @@ pub fn chat_apply(
             Some(step.id),
             "judge",
             PASSED_ON_EVENT,
-            &format!("the judge passes the owner's words on to the plan's other steps: {pass_on}"),
+            &format!("{}{pass_on}", super::change::SAVED_LEAD),
             &json!({"pass_on": pass_on, "said": said}),
         )?;
         taken.pass_on = pass_on;

@@ -4168,7 +4168,7 @@ impl<'a> Runner<'a> {
             ));
         }
         if !t.pass_on.is_empty() {
-            l.push_str(&format!("; the plan's other steps follow: {}", t.pass_on));
+            l.push_str(&format!("; {}{}", change::SAVED_LEAD, t.pass_on));
         }
         if t.plan_change {
             l.push_str("; they are about the plan itself, so the plan agent reads them");

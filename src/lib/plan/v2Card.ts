@@ -32,7 +32,7 @@ export type V2Act = "choose" | "confirm" | "reply" | "secret" | "leave" | "say";
 
 /** What the master answered. */
 export interface V2Reply {
-  kind: "card" | "ask" | "declined" | "resolved" | "do_here" | "talk" | "applied" | "left" | "started";
+  kind: "card" | "ask" | "declined" | "resolved" | "do_here" | "talk" | "saved" | "applied" | "left" | "started";
   text: string;
 }
 

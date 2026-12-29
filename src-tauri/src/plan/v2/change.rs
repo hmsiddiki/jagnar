@@ -61,16 +61,22 @@ pub const OWNER_EVENT: &str = "plan_chat_owner";
 pub const ANSWER_EVENT: &str = "plan_chat_answered";
 /// How the plan agent read the owner's words.
 pub const READ_EVENT: &str = "plan_chat_read";
+/// A rule the owner said for the whole plan, saved as the owner's fact (PLAN-JUDGE-CHAT step 1).
+pub const RULE_EVENT: &str = "plan_rule_saved";
+/// What the reply to a saved rule starts with.
+pub const SAVED_LEAD: &str = "Saved for this plan: ";
 /// The words the message to a step at work starts with (tests find it by them).
 pub const HOLD_MARK: &str = "(Jagnar: the owner is changing the plan";
 
 /// The plan agent's role (tests find its question by these words).
 pub const PLANNER_SYSTEM: &str = "You are the plan agent. You read what the owner says about a plan, by its meaning, in \
-any language. Answer with JSON only: {\"meaning\": \"change\" | \"confirm\" | \"decline\" | \"talk\" | \"unclear\", \
-\"edits\": [<the exact edits, for change>], \"why\": \"<why, in the owner's words, for change>\", \"answer\": \"<for \
+any language. Answer with JSON only: {\"meaning\": \"change\" | \"rule\" | \"confirm\" | \"decline\" | \"talk\" | \"unclear\", \
+\"rule\": \"<for rule: the rule as one clear line, in the owner's sense>\", \"edits\": [<the exact edits, for change>], \"why\": \"<why, in the owner's words, for change>\", \"answer\": \"<for \
 talk: your answer in plain words>\", \"plainer\": \"<when unclear: one plainer question, in the owner's language>\"}. \
 \"change\" means the owner clearly asks to change the plan (with a card waiting: to change that change; give the whole \
-change again as it should be). \"confirm\" means a plan change card is waiting and the reply clearly agrees to it; \
+change again as it should be). \"rule\" means the owner states a standing fact or rule for this plan that every step \
+must follow from now on (\"aloelo.dev is localhost\", \"never touch the live database\") and asks no step to be added, \
+changed or dropped: it is saved for the whole plan at once, with no card. \"confirm\" means a plan change card is waiting and the reply clearly agrees to it; \
 \"decline\" that it clearly says no to it. \"talk\" is a question or a remark that asks no change: answer it, saying \
 what would change, why, and what it means for done steps, the brief and later steps. Use only step numbers the plan \
 has. Never guess: when the reply does not clearly say one of these, meaning is \"unclear\".";
@@ -1862,6 +1868,8 @@ pub enum Answer {
     Ask(String),
     /// The plan agent answered a question. Nothing changed.
     Talk(String),
+    /// A rule for the whole plan was saved at once (no card): "Saved for this plan: <the rule>".
+    Saved(String),
     /// Confirmed and applied: what changed, one line each.
     Applied(Vec<String>),
     /// Left as it was: the plan did not change.
@@ -1872,7 +1880,11 @@ impl Answer {
     /// What the chat shows.
     pub fn words(&self) -> String {
         match self {
-            Answer::Card(t) | Answer::Ask(t) | Answer::Talk(t) | Answer::Left(t) => t.clone(),
+            Answer::Card(t)
+            | Answer::Ask(t)
+            | Answer::Talk(t)
+            | Answer::Saved(t)
+            | Answer::Left(t) => t.clone(),
             Answer::Applied(done) => format!("Done: {}.", done.join("; ")),
         }
     }
@@ -1881,8 +1893,10 @@ impl Answer {
 /// What the plan agent read in the owner's words.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Reading {
-    /// change / confirm / decline / talk / unclear
+    /// change / rule / confirm / decline / talk / unclear
     pub meaning: String,
+    /// For rule: the rule as one line.
+    pub rule: String,
     pub edits: Vec<Edit>,
     /// Edits were given that could not be read: why.
     pub unreadable: Option<String>,
@@ -1926,7 +1940,11 @@ fn numbers_as_text(v: &mut Value) {
 pub fn parse_reading(answer: &str) -> Option<Reading> {
     let v = crate::plan::js::json_in(answer)?;
     let meaning = v.get("meaning")?.as_str()?.trim().to_lowercase();
-    if !["change", "confirm", "decline", "talk", "unclear", "step"].contains(&meaning.as_str()) {
+    if ![
+        "change", "rule", "confirm", "decline", "talk", "unclear", "step",
+    ]
+    .contains(&meaning.as_str())
+    {
         return None;
     }
     let (edits, unreadable) = match v.get("edits") {
@@ -1942,6 +1960,7 @@ pub fn parse_reading(answer: &str) -> Option<Reading> {
     };
     Some(Reading {
         meaning,
+        rule: text(&v, "rule"),
         edits,
         unreadable,
         why: text(&v, "why"),
@@ -2196,6 +2215,7 @@ fn say_in(
         None => Answer::Ask(ask_again(w, "")),
         Some(r) => match r.meaning.as_str() {
             "change" => propose_asked(chat, plan_id, w, r)?,
+            "rule" if !r.rule.is_empty() => save_rule(chat, plan_id, &r.rule)?,
             "confirm" if w.is_some() => confirm(chat, w.map(|c| c.id).unwrap_or_default())?,
             "decline" if w.is_some() => leave(chat, w.map(|c| c.id).unwrap_or_default())?,
             "talk" if !r.answer.is_empty() => Answer::Talk(checks::tail(&r.answer, 4000)),
@@ -2215,6 +2235,46 @@ fn say_in(
     )
     .map_err(e)?;
     Ok(Some(out))
+}
+
+/// A rule the owner said for the whole plan (PLAN-JUDGE-CHAT step 1): not a plan change, so no card. It is saved at
+/// once as the owner's fact, which every later step's packet shows as settled (handover.rs), and a step at work in the
+/// run is told it now through the run's controls. Said again, it is not saved twice.
+fn save_rule(chat: &Chat, plan_id: i64, rule: &str) -> Result<Answer, String> {
+    let db = chat.db;
+    let rule = rule.trim();
+    let known = db::facts(db, plan_id)
+        .map_err(e)?
+        .iter()
+        .any(|f| f.kind == super::runjudge::OWNER_FACT && f.text.trim().eq_ignore_ascii_case(rule));
+    if !known {
+        db::fact_add(db, plan_id, None, super::runjudge::OWNER_FACT, rule, "").map_err(e)?;
+    }
+    let working: Vec<String> = db::steps(db, plan_id)
+        .map_err(e)?
+        .into_iter()
+        .filter(|s| s.status == Status::Working && !s.archived)
+        .map(|s| s.number)
+        .collect();
+    let told = !known && !working.is_empty() && chat.controls.is_some();
+    if told && let Some(ctl) = chat.controls {
+        ctl.tell_agent(&format!(
+            "(Jagnar: the owner's rule for the whole plan, said just now in the plan's chat (settled: follow it from \
+             here, and change work you already did that goes against it; never ask the owner for this again): {rule})"
+        ));
+    }
+    db::timeline_add(
+        db,
+        plan_id,
+        chat.run_id,
+        None,
+        "owner",
+        RULE_EVENT,
+        &format!("{SAVED_LEAD}{rule}"),
+        &json!({"rule": rule, "again": known, "told": told, "working": working}),
+    )
+    .map_err(e)?;
+    Ok(Answer::Saved(format!("{SAVED_LEAD}{rule}")))
 }
 
 /// A change read in the owner's words: checked, then proposed in place of the one waiting, its steps paused and its

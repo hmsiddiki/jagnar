@@ -2738,9 +2738,19 @@ mod agent_asks {
         let read = events(&w, crate::plan::v2::runjudge::CHAT_READ_EVENT);
         assert_eq!(read.len(), 1);
         assert_eq!(read[0].data["given"], true);
-        assert_eq!(
-            events(&w, crate::plan::v2::runjudge::PASSED_ON_EVENT).len(),
-            1
+        assert!(
+            read[0]
+                .reason
+                .contains("Saved for this plan: keep the settings in one JSON row in every step"),
+            "{}",
+            read[0].reason
+        );
+        let passed = events(&w, crate::plan::v2::runjudge::PASSED_ON_EVENT);
+        assert_eq!(passed.len(), 1);
+        assert!(
+            passed[0].reason.starts_with("Saved for this plan: "),
+            "{}",
+            passed[0].reason
         );
     }
 

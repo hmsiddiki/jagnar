@@ -184,6 +184,12 @@ impl Controls {
         self.asks().direct.pop_front()
     }
 
+    /// Tests: the words waiting for the agent as they are, taken.
+    #[cfg(test)]
+    pub fn take_told(&self) -> Vec<String> {
+        self.asks().direct.drain(..).collect()
+    }
+
     /// Messages not taken yet.
     pub fn waiting_messages(&self) -> usize {
         self.asks().said.len()
