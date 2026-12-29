@@ -356,7 +356,7 @@ pub fn timeline(db: &crate::store::Db, plan_id: i64, after_id: i64) -> Res<Page>
     let steps = db::steps(db, plan_id)?;
     let events = db::timeline(db, plan_id, after_id)?;
     let last_id = events.last().map_or(after_id, |l| l.id);
-    let mut lines = Vec::new();
+    let mut lines: Vec<Line> = Vec::new();
     for ev in events {
         let Some((kind, state)) = kind_of(&ev.event) else {
             continue;
@@ -365,6 +365,16 @@ pub fn timeline(db: &crate::store::Db, plan_id: i64, after_id: i64) -> Res<Page>
             "chat" => ev.data["text"].as_str().unwrap_or(&ev.reason).to_string(),
             _ => ev.reason.clone(),
         };
+        // The judge's reply to a rule is the rule's own "Saved for this plan" line: shown once.
+        if (kind, state) == ("chat", "judge")
+            && lines
+                .iter()
+                .rev()
+                .find(|l| l.kind != "chat" || l.state != "owner")
+                .is_some_and(|l| l.kind == "rule_saved" && l.text.trim() == text.trim())
+        {
+            continue;
+        }
         let item_id = match ev.data["item_id"].as_str() {
             Some(id) => Some(id.to_string()),
             None if kind == "question" => ev.data["blocker_id"]

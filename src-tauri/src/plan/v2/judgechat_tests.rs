@@ -233,6 +233,93 @@ fn a_rule_said_in_the_judge_tab_is_saved_and_told_to_the_step_at_work() {
             .iter()
             .any(|l| l.kind == "rule_saved" && l.state == "saved")
     );
+    // The judge's reply is the rule line itself: the tab shows it once.
+    let saved = page
+        .lines
+        .iter()
+        .filter(|l| l.text == "Saved for this plan: never touch the live database")
+        .count();
+    assert_eq!(saved, 1, "{:?}", page.lines);
+}
+
+#[test]
+fn a_rule_that_goes_against_a_check_changes_that_check_with_no_card() {
+    let w = world();
+    db::step_set_status(&w.db, step(&w, "1").id, Status::Done).unwrap();
+    db::step_set_status(&w.db, step(&w, "3").id, Status::Working).unwrap();
+    let old3 = db::checks(&w.db, w.plan, Some(step(&w, "3").id)).unwrap()[0].id;
+    let old1 = db::checks(&w.db, w.plan, Some(step(&w, "1").id)).unwrap()[0].id;
+    reader(&w, move |_| {
+        json!({"meaning": "rule", "rule": "every report goes in out/", "edits": [
+            {"op": "change_step", "step": "3", "remove_checks": [old3],
+             "add_checks": [{"kind": "file", "spec": {"path": "out/3.txt", "contains": "done"}}]},
+            {"op": "change_step", "step": "1", "remove_checks": [old1],
+             "add_checks": [{"kind": "file", "spec": {"path": "out/1.txt", "contains": "done"}}]},
+            {"op": "change_step", "step": "2", "title": "Not a check edit"}
+        ]})
+        .to_string()
+    });
+    let controls = Controls::default();
+    let a = say(
+        &chat(&w, Some(&controls), Some(RUN)),
+        w.plan,
+        "reports always go in the out folder",
+    )
+    .unwrap();
+    let Answer::Saved(text) = &a else {
+        panic!("{a:?}")
+    };
+    assert!(text.starts_with("Saved for this plan: every report goes in out/"), "{text}");
+    assert!(text.contains("step 3 changed"), "{text}");
+    // Step 3 (not done) now checks out/3.txt; done step 1 and the title edit are left alone.
+    let c3 = db::checks(&w.db, w.plan, Some(step(&w, "3").id)).unwrap();
+    assert_eq!(c3.len(), 1);
+    assert_eq!(c3[0].spec["path"], "out/3.txt");
+    let c1 = db::checks(&w.db, w.plan, Some(step(&w, "1").id)).unwrap();
+    assert_eq!(c1[0].id, old1);
+    assert_eq!(step(&w, "2").title, "Save the settings");
+    // No card waits, and the step at work hears the changed checks with the rule.
+    assert!(change::pending(&w.db, w.plan).unwrap().is_empty());
+    let told = controls.take_told();
+    assert_eq!(told.len(), 1);
+    assert!(told[0].contains("out/3.txt"), "{told:?}");
+}
+
+#[test]
+fn a_step_added_on_the_same_model_as_the_others_gets_that_model() {
+    let w = world();
+    for n in ["1", "2", "3"] {
+        let s = step(&w, n);
+        let mut new = NewStep {
+            number: s.number.clone(),
+            title: s.title.clone(),
+            goal: s.goal.clone(),
+            model: "claude-haiku-5-5".into(),
+            ..Default::default()
+        };
+        new.status = Some(s.status);
+        db::step_update(&w.db, s.id, &new).unwrap();
+    }
+    let text = change::plan_text(&w.db, w.plan).unwrap();
+    assert!(text.contains("- 1 Settings form [open] (model claude-haiku-5-5)"), "{text}");
+    let added = change::Edit::AddStep {
+        number: String::new(),
+        title: "Settings export".into(),
+        goal: String::new(),
+        requirements: vec![],
+        needs: vec![],
+        after: String::new(),
+        checks: vec![],
+        model: " claude-haiku-5-5 ".into(),
+    };
+    let parsed: Vec<change::Edit> = serde_json::from_value(json!([
+        {"op": "add_step", "title": "Settings export", "model": " claude-haiku-5-5 "}
+    ]))
+    .unwrap();
+    assert_eq!(parsed, vec![added]);
+    let mut done = Vec::new();
+    change::apply_edit(&w.db, w.plan, &parsed[0], &mut done).unwrap();
+    assert_eq!(step(&w, "4").model, "claude-haiku-5-5");
 }
 
 #[test]

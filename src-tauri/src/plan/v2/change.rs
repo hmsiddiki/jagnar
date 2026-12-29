@@ -90,14 +90,14 @@ talk: your answer in plain words>\", \"plainer\": \"<when unclear: one plainer q
 \"change\" means the owner clearly asks to change the plan (with a card waiting: to change that change; give the whole \
 change again as it should be). \"rule\" means the owner states a standing fact or rule for this plan that every step \
 must follow from now on (\"aloelo.dev is localhost\", \"never touch the live database\") and asks no step to be added, \
-changed or dropped: it is saved for the whole plan at once, with no card. \"confirm\" means a plan change card is waiting and the reply clearly agrees to it; \
+changed or dropped: it is saved for the whole plan at once, with no card. With rule, \"edits\" holds only change_step edits with add_checks / remove_checks for the plan checks the rule makes wrong (a check looking for report.txt when the rule moves reports to out/), applied with the rule; none when no check goes against it. \"confirm\" means a plan change card is waiting and the reply clearly agrees to it; \
 \"decline\" that it clearly says no to it. \"talk\" is a question or a remark that asks no change: answer it, saying \
 what would change, why, and what it means for done steps, the brief and later steps. Use only step numbers the plan \
 has. Never guess: when the reply does not clearly say one of these, meaning is \"unclear\".";
 
 /// How the plan agent writes edits (part of its question).
 const EDITS_HELP: &str = "Edits, each an object with \"op\":
-- {\"op\": \"add_step\", \"title\": \"...\", \"goal\": \"...\", \"requirements\": [\"...\"], \"needs\": [\"<step number>\"], \"after\": \"<step number, or empty for the end>\", \"checks\": [{\"kind\": \"command|tests|file|url|page|db\", \"spec\": {\"command\" | \"path\" (+ \"contains\") | \"url\" | \"query\": \"...\"}}]}
+- {\"op\": \"add_step\", \"title\": \"...\", \"goal\": \"...\", \"requirements\": [\"...\"], \"needs\": [\"<step number>\"], \"after\": \"<step number, or empty for the end>\", \"model\": \"<the model id it runs on: the one the owner names, or the id the other steps show when the owner means the same as theirs; else empty>\", \"checks\": [{\"kind\": \"command|tests|file|url|page|db\", \"spec\": {\"command\" | \"path\" (+ \"contains\") | \"url\" | \"query\": \"...\"}}]}
 - {\"op\": \"change_step\", \"step\": \"<number>\", \"title\"?: \"...\", \"goal\"?: \"...\", \"requirements\"?: [\"...\"], \"needs\"?: [\"...\"], \"add_checks\": [<checks as above>], \"remove_checks\": [<check ids>]}
 - {\"op\": \"split_step\", \"step\": \"<number>\", \"sub_steps\": [{\"title\": \"...\", \"goal\": \"...\", \"requirements\": [], \"needs\": [], \"checks\": [<at least one>]}]}
 - {\"op\": \"drop_step\", \"step\": \"<number>\"}
@@ -247,6 +247,9 @@ pub enum Edit {
         after: String,
         #[serde(default)]
         checks: Vec<NewCheck>,
+        /// The model the step runs on (empty: the plan's default), as the plan's own steps name theirs.
+        #[serde(default, deserialize_with = "lenient::text")]
+        model: String,
     },
     /// A step's contract changes: only the parts given.
     ChangeStep {
@@ -1140,7 +1143,7 @@ fn reopen_done(db: &Db, step: &Step, done: &mut Vec<String>) -> Res<()> {
 }
 
 /// One edit of the owner's change, applied.
-fn apply_edit(db: &Db, plan_id: i64, e: &Edit, done: &mut Vec<String>) -> Res<()> {
+pub(crate) fn apply_edit(db: &Db, plan_id: i64, e: &Edit, done: &mut Vec<String>) -> Res<()> {
     let found = |n: &str| db::step_by_number(db, plan_id, n);
     match e {
         Edit::Forget { id, words } => {
@@ -1164,6 +1167,7 @@ fn apply_edit(db: &Db, plan_id: i64, e: &Edit, done: &mut Vec<String>) -> Res<()
             needs,
             after,
             checks,
+            model,
         } => {
             let taken: Vec<String> = db::steps(db, plan_id)?
                 .into_iter()
@@ -1193,6 +1197,7 @@ fn apply_edit(db: &Db, plan_id: i64, e: &Edit, done: &mut Vec<String>) -> Res<()
                 goal: goal.clone(),
                 requirements: requirements.clone(),
                 needs: needs.clone(),
+                model: model.trim().to_string(),
                 ..Default::default()
             };
             let s = match &after {
@@ -2084,8 +2089,13 @@ pub fn plan_text(db: &Db, plan_id: i64) -> Res<String> {
         } else {
             format!(" (needs {})", s.needs.join(", "))
         };
+        let model = if s.model.trim().is_empty() {
+            String::new()
+        } else {
+            format!(" (model {})", s.model.trim())
+        };
         lines.push(format!(
-            "{indent}- {} {} [{}]{needs}",
+            "{indent}- {} {} [{}]{needs}{model}",
             s.number,
             s.title,
             s.status.as_str()
@@ -2339,7 +2349,7 @@ pub(crate) fn say_in(
                 super::judgechat::ask(chat, plan_id, &r.question, &r.options)?
             }
             "change" => propose_asked(chat, plan_id, w, r)?,
-            "rule" if !r.rule.is_empty() => save_rule(chat, plan_id, &r.rule)?,
+            "rule" if !r.rule.is_empty() => save_rule(chat, plan_id, &r.rule, &r.edits)?,
             "confirm" if w.is_some_and(|c| r.all && fault_of(c).is_some()) => {
                 confirm_all(chat, w.expect("waiting"), &r.same, words)?
             }
@@ -2367,9 +2377,10 @@ pub(crate) fn say_in(
 /// A rule the owner said for the whole plan (PLAN-JUDGE-CHAT step 1): not a plan change, so no card. It is saved at
 /// once as the owner's fact, which every later step's packet shows as settled (handover.rs), and a step at work in the
 /// run is told it now through the run's controls. Said again, it is not saved twice.
-fn save_rule(chat: &Chat, plan_id: i64, rule: &str) -> Result<Answer, String> {
+fn save_rule(chat: &Chat, plan_id: i64, rule: &str, edits: &[Edit]) -> Result<Answer, String> {
     let db = chat.db;
     let rule = rule.trim();
+    let checks = rule_checks(db, plan_id, edits).map_err(e)?;
     let known = db::facts(db, plan_id)
         .map_err(e)?
         .iter()
@@ -2385,11 +2396,22 @@ fn save_rule(chat: &Chat, plan_id: i64, rule: &str) -> Result<Answer, String> {
         .collect();
     let told = !known && !working.is_empty() && chat.controls.is_some();
     if told && let Some(ctl) = chat.controls {
+        let fitted = if checks.is_empty() {
+            String::new()
+        } else {
+            format!(" The plan's checks were changed to match it: {}.", checks.join("; "))
+        };
         ctl.tell_agent(&format!(
             "(Jagnar: the owner's rule for the whole plan, said just now in the plan's chat (settled: follow it from \
-             here, and change work you already did that goes against it; never ask the owner for this again): {rule})"
+             here, and change work you already did that goes against it; never ask the owner for this again): \
+             {rule}){fitted}"
         ));
     }
+    let said = if checks.is_empty() {
+        format!("{SAVED_LEAD}{rule}")
+    } else {
+        format!("{SAVED_LEAD}{rule}. Checks changed to match: {}", checks.join("; "))
+    };
     db::timeline_add(
         db,
         plan_id,
@@ -2397,11 +2419,42 @@ fn save_rule(chat: &Chat, plan_id: i64, rule: &str) -> Result<Answer, String> {
         None,
         "owner",
         RULE_EVENT,
-        &format!("{SAVED_LEAD}{rule}"),
-        &json!({"rule": rule, "again": known, "told": told, "working": working}),
+        &said,
+        &json!({"rule": rule, "again": known, "told": told, "working": working, "checks": checks}),
     )
     .map_err(e)?;
-    Ok(Answer::Saved(format!("{SAVED_LEAD}{rule}")))
+    Ok(Answer::Saved(said))
+}
+
+/// The plan checks a rule makes wrong, changed with it (no card: the owner's rule settles them). Only check edits on
+/// steps not done count (a done step's checks already passed); anything else the reading gave, or edits that cannot
+/// be applied, are left out. What changed, one line per step.
+fn rule_checks(db: &Db, plan_id: i64, edits: &[Edit]) -> Res<Vec<String>> {
+    let mut done = Vec::new();
+    for edit in edits {
+        let Edit::ChangeStep {
+            step,
+            title: None,
+            goal: None,
+            requirements: None,
+            needs: None,
+            add_checks,
+            remove_checks,
+        } = edit
+        else {
+            continue;
+        };
+        if add_checks.is_empty() && remove_checks.is_empty() {
+            continue;
+        }
+        let open = db::step_by_number(db, plan_id, step)?
+            .is_some_and(|s| s.status != Status::Done && !s.archived);
+        if !open || problems(db, plan_id, std::slice::from_ref(edit))?.is_some() {
+            continue;
+        }
+        apply_edit(db, plan_id, edit, &mut done)?;
+    }
+    Ok(done)
 }
 
 /// A change read in the owner's words: checked, then proposed in place of the one waiting, its steps paused and its

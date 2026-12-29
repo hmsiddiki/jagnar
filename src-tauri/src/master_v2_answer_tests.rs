@@ -770,6 +770,7 @@ fn confirm_new_step(w: &World) -> Value {
                 kind: "file".into(),
                 spec: json!({"path": "report.txt"}),
             }],
+            model: String::new(),
         }],
     )
     .unwrap();
