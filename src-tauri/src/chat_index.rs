@@ -22,6 +22,8 @@ pub const LIFT_MAX: usize = 20_000;
 pub const READ_MAX: usize = 24_000;
 /// The most turns one read gives.
 pub const READ_TURNS: usize = 30;
+/// How the lifted words start.
+pub const LIFTED_HEAD: &str = "# The owner's own words from the earlier session";
 
 /// One owner turn of a chat: the user's words and what the agent did until the next turn.
 #[derive(Clone, Debug, Default)]
@@ -38,7 +40,8 @@ pub struct Turn {
     lines: Vec<String>,
 }
 
-/// What a handover gets: the user's words lifted word for word, and the index (with how to read a turn).
+/// What a handover gets: the user's words lifted word for word, and the index (the resume message adds how to read a
+/// turn, when the new session can).
 #[derive(Clone, Debug, Default)]
 pub struct ChatIndex {
     pub lifted: String,
@@ -194,7 +197,7 @@ fn index_line(t: &Turn, words: usize, nfiles: usize, reply: bool) -> String {
 fn index_text(turns: &[Turn]) -> String {
     let head = format!(
         "# Index of the earlier chat ({} turns)\n\nOne line per turn of the user's: what they said, the files changed \
-         and read, the reply. Read a turn in full with the {READ_TOOL} tool (from, to: turn numbers).\n\n",
+         and read, the reply.\n\n",
         turns.len()
     );
     let budget = INDEX_MAX.saturating_sub(head.chars().count() + 120);
@@ -222,7 +225,7 @@ fn index_text(turns: &[Turn]) -> String {
     let older = turns.len() - kept.len();
     kept.reverse();
     format!(
-        "{head}Turns 1-{older}: not listed here (too many); read them with {READ_TOOL}.\n{}",
+        "{head}Turns 1-{older}: not listed here (too many).\n{}",
         kept.join("\n")
     )
 }
@@ -234,16 +237,15 @@ fn lifted_one(t: &Turn, cap: usize) -> String {
     }
     let cut: String = t.owner.chars().take(cap).collect();
     format!(
-        "Turn {}: {} … (cut: {} more characters; read turn {} for all)",
+        "Turn {}: {} … (cut: {} more characters)",
         t.n,
         cut.trim_end(),
-        n - cap,
-        t.n
+        n - cap
     )
 }
 
 fn lifted_text(turns: &[Turn]) -> String {
-    let head = "# The user's own words in the earlier chat, word for word (long pastes cut)\n\n";
+    let head = format!("{LIFTED_HEAD}, word for word (long pastes cut)\n\n");
     let budget = LIFT_MAX.saturating_sub(head.len() + 120);
     for cap in [2000, 800, 300] {
         let body = turns
@@ -269,7 +271,7 @@ fn lifted_text(turns: &[Turn]) -> String {
     let left = turns.len() - kept.len();
     kept.reverse();
     format!(
-        "{head}{}\n\n({left} older turns did not fit; they are in the index.)",
+        "{head}{}\n\n({left} older turns did not fit here.)",
         kept.join("\n\n")
     )
 }

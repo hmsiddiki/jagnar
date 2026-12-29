@@ -40,27 +40,38 @@ export function contextLimit(
   return setting.when === "off" || chatOff || setting.limit <= 0 ? null : setting.limit;
 }
 
-/** What the agent is told: finish the edit in hand, then answer with a note a new session can work from. */
+/**
+ * What the agent is told: finish the edit in hand, then answer with a short note a new session can work from (the
+ * user's own words and an index of every turn go to it by themselves). The master writes it (chat_handover.rs
+ * `request`); this mirror is kept the same.
+ */
 export function chatHandoverRequest(context: number): string {
   return (
     `${CHAT_HANDOVER_MARK} This session's context is now about ${tokensK(context)} tokens; a new session takes the ` +
     `chat over so the work stays focused and the cost stays down. Finish the edit you are making so no file is left ` +
     `half-written or broken; do not start anything new. Then answer with a handover note only, starting with the ` +
     `line "${NOTE_HEAD}", that a new session can work from without guessing: the goal; what is done and checked; ` +
-    `what is left, in order; the files you touched and why; anything half-way; decisions and their reasons; facts ` +
-    `about the code you learned (names, places, traps). Nothing else after the note.)`
+    `what is left, in order; anything half-way; decisions and their reasons; traps in the code you learned. Keep ` +
+    `it short: the new session also gets the user's own words word for word and an index of every turn with the ` +
+    `files it changed, so do not repeat those. Nothing else after the note.)`
   );
 }
 
 const NEXT_START = "\n\nThe user's new message, which says what comes next:\n\n";
 const NEXT_END = "\n\nUse the note as your memory of the earlier session.";
+/** How the owner's own words start after the note in a resume message (PLAN-JUDGE-CHAT step 9). */
+export const OWNER_WORDS_HEAD = "# The owner's own words from the earlier session";
 
 /**
- * The new session's first message: the note, the last request, and how to go on. With the user's new message
- * (a reopened starred chat, 24s part 3) it is answered in this same turn; the note is background, not a task list.
+ * The new session's first message: the note, the owner's own words and the index of the old chat (`background`,
+ * built by the master), the last request, and how to go on. With the user's new message (a reopened starred chat,
+ * 24s part 3) it is answered in this same turn; the note is background, not a task list. The master writes it
+ * (chat_handover.rs `resume_prompt`); this mirror is kept the same.
  */
-export function chatResumePrompt(note: string, lastRequest: string, was: number, next = ""): string {
-  const head = `${CHAT_RESUME_MARK} It handed over at about ${tokensK(was)} tokens of context.)\n\n${note.trim()}`;
+export function chatResumePrompt(note: string, lastRequest: string, was: number, next = "", background = ""): string {
+  const head =
+    `${CHAT_RESUME_MARK} It handed over at about ${tokensK(was)} tokens of context.)\n\n${note.trim()}` +
+    (background.trim() ? `\n\n${background.trim()}` : "");
   if (next.trim())
     return (
       `${head}${NEXT_START}${next.trim()}${NEXT_END} Check what it calls done only where this message needs it, ` +
@@ -82,12 +93,16 @@ export function parseResume(text: string): { note: string; was: number; next: st
   if (!text.startsWith(CHAT_RESUME_MARK)) return null;
   const was = Number(/about (\d+)k tokens/.exec(text)?.[1] ?? 0) * 1000;
   const body = text.slice(text.indexOf(")") + 1).trim();
+  // The note ends where the owner's words from the earlier session start (step 9), when they follow it.
+  const words = body.indexOf(`\n\n${OWNER_WORDS_HEAD}`);
   const n = body.indexOf(NEXT_START);
   if (n >= 0) {
     const rest = body.slice(n + NEXT_START.length);
     const e = rest.lastIndexOf(NEXT_END);
-    return { note: body.slice(0, n).trim(), was, next: (e >= 0 ? rest.slice(0, e) : rest).trim() };
+    const noteEnd = words >= 0 && words < n ? words : n;
+    return { note: body.slice(0, noteEnd).trim(), was, next: (e >= 0 ? rest.slice(0, e) : rest).trim() };
   }
+  if (words >= 0) return { note: body.slice(0, words).trim(), was, next: "" };
   const end = body.indexOf("\n\nThe user's last request in that session:");
   const end2 = body.indexOf("\n\nRead the files the note names");
   const cut = end >= 0 ? end : end2 >= 0 ? end2 : body.length;

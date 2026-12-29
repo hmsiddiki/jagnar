@@ -122,10 +122,10 @@ fn the_texts_and_the_due_rule_are_the_ones_the_apps_used() {
     ));
     assert!(request(160_400).starts_with(HANDOVER_MARK));
     assert!(request(160_400).contains("about 160k tokens"));
-    let p = resume_prompt(NOTE, "Build the cart page", 160_000, "");
+    let p = resume_prompt(NOTE, "", "Build the cart page", 160_000, "");
     assert!(p.starts_with(RESUME_MARK) && p.contains(NOTE));
     assert!(p.contains("The user's last request in that session:\n\nBuild the cart page"));
-    let p = resume_prompt(NOTE, "old", 160_000, "Now the totals");
+    let p = resume_prompt(NOTE, "", "old", 160_000, "Now the totals");
     assert!(p.contains("The user's new message, which says what comes next:\n\nNow the totals"));
     assert!(!p.contains("old"));
 }
@@ -358,9 +358,11 @@ fn a_reopened_starred_chat_keeps_its_note_until_a_message_comes() {
         "{first}"
     );
     assert!(
-        !first.contains("Build the cart page"),
-        "a reopened chat's old request is not sent"
+        !first.contains("The user's last request"),
+        "a reopened chat's old request is not sent as the request"
     );
+    // Step 9: it is in the owner's own words from the earlier session, as background.
+    assert!(first.contains("Turn 1: Build the cart page"), "{first}");
     assert!(get(&db, "s1").is_none());
 }
 
@@ -643,11 +645,6 @@ fn the_chat_index_lists_each_owner_turn_with_its_files_and_lifts_a_correction_wo
         index.index
     );
     assert!(index.index.contains("src/price.rs"), "{}", index.index);
-    assert!(
-        index.index.contains("chat_turns"),
-        "how to read a turn: {}",
-        index.index
-    );
     // Word for word, with its turn.
     assert!(
         index.lifted.contains(&format!("Turn 2: {CORRECTION}")),
@@ -678,7 +675,7 @@ fn the_chat_turns_tool_reads_exactly_the_asked_turns_and_follows_continues_from(
     owner(
         &db,
         "s1",
-        &resume_prompt(NOTE, "turn two words", 160_000, ""),
+        &resume_prompt(NOTE, "", "turn two words", 160_000, ""),
     );
     agent_line(&db, "s1", said("going on from the note"));
     owner(&db, "s1", "turn three words");
@@ -813,4 +810,126 @@ fn the_chat_index_and_turn_reads_stay_bounded() {
         "{read}"
     );
     assert!(read.contains("ask for"), "says how to go on: {read}");
+}
+
+// Step 9 (PLAN-JUDGE-CHAT): the new session starts from the note, the owner's own words and the index.
+
+/// A long chat in session `id`: `turns` owner turns, each with a big tool output and a long reply; turn 3 is the
+/// correction. Returns the size of the whole transcript in characters.
+fn long_chat(db: &Db, id: &str, root: &str, turns: usize) -> usize {
+    let output = "fn line() { let x = 1; }\n".repeat(800);
+    let reply = "Done with this part; the next part follows. ".repeat(50);
+    for n in 1..=turns {
+        let words = match n {
+            3 => CORRECTION.to_string(),
+            n if n == turns => "Now finish the totals page".to_string(),
+            n => format!("Please do job {n} on the shop"),
+        };
+        owner(db, id, &words);
+        agent_line(
+            db,
+            id,
+            tool("Read", json!({"file_path": format!("{root}/src/r{n}.rs")})),
+        );
+        agent_line(db, id, result(&output));
+        agent_line(
+            db,
+            id,
+            tool("Edit", json!({"file_path": format!("{root}/src/f{n}.rs")})),
+        );
+        agent_line(db, id, said(&reply));
+    }
+    crate::chat_handover::lines(db, id, 0, None)
+        .iter()
+        .map(|l| l.chars().count())
+        .sum()
+}
+
+/// Hands session `id` over (the agent answers with NOTE) and gives the new session's first message.
+fn handed_over(db: &Db, id: &str) -> String {
+    let hub = Fake::default();
+    begin(&hub, db, id, false).unwrap();
+    agent::append_event(db, id, &said(NOTE).to_string());
+    turn_ended(&hub, db, id);
+    let w = hub.writes();
+    assert!(w.len() >= 2, "{w:?}");
+    w[1].1.clone()
+}
+
+#[test]
+fn the_new_session_starts_from_the_note_the_owners_words_and_the_index_and_stays_small() {
+    let (db, _dir, root) = chain_of(&["s0"]);
+    let whole = long_chat(&db, "s0", &root, 150);
+    let p = handed_over(&db, "s0");
+
+    assert!(p.starts_with(RESUME_MARK), "{p}");
+    let at = |what: &str| p.find(what).unwrap_or_else(|| panic!("{what}: {p}"));
+    // In order: the note, the owner's words (word for word, the correction of turn 3 too), the index with how to read
+    // a turn, the last request.
+    let note = at(NOTE);
+    let words = at(OWNER_WORDS_HEAD);
+    let correction = at(&format!("Turn 3: {CORRECTION}"));
+    let index = at("# Index of the earlier chat (150 turns)");
+    let how = at("chat_turns");
+    let last = at("The user's last request in that session:\n\nNow finish the totals page");
+    assert!(
+        note < words && words < correction && correction < index,
+        "{p}"
+    );
+    assert!(index < how && how < last, "{p}");
+    assert!(p.contains("src/f150.rs"), "the files of a turn: {p}");
+    // Nothing else from the old chat: no tool output, no reply in full.
+    assert!(!p.contains("fn line()"), "{p}");
+    assert!(!p.contains(&"Done with this part; the next part follows. ".repeat(3)));
+
+    let size = p.chars().count();
+    eprintln!(
+        "step 9 measure: transcript {whole} chars (~{}k tokens); resume message {size} chars (~{}k tokens); \
+         note-only message {} chars",
+        whole / 4000,
+        size / 4000,
+        resume_prompt(NOTE, "", "Now finish the totals page", 0, "")
+            .chars()
+            .count()
+    );
+    assert!(whole > 2_000_000, "a long chat: {whole}");
+    assert!(size < 60_000, "{size}");
+}
+
+#[test]
+fn an_agent_without_the_read_tool_gets_the_owners_words_and_is_told_the_turns_cannot_be_read() {
+    let (db, _dir, root) = chain_of(&["s0"]);
+    db.conn()
+        .execute(
+            "UPDATE sessions SET agent = ?1 WHERE id = 's0'",
+            [agent::OWN_AGENT],
+        )
+        .unwrap();
+    long_chat(&db, "s0", &root, 20);
+    let p = handed_over(&db, "s0");
+    assert!(p.contains(&format!("Turn 3: {CORRECTION}")), "{p}");
+    assert!(p.contains("# Index of the earlier chat (20 turns)"), "{p}");
+    assert!(!p.contains("chat_turns"), "{p}");
+    assert!(p.contains("cannot be read"), "{p}");
+
+    // Claude Code with Jagnar's tools turned off in Settings cannot read them either.
+    let (db, _dir, root) = chain_of(&["s0"]);
+    let off = json!({"agents": {"claude-code": {"indexTools": false}}});
+    crate::settings::set_many(&db, off.as_object().unwrap()).unwrap();
+    long_chat(&db, "s0", &root, 5);
+    let p = handed_over(&db, "s0");
+    assert!(
+        p.contains("cannot be read") && !p.contains("chat_turns"),
+        "{p}"
+    );
+}
+
+#[test]
+fn an_empty_chat_hands_over_with_the_note_only() {
+    let (db, _dir) = chat();
+    db.conn()
+        .execute("DELETE FROM session_events WHERE session_id = 's1'", [])
+        .unwrap();
+    let p = handed_over(&db, "s1");
+    assert!(p.contains(NOTE) && !p.contains(OWNER_WORDS_HEAD), "{p}");
 }

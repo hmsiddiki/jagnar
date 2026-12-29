@@ -21,6 +21,7 @@ import {
   lastRequest,
   noteAfter,
   parseResume,
+  OWNER_WORDS_HEAD,
 } from "./handover";
 import { reduceAll, type Item } from "./events";
 
@@ -74,6 +75,29 @@ describe("request and resume", () => {
     const items = reduceAll([JSON.stringify({ type: "jagnar_user", text: prompt })]);
     expect(items.map((i) => i.kind)).toEqual(["notice", "user"]);
     expect(items[1]).toMatchObject({ kind: "user", text: "What is the test word?" });
+  });
+
+  it("shows only the note when the owner's words and the index follow it (step 9)", () => {
+    const background =
+      `${OWNER_WORDS_HEAD}, word for word (long pastes cut)\n\nTurn 3: No, keep prices in cents.\n\n` +
+      `# Index of the earlier chat (3 turns)\n\n3. No, keep prices in cents. | changed: src/price.rs\n\n` +
+      `Read any turn in full with the chat_turns tool.`;
+    const prompt = chatResumePrompt("Handover note\nGoal: totals.", "Fix the totals", 152_000, "", background);
+    expect(prompt.indexOf("Goal: totals.")).toBeLessThan(prompt.indexOf("Turn 3: No, keep prices in cents."));
+    expect(prompt.indexOf("chat_turns")).toBeLessThan(prompt.indexOf("Fix the totals"));
+    expect(parseResume(prompt)).toEqual({ note: "Handover note\nGoal: totals.", was: 152_000, next: "" });
+    const reopened = chatResumePrompt("Handover note\nGoal: totals.", "", 76_000, "What is the test word?", background);
+    expect(parseResume(reopened)).toEqual({
+      note: "Handover note\nGoal: totals.",
+      was: 76_000,
+      next: "What is the test word?",
+    });
+  });
+
+  it("asks for a short note: the owner's words and the files go by themselves", () => {
+    const req = chatHandoverRequest(152_400);
+    for (const part of ["the goal", "what is done", "what is left", "decisions", "do not repeat"])
+      expect(req).toContain(part);
   });
 
   it("works without a last request", () => {

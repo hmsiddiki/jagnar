@@ -1,8 +1,9 @@
 //! The chat handover, run by the master (PLAN-RUNNER-V2 step 59; 24s before it lived in the window). A chat whose
 //! context has grown past the limit goes on in a new session: the agent at work finishes the edit in hand and answers
-//! with a handover note, a new session starts from the note and the last request, the two are linked and the old one
-//! is closed. Each stage is kept in `chat_handovers`, so a master restart in the middle goes on from where it was, and
-//! every message sent to the chat meanwhile, from any app, is held there and reaches the new session in order.
+//! with a handover note, a new session starts from the note, the owner's own words and an index of the old chat (step 9
+//! of PLAN-JUDGE-CHAT), and the last request; the two are linked and the old one is closed. Each stage is kept in
+//! `chat_handovers`, so a master restart in the middle goes on from where it was, and every message sent to the chat
+//! meanwhile, from any app, is held there and reaches the new session in order.
 
 use crate::agent::{self, Session};
 use crate::store::{Db, now};
@@ -81,15 +82,17 @@ fn tokens_k(n: u64) -> String {
     format!("{}k", (n as f64 / 1000.0).round() as u64)
 }
 
-/// What the agent is told: finish the edit in hand, then answer with a note a new session can work from.
+/// What the agent is told: finish the edit in hand, then answer with a note a new session can work from. The note
+/// stays short: the user's own words and an index of every turn (with its files) go to the new session by themselves.
 pub fn request(context: u64) -> String {
     format!(
         "{HANDOVER_MARK} This session's context is now about {} tokens; a new session takes the chat over so the \
          work stays focused and the cost stays down. Finish the edit you are making so no file is left half-written \
          or broken; do not start anything new. Then answer with a handover note only, starting with the line \
          \"{NOTE_HEAD}\", that a new session can work from without guessing: the goal; what is done and checked; \
-         what is left, in order; the files you touched and why; anything half-way; decisions and their reasons; facts \
-         about the code you learned (names, places, traps). Nothing else after the note.)",
+         what is left, in order; anything half-way; decisions and their reasons; traps in the code you learned. Keep \
+         it short: the new session also gets the user's own words word for word and an index of every turn with the \
+         files it changed, so do not repeat those. Nothing else after the note.)",
         tokens_k(context)
     )
 }
@@ -105,15 +108,66 @@ pub fn request_for(db: &Db, context: u64) -> String {
 
 const NEXT_START: &str = "\n\nThe user's new message, which says what comes next:\n\n";
 const NEXT_END: &str = "\n\nUse the note as your memory of the earlier session.";
+/// How the owner's own words start in a resume message (the apps cut the shown note there).
+pub const OWNER_WORDS_HEAD: &str = crate::chat_index::LIFTED_HEAD;
 
-/// The new session's first message: the note, the last request, and how to go on. With the user's new message (a
-/// reopened starred chat, or messages held while the note was written for one) it is answered in this same turn.
-pub fn resume_prompt(note: &str, last_request: &str, was: u64, next: &str) -> String {
-    let head = format!(
+/// Step 9 (PLAN-JUDGE-CHAT): whether the new session of `s`'s chat can read the old turns: Claude Code with Jagnar's
+/// own tools on (Settings, Agents) gets the `chat_turns` tool; Jagnar's own agent and sessions without the tools do not.
+pub fn turns_readable(db: &Db, s: &Session) -> bool {
+    if s.agent != "claude-code" {
+        return false;
+    }
+    let all = crate::settings::get_all(db).unwrap_or_default();
+    all.get("agents")
+        .and_then(|a| a.get("claude-code"))
+        .and_then(|a| a.get("indexTools"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+}
+
+/// What the new session gets of the old chat besides the note: the owner's own words word for word, then the index of
+/// the turns and one line on reading a turn. Built from session `from` (turns count across its whole chain). Without
+/// the read tool the index still goes (the files of each turn), and the session is told the turns cannot be read.
+/// Empty for a chat with no turns of the owner's.
+pub fn background(db: &Db, from: &str, readable: bool) -> String {
+    let ix = crate::chat_index::index_of(db, from);
+    if ix.turns == 0 {
+        return String::new();
+    }
+    let how = if readable {
+        format!(
+            "Read any turn in full with the {} tool (from, to: turn numbers; up to {} turns a call) when the note, \
+             these words or this index do not settle something: a cut paste, an older turn, what was done in it.",
+            crate::chat_index::READ_TOOL,
+            crate::chat_index::READ_TURNS
+        )
+    } else {
+        "The earlier turns themselves cannot be read from this session: the note, these words and this index are all \
+         there is of the earlier chat; ask the user when something they need is not here."
+            .to_string()
+    };
+    format!("{}\n\n{}\n\n{how}", ix.lifted.trim(), ix.index.trim())
+}
+
+/// The new session's first message: the note, the owner's own words and the index (`background`), the last request,
+/// and how to go on. With the user's new message (a reopened starred chat, or messages held while the note was written
+/// for one) it is answered in this same turn.
+pub fn resume_prompt(
+    note: &str,
+    background: &str,
+    last_request: &str,
+    was: u64,
+    next: &str,
+) -> String {
+    let mut head = format!(
         "{RESUME_MARK} It handed over at about {} tokens of context.)\n\n{}",
         tokens_k(was),
         note.trim()
     );
+    if !background.trim().is_empty() {
+        head.push_str("\n\n");
+        head.push_str(background.trim());
+    }
     if !next.trim().is_empty() {
         return format!(
             "{head}{NEXT_START}{}{NEXT_END} Check what it calls done only where this message needs it, and do only \
@@ -519,7 +573,8 @@ pub fn go_on<H: Hub>(hub: &H, db: &Db, from: &str) {
                 } else {
                     String::new()
                 };
-                let prompt = resume_prompt(&h.note, &h.request, h.was, &next);
+                let background = background(db, from, turns_readable(db, &old));
+                let prompt = resume_prompt(&h.note, &background, &h.request, h.was, &next);
                 // With the owner's messages in it, it is sent as their app sent them.
                 let via = match held.first() {
                     Some(m) if h.note_only && !m.via.is_empty() => m.via.as_str(),
