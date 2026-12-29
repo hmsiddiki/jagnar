@@ -1896,6 +1896,39 @@ fn current() -> &'static Mutex<Option<Arc<Job>>> {
     &JOB
 }
 
+/// The first line of a job's story when it goes on from a stuck job (tests find it by these words).
+pub const CARRIED_LEAD: &str = "(An earlier reader did the steps below and got stuck";
+
+static CARRIED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// A stuck job's story, for the next job started (the reader that takes it over): it goes on from the screen as the
+/// stuck one left it instead of starting again. Taken by the next `start`; empty lines are left out.
+pub fn carry_over(why: &str, story: &[String]) {
+    let lines: Vec<String> = story
+        .iter()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let mut kept = CARRIED.lock().unwrap_or_else(|e| e.into_inner());
+    kept.clear();
+    if lines.is_empty() {
+        return;
+    }
+    let why = if why.trim().is_empty() {
+        "stuck"
+    } else {
+        why.trim()
+    };
+    kept.push(format!(
+        "{CARRIED_LEAD} ({why}). The screen is where it left it: go on from there and do not redo steps already done.)"
+    ));
+    kept.extend(lines);
+}
+
+fn carried() -> Vec<String> {
+    std::mem::take(&mut *CARRIED.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
 /// Starts a job (one at a time: a new goal stops the one before). Gives its status at once; the job runs on its own
 /// thread and tells its steps as `{"ev": "do"}` events.
 #[allow(clippy::too_many_arguments)]
@@ -1910,6 +1943,8 @@ pub fn start(
     cards: Vec<String>,
     handoff: bool,
 ) -> Result<Value, String> {
+    // Taken first, so a job that does not start leaves nothing for the next one.
+    let earlier = carried();
     let goal = goal.trim();
     if goal.is_empty() {
         return Err("No goal was given.".into());
@@ -1921,6 +1956,7 @@ pub fn start(
     let mut job = Job::new(goal, thinker.label(), skill, sign_ins, false, None);
     job.cards = cards;
     job.handoff = AtomicBool::new(handoff);
+    *job.story.get_mut().unwrap_or_else(|e| e.into_inner()) = earlier;
     let job = Arc::new(job);
     *current().lock().unwrap_or_else(|e| e.into_inner()) = Some(job.clone());
     let status = job.status("working");
@@ -2107,7 +2143,8 @@ fn run_steps(
     thinker: &Thinker,
     hands: &Hands,
 ) -> Result<String, String> {
-    let mut story: Vec<String> = Vec::new();
+    // A job going on from a stuck one starts with that job's story (`carry_over`).
+    let mut story: Vec<String> = job.story.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let notes = job_notes(job);
     // The front window's parts only (live 2026-12-04: parts of a window behind, a coding chat full of tool calls,
     // made the model write tool calls instead of steps); another window is brought to the front first.
@@ -4832,6 +4869,72 @@ mod skill_runs {
     }
 
     /// A job that can be handed off ends stuck (nothing said, "stuck" in its status); without a worker it tries on.
+    /// A job that takes over a stuck one starts from its story, once: the next job starts fresh.
+    #[test]
+    fn a_job_taking_over_a_stuck_one_goes_on_from_its_story() {
+        let run = |carry: bool| {
+            let _turn = one_job_at_a_time();
+            let s = serde_json::to_value(look(vec![part("Send list", "button", false, false)]))
+                .unwrap();
+            let (tx, rx) = mpsc::channel::<Value>();
+            let tx = Mutex::new(tx);
+            let hands = Hands {
+                screen: Box::new(move |_, _| Ok(s.clone())),
+                speak: Box::new(|_, _| {}),
+                tell: Box::new(|_| {}),
+                admin_on: Box::new(|| Ok(Value::Null)),
+                ended: Box::new(move |v| {
+                    let _ = tx.lock().unwrap().send(v.clone());
+                }),
+            };
+            let prompts = Arc::new(Mutex::new(Vec::new()));
+            let thinker = Thinker::Scripted {
+                answers: Arc::new(Mutex::new(vec!["done \"Sent.\"".to_string()])),
+                prompts: prompts.clone(),
+            };
+            if carry {
+                carry_over(
+                    "no_progress",
+                    &[
+                        "1. opened the mail app".into(),
+                        " ".into(),
+                        "2. clicked Compose".into(),
+                    ],
+                );
+            }
+            start(
+                std::env::temp_dir(),
+                "send the list",
+                "English",
+                thinker,
+                hands,
+                None,
+                vec![],
+                vec![],
+                false,
+            )
+            .unwrap();
+            let end = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+            let first = prompts.lock().unwrap().first().cloned().unwrap_or_default();
+            (end, first)
+        };
+        let (end, first) = run(true);
+        assert_eq!(end["state"], "done", "{end}");
+        assert!(first.contains(CARRIED_LEAD), "{first}");
+        assert!(first.contains("(no_progress)"), "{first}");
+        assert!(
+            first.contains("1. opened the mail app\n2. clicked Compose"),
+            "{first}"
+        );
+        assert!(!first.contains("(nothing yet"), "{first}");
+        let (_, next) = run(false);
+        assert!(
+            next.contains("(nothing yet: this is the first look)"),
+            "{next}"
+        );
+        assert!(!next.contains(CARRIED_LEAD), "{next}");
+    }
+
     #[test]
     fn a_job_with_a_worker_ends_when_stuck() {
         let run = |handoff: bool, fail: bool| {

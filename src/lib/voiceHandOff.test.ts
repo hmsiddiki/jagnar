@@ -3,6 +3,7 @@ import {
   handOffSay,
   jobToHand,
   paidLimited,
+  stuckTakeOver,
   screenHandOff,
   sentLine,
   workerBrief,
@@ -104,5 +105,21 @@ describe("the job handed over", () => {
       "fix the failing test in vh-proj",
     );
     expect(jobToHand("code", "")).toBe("code");
+  });
+});
+
+describe("stuckTakeOver", () => {
+  it("keeps the goal and carries the steps already done", () => {
+    expect(stuckTakeOver("send the list", "no_progress", ["1. opened mail", " ", "2. clicked Compose"])).toEqual({
+      goal: "send the list",
+      carry: {
+        why: "on the screen, three looks showed no progress",
+        story: ["1. opened mail", "2. clicked Compose"],
+      },
+    });
+  });
+  it("carries nothing when nothing was done", () => {
+    expect(stuckTakeOver("send the list", "long", [])).toEqual({ goal: "send the list" });
+    expect(stuckTakeOver("send the list", "long", undefined)).toEqual({ goal: "send the list" });
   });
 });

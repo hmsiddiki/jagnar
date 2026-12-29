@@ -116,6 +116,20 @@ export function projectSeat(
   };
 }
 
+/**
+ * A stuck screen job taken over by the paid agent's screen reader: the same goal, and the steps already done carried
+ * into the new job's story (voice_do "carry"), so it goes on from the screen as it was left instead of starting again
+ * (Zorin voice log 2026-12-29: every stuck job was redone from the start).
+ */
+export function stuckTakeOver(
+  goal: string,
+  why: HandOffWhy,
+  story: readonly string[] | undefined,
+): { goal: string; carry?: { why: string; story: string[] } } {
+  const done = (story ?? []).map((l) => l.trim()).filter(Boolean);
+  return done.length ? { goal, carry: { why: WHY_WORDS[why], story: done } } : { goal };
+}
+
 /** The spoken line when a job is handed over. */
 export function handOffSay(why: HandOffWhy, seat: WorkerSeat): string {
   const to = seat.kind === "paid" ? seat.name : "the free models";

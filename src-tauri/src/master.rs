@@ -2790,6 +2790,12 @@ impl Master {
             "voice_do" => {
                 let thinker = crate::screen_loop::Thinker::from_args(args)?;
                 let skill = crate::skills::find(&self.db, &s(args, "skill"))?;
+                // A stuck job taken over: its steps start the new job's story ("carry": {why, story}).
+                if let Some(story) = args["carry"]["story"].as_array() {
+                    let lines: Vec<String> =
+                        story.iter().filter_map(|l| l.as_str().map(str::to_string)).collect();
+                    crate::screen_loop::carry_over(args["carry"]["why"].as_str().unwrap_or(""), &lines);
+                }
                 // PLAN-VOICE-HANDS 8: "handoff" (the voice's own model reads the screen and a worker exists): the job
                 // ends when it gets stuck, with "stuck" in its status, so the window hands it to the worker.
                 self.screen_job(

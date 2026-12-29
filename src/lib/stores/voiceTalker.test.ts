@@ -329,9 +329,12 @@ describe("the hand-off reply", () => {
     await Promise.resolve();
     const again = callThisPc.mock.calls.find((c) => c[0] === "voice_do");
     expect(again![1]).toMatchObject({ via: "claude", model: "sonnet", handoff: false });
-    expect(again![1].goal).toContain("send the list");
-    expect(again![1].goal).toContain("the same act failed twice");
-    expect(again![1].goal).toContain("1. click 0 -> FAILED");
+    // The same goal; the steps tried go on as the new job's story, not as a fresh start.
+    expect(again![1].goal).toBe("send the list");
+    expect(again![1].carry).toEqual({
+      why: "on the screen, the same act failed twice",
+      story: ["1. click 0 -> FAILED: the part is gone", "2. click 0 -> FAILED: the part is gone"],
+    });
     expect(callThisPc.mock.calls.some((c) => c[0] === "voice_log_add" && c[1].turn.said.startsWith("sent to"))).toBe(
       true,
     );

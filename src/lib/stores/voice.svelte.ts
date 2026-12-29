@@ -125,6 +125,7 @@ import {
   paidLimited,
   projectSeat,
   screenHandOff,
+  stuckTakeOver,
   sentLine,
   workerBrief,
   workerSeat,
@@ -1851,7 +1852,12 @@ class Voice {
   }
 
   /** V3: starts a job on the screen (look, act, look until the goal is met), in the user's speaking language. */
-  async doOnScreen(goal: string, skill = "", reader = this.status?.settings.screen_reader ?? ""): Promise<ScreenJob> {
+  async doOnScreen(
+    goal: string,
+    skill = "",
+    reader = this.status?.settings.screen_reader ?? "",
+    carry?: { why: string; story: string[] },
+  ): Promise<ScreenJob> {
     const read = screenReaderArgs(reader, this.have.models);
     // PLAN-LIVE-MODE step 14: Gemini Live as the job's eyes. The key is asked each time: one added since counts.
     const on = appSettings.value.screenLiveEyes !== false;
@@ -1868,6 +1874,7 @@ class Voice {
       ...(live ? { live: true } : {}),
       // PLAN-VOICE-HANDS 8: read by the voice's own side with the paid agent as worker: a stuck job is handed over.
       handoff: screenHandOff(reader, this.seat()),
+      ...(carry ? { carry } : {}),
     });
     if (live) this.#tellLiveNotice();
     return (this.doing = job);
@@ -1918,8 +1925,8 @@ class Voice {
     const why = job.stuck as "failed_twice" | "no_progress" | "long";
     void this.speak(handOffSay(why, seat), false).catch(() => {});
     this.logTurn("", "work", sentLine(seat, why));
-    const goal = workerBrief({ job: job.goal, why, talk: [], windows: [], story: job.story });
-    void this.doOnScreen(goal, job.skill?.name ?? "", "claude:sonnet").catch((e) =>
+    const take = stuckTakeOver(job.goal, why, job.story);
+    void this.doOnScreen(take.goal, job.skill?.name ?? "", "claude:sonnet", take.carry).catch((e) =>
       this.speak(e instanceof Error ? e.message : String(e), false).catch(() => {}),
     );
   }
