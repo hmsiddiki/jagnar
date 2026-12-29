@@ -2399,7 +2399,10 @@ fn save_rule(chat: &Chat, plan_id: i64, rule: &str, edits: &[Edit]) -> Result<An
         let fitted = if checks.is_empty() {
             String::new()
         } else {
-            format!(" The plan's checks were changed to match it: {}.", checks.join("; "))
+            format!(
+                " The plan's checks were changed to match it: {}.",
+                checks.join("; ")
+            )
         };
         ctl.tell_agent(&format!(
             "(Jagnar: the owner's rule for the whole plan, said just now in the plan's chat (settled: follow it from \
@@ -2410,7 +2413,10 @@ fn save_rule(chat: &Chat, plan_id: i64, rule: &str, edits: &[Edit]) -> Result<An
     let said = if checks.is_empty() {
         format!("{SAVED_LEAD}{rule}")
     } else {
-        format!("{SAVED_LEAD}{rule}. Checks changed to match: {}", checks.join("; "))
+        format!(
+            "{SAVED_LEAD}{rule}. Checks changed to match: {}",
+            checks.join("; ")
+        )
     };
     db::timeline_add(
         db,

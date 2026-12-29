@@ -269,7 +269,10 @@ fn a_rule_that_goes_against_a_check_changes_that_check_with_no_card() {
     let Answer::Saved(text) = &a else {
         panic!("{a:?}")
     };
-    assert!(text.starts_with("Saved for this plan: every report goes in out/"), "{text}");
+    assert!(
+        text.starts_with("Saved for this plan: every report goes in out/"),
+        "{text}"
+    );
     assert!(text.contains("step 3 changed"), "{text}");
     // Step 3 (not done) now checks out/3.txt; done step 1 and the title edit are left alone.
     let c3 = db::checks(&w.db, w.plan, Some(step(&w, "3").id)).unwrap();
@@ -301,7 +304,10 @@ fn a_step_added_on_the_same_model_as_the_others_gets_that_model() {
         db::step_update(&w.db, s.id, &new).unwrap();
     }
     let text = change::plan_text(&w.db, w.plan).unwrap();
-    assert!(text.contains("- 1 Settings form [open] (model claude-haiku-5-5)"), "{text}");
+    assert!(
+        text.contains("- 1 Settings form [open] (model claude-haiku-5-5)"),
+        "{text}"
+    );
     let added = change::Edit::AddStep {
         number: String::new(),
         title: "Settings export".into(),
