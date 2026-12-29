@@ -148,28 +148,89 @@ pub struct SubStep {
     pub checks: Vec<NewCheck>,
 }
 
+/// Model-written numbers: an id may come as text ("247") and a step number as a plain number (3); both are read
+/// (quranapp 2026-12-28: a whole "change all plan" failed on one quoted id).
+mod lenient {
+    use serde::{Deserialize, Deserializer, de::Error};
+    use serde_json::Value;
+
+    fn id_of(v: &Value) -> Option<i64> {
+        match v {
+            Value::Number(n) => n.as_i64(),
+            Value::String(t) => t.trim().parse().ok(),
+            _ => None,
+        }
+    }
+
+    fn text_of(v: &Value) -> Option<String> {
+        match v {
+            Value::String(t) => Some(t.clone()),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        }
+    }
+
+    pub fn id<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+        let v = Value::deserialize(d)?;
+        id_of(&v).ok_or_else(|| D::Error::custom(format!("not a number: {v}")))
+    }
+
+    pub fn ids<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<i64>, D::Error> {
+        let v = Vec::<Value>::deserialize(d)?;
+        v.iter()
+            .map(|x| id_of(x).ok_or_else(|| D::Error::custom(format!("not a number: {x}"))))
+            .collect()
+    }
+
+    pub fn text<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+        let v = Value::deserialize(d)?;
+        text_of(&v).ok_or_else(|| D::Error::custom(format!("not a step number: {v}")))
+    }
+
+    pub fn texts<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+        let v = Vec::<Value>::deserialize(d)?;
+        v.iter()
+            .map(|x| text_of(x).ok_or_else(|| D::Error::custom(format!("not a step number: {x}"))))
+            .collect()
+    }
+
+    pub fn some_texts<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>, D::Error> {
+        match Option::<Vec<Value>>::deserialize(d)? {
+            None => Ok(None),
+            Some(v) => v
+                .iter()
+                .map(|x| {
+                    text_of(x).ok_or_else(|| D::Error::custom(format!("not a step number: {x}")))
+                })
+                .collect::<Result<_, _>>()
+                .map(Some),
+        }
+    }
+}
+
 /// One edit of a change asked in chat. Steps are named by their numbers.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Edit {
     /// A new step, after the one named (else at the end). Its number is given by the runner: the next whole number.
     AddStep {
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient::text")]
         number: String,
         title: String,
         #[serde(default)]
         goal: String,
         #[serde(default)]
         requirements: Vec<String>,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient::texts")]
         needs: Vec<String>,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient::text")]
         after: String,
         #[serde(default)]
         checks: Vec<NewCheck>,
     },
     /// A step's contract changes: only the parts given.
     ChangeStep {
+        #[serde(deserialize_with = "lenient::text")]
         step: String,
         #[serde(default)]
         title: Option<String>,
@@ -177,22 +238,27 @@ pub enum Edit {
         goal: Option<String>,
         #[serde(default)]
         requirements: Option<Vec<String>>,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient::some_texts")]
         needs: Option<Vec<String>>,
         #[serde(default)]
         add_checks: Vec<NewCheck>,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient::ids")]
         remove_checks: Vec<i64>,
     },
     /// The step becomes a parent with these sub-steps (numbered by the runner); it is done when they are.
     SplitStep {
+        #[serde(deserialize_with = "lenient::text")]
         step: String,
         sub_steps: Vec<SubStep>,
     },
     /// The step (and its sub-steps) leave the plan.
-    DropStep { step: String },
+    DropStep {
+        #[serde(deserialize_with = "lenient::text")]
+        step: String,
+    },
     /// A remembered owner decision (a grant or a "no", `v2_grants`) is taken back: it holds no longer, anywhere.
     Forget {
+        #[serde(deserialize_with = "lenient::id")]
         id: i64,
         #[serde(default)]
         words: String,
@@ -206,7 +272,7 @@ pub enum Edit {
         remove: String,
         #[serde(default)]
         why: String,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient::texts")]
         steps: Vec<String>,
     },
 }
@@ -219,6 +285,7 @@ pub enum Change {
     Split { sub_steps: Vec<SubStep> },
     /// The step's check is wrong: replaced by another, or removed.
     Check {
+        #[serde(deserialize_with = "lenient::id")]
         check_id: i64,
         why: String,
         replace: Option<NewCheck>,

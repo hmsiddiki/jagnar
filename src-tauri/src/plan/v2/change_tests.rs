@@ -1774,3 +1774,25 @@ fn in_a_stopped_steps_chat_a_yes_with_no_card_waiting_and_an_unreadable_answer_s
     );
     assert!(pending(&w.db, w.plan).unwrap().is_empty());
 }
+
+/// quranapp 2026-12-28: "change all plan" failed on `invalid type: string "247", expected i64`; a model writes
+/// numbers as text and step numbers as plain numbers now and then, and both are read.
+#[test]
+fn numbers_written_as_text_and_steps_as_numbers_are_read() {
+    let edits: Vec<Edit> = serde_json::from_value(json!([
+        {"op": "change_step", "step": 3, "remove_checks": ["247", 12]},
+        {"op": "forget", "id": "9"},
+        {"op": "drop_step", "step": 4},
+    ]))
+    .unwrap();
+    assert!(
+        matches!(&edits[0], Edit::ChangeStep { step, remove_checks, .. } if step == "3" && remove_checks == &vec![247, 12])
+    );
+    assert!(matches!(&edits[1], Edit::Forget { id: 9, .. }));
+    assert!(matches!(&edits[2], Edit::DropStep { step } if step == "4"));
+    let c: Change = serde_json::from_value(
+        json!({"kind": "check", "check_id": "5", "why": "x", "replace": null}),
+    )
+    .unwrap();
+    assert!(matches!(c, Change::Check { check_id: 5, .. }));
+}

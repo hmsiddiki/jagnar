@@ -4761,7 +4761,11 @@ mod skill_runs {
         // Zorin 2026-12-29: Brave listed few parts, so a scrolled page gave the same look text; the pictures differ.
         let mut q = Progress::default();
         for png in ["p1", "p2", "p3", "p4"] {
-            assert_eq!(q.looked("same few parts", &[png.to_string()]), None, "the picture changed");
+            assert_eq!(
+                q.looked("same few parts", &[png.to_string()]),
+                None,
+                "the picture changed"
+            );
         }
         assert_eq!(p.acted("click 3", false), None);
         assert_eq!(p.acted("click 4", false), None, "another act");
