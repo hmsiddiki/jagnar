@@ -3263,6 +3263,35 @@ fn the_judge_tells_the_step_at_work_the_owners_words_and_logs_its_reply() {
     assert_eq!(did.len(), 1, "{did:?}");
     assert_eq!(did[0].reason, "Step 2: Changed fruit.txt to pear.");
     assert_eq!(did[0].step_id, Some(two.id));
+
+    // Live proof (Mac 2026-12-30): a reply that opens with a bare status left from its last turn ("Handed over") is
+    // shown by the line that says what the agent did.
+    crate::plan::v2::db::timeline_add(
+        &w.db,
+        w.plan,
+        Some("run-1"),
+        Some(two.id),
+        "judge",
+        TOLD_STEP_EVENT,
+        "Told step 2: add a total line",
+        &json!({}),
+    )
+    .unwrap();
+    assert!(
+        told_reply(
+            &w.db,
+            w.plan,
+            Some("run-1"),
+            &two,
+            "Handed over\n\nI added the last line to out/report.txt as the owner asked."
+        )
+        .unwrap()
+    );
+    let did = plan_events(&w, STEP_DID_EVENT);
+    assert_eq!(
+        did.last().unwrap().reason,
+        "Step 2: I added the last line to out/report.txt as the owner asked."
+    );
 }
 
 /// PLAN-JUDGE-CHAT step 2: words the step's agent already has are not sent again, a step not at work is told nothing,

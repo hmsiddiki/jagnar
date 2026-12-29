@@ -1511,6 +1511,7 @@
         bind:isV2={v2Plan}
         scope={startScope(ranges, onlyOne, fromLine, openSteps, coveredSteps()[0]?.number)}
         onsigned={() => runScreen?.reload()}
+        onread={() => onchanged?.()}
       />
     {/key}
     {#if v2Plan && !goingOn}

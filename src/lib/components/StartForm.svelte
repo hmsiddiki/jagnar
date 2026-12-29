@@ -42,6 +42,8 @@
     model: string;
     /** The form was signed: the run may start. */
     onsigned?: () => void;
+    /** The plan's judge read the plan: the plan now has its record (the Plan screen shows "Open judge"). */
+    onread?: () => void;
     /** The core keeps this plan as a v2 plan (bindable: the run panel then offers no v1 check beside the form). */
     isV2?: boolean;
     /** The steps the run is limited to: items only for other steps are folded under "For later steps" and need no
@@ -49,7 +51,7 @@
     scope?: StartScope;
   }
 
-  let { project, file, agentId, model, onsigned, scope, isV2 = $bindable(false) }: Props = $props();
+  let { project, file, agentId, model, onsigned, onread, scope, isV2 = $bindable(false) }: Props = $props();
 
   let form = $state<StartForm | null>(null);
   /** The plan's judge has not read the plan yet: it reads it before the form is prepared. */
@@ -140,6 +142,7 @@
         await planner.ask(p, q, model, "The plan's judge reads the plan", { agentId, lean: true, quiet: true })
       ).text;
       await api.planRun.judgeReadTake(at.projectId, at.file, a);
+      onread?.();
       if (!samePlan(at, shown())) return false;
       needsRead = false;
       return true;

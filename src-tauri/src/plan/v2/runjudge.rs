@@ -1588,10 +1588,18 @@ pub fn told_reply(
     if last.as_deref() != Some(TOLD_STEP_EVENT) {
         return Ok(false);
     }
-    let first = reply
+    // The first line that says something: a reply can open with a bare status left from its last turn ("Handed
+    // over", live proof 2026-12-30), so a line of three words or more comes first.
+    let lines: Vec<&str> = reply
         .lines()
         .map(str::trim)
-        .find(|l| !l.is_empty())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let first = lines
+        .iter()
+        .find(|l| l.split_whitespace().count() >= 3)
+        .or(lines.first())
+        .copied()
         .unwrap_or("(its reply had no words)");
     let did = cut_line(first, DID_CHARS);
     db::timeline_add(
