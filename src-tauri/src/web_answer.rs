@@ -63,10 +63,18 @@ pub fn free_models(settings: &Map<String, Value>) -> Option<Setup> {
     let local = crate::voice_think::local_models("")
         .into_iter()
         .any(|m| m.name == NEMOTRON_LOCAL);
-    models(cloudflare, local)
+    // Gemini free (Google AI Studio key), after Cloudflare: it shares its daily allowance with the voice.
+    models(cloudflare, key("gemini"), local)
 }
 
-fn models(cloudflare: Option<(String, String, String)>, local: bool) -> Option<Setup> {
+/// Gemini's free model for web answers (the one the voice and the screen's first look use).
+const GEMINI: &str = "models/gemini-3.5-flash-lite";
+
+fn models(
+    cloudflare: Option<(String, String, String)>,
+    gemini: Option<String>,
+    local: bool,
+) -> Option<Setup> {
     let mut s = Setup::default();
     let mut add = |id: &str, kind: Kind, url: String, key: Option<String>, model: &str| {
         s.endpoints.push(Endpoint {
@@ -89,6 +97,10 @@ fn models(cloudflare: Option<(String, String, String)>, local: bool) -> Option<S
     };
     if let Some((url, key, model)) = cloudflare {
         add("cloudflare", Kind::Openai, url, Some(key), &model);
+    }
+    if let Some(key) = gemini {
+        let url = "https://generativelanguage.googleapis.com/v1beta/openai".to_string();
+        add("gemini", Kind::Openai, url, Some(key), GEMINI);
     }
     if local {
         let ep = crate::voice_think::ollama_at("");
@@ -448,13 +460,18 @@ mod tests {
 
     #[test]
     fn free_models_are_asked_in_order_and_none_is_no_answer() {
-        assert!(models(None, false).is_none());
+        assert!(models(None, None, false).is_none());
+        // Zorin 2026-12-30: with only a Gemini key (Nemotron free gone), web answers and research still have a model.
+        let g = models(None, Some("g".into()), false).unwrap();
+        g.check().unwrap();
+        assert_eq!(g.models[0].id, "gemini/models/gemini-3.5-flash-lite");
         let s = models(
             Some((
                 "https://api.cloudflare.com/client/v4/accounts/a/ai/v1".into(),
                 "k".into(),
                 CLOUDFLARE.into(),
             )),
+            Some("g".into()),
             true,
         )
         .unwrap();
@@ -464,19 +481,26 @@ mod tests {
             ids,
             [
                 "cloudflare/@cf/openai/gpt-oss-20b",
+                "gemini/models/gemini-3.5-flash-lite",
                 "ollama/nemotron-mini:4b"
             ]
         );
         assert!(s.models.iter().all(|m| m.free));
         assert_eq!(s.models[0].thinking(), crate::llm::Think::Low);
         assert_eq!(s.models[1].thinking(), crate::llm::Think::Default);
+        assert_eq!(s.models[2].thinking(), crate::llm::Think::Default);
     }
 
     #[test]
     fn a_slow_model_is_not_waited_for() {
         // A server that takes the call and never answers.
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut s = models(Some(("http://x/v1".into(), "k".into(), "m".into())), false).unwrap();
+        let mut s = models(
+            Some(("http://x/v1".into(), "k".into(), "m".into())),
+            None,
+            false,
+        )
+        .unwrap();
         s.endpoints[0].url = format!("http://{}/v1", l.local_addr().unwrap());
         let began = std::time::Instant::now();
         assert!(ask_free(s, Duration::from_millis(300))("s", "p").is_err());
