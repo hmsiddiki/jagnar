@@ -585,7 +585,11 @@
           void voice.giveCode(text).then((r) => {
             if (r === "words") void spoken(text);
           });
-        } else void spoken(text);
+        } else {
+          // A turn that says nothing still ends (the helper waits for an answer otherwise).
+          const t = voice.turn;
+          void spoken(text).finally(() => voice.settleTurn(t));
+        }
       } else if (e.ev === "nothing" || e.ev === "off" || e.ev === "idle") {
         dictating = false;
         if (e.ev !== "idle") listenFor = null;

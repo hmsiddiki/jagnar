@@ -1679,6 +1679,17 @@ class Voice {
     this.#spoken = [...this.#spoken.filter((x) => t - x.at < OWN_WORDS_MS), { text, at: t }].slice(-6);
   }
 
+  /** A turn's handling ended: when nothing was spoken for it a moment later (still "waiting", the same turn), the helper
+   *  is told the turn is over with nothing said; it waits up to ten minutes for an answer otherwise, and "Thinking…"
+   *  stayed in Settings, Voice (Zorin 2026-12-30). The moment lets a reply just sent start speaking first. */
+  settleTurn(turn: number) {
+    setTimeout(() => {
+      if (this.turn !== turn || this.state !== "waiting") return;
+      const thenListen = !!this.status?.settings.stay;
+      void callThisPc<void>("voice_speak", { text: "", thenListen, id: `t${turn}-end` }).catch(() => {});
+    }, 3000);
+  }
+
   listen(why: string): Promise<void> {
     return callThisPc<void>("voice_listen", { why });
   }
