@@ -419,7 +419,7 @@ pub fn say_so_far(text: &str) -> Option<(String, bool)> {
     Some((out, false))
 }
 
-/// `say_so_far` for models whose thinking may come before the reply (Nemotron, Cloudflare): only when the answer
+/// `say_so_far` for models whose thinking may come before the reply (Cloudflare, Gemini): only when the answer
 /// itself begins with the reply's `{` (a ```json fence before it is fine), so an example quoted in leaked thinking is
 /// never read aloud; otherwise None, and the finished reply is spoken once it is complete.
 pub fn say_so_far_reply_first(text: &str) -> Option<(String, bool)> {
@@ -801,7 +801,7 @@ mod made_up_tests {
         ));
     }
 
-    /// Nemotron and Cloudflare speak while writing only when the answer begins with the reply: an example quoted in
+    /// Cloudflare and Gemini speak while writing only when the answer begins with the reply: an example quoted in
     /// leaked thinking before it is never read aloud (Windows 2026-12-21: thinking with {"do":"end"} in it).
     #[test]
     fn reply_first_speaks_only_a_reply_that_starts_the_answer() {

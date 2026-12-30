@@ -1,6 +1,6 @@
 // PLAN-VOICE-HANDS 9 and 13, when a model fails (a 429, no network, a revoked key, too slow): the next one in its
 // role's order answers (owner 2026-12-22). Two roles: the talker (free and quick: Cloudflare Workers AI free ->
-// Nemotron free -> the free models in Settings, Models -> the small model on this computer) talks; the judge
+// the free models in Settings, Models -> the small model on this computer) talks; the judge
 // (Gemini free -> the paid agent, last) decides every action. When a role's own list has nobody left, the other
 // list answers, so the voice never goes quiet. The switch is said once, not on every turn. A slow or limited one is
 // asked again on the next turn; only one that cannot answer (a refused key) is skipped for a while.
@@ -8,7 +8,7 @@
 import type { Talker } from "$lib/stores/voice.svelte";
 
 /** The talkers, in order: free and quick. */
-export const TALKER_ORDER: Talker[] = ["cloudflare", "nemotron", "free", "local"];
+export const TALKER_ORDER: Talker[] = ["cloudflare", "free", "local"];
 
 /** The judges, in order: the cleverest free one, then the paid agent last. */
 export const JUDGE_ORDER: Talker[] = ["gemini", "claude"];
@@ -27,7 +27,6 @@ export const SAY_AGAIN_MS = 30 * 60_000;
 export const TALK_TIMEOUT_MS = 20_000;
 
 export const TALKER_NAMES: Record<Talker, string> = {
-  nemotron: "Nemotron free",
   cloudflare: "Cloudflare free",
   gemini: "Gemini free",
   free: "the free models",
@@ -37,7 +36,6 @@ export const TALKER_NAMES: Record<Talker, string> = {
 
 /** Short names for the tag on the big face that shows who talks now (owner 2026-12-21). */
 export const TALKER_SHORT: Record<Talker, string> = {
-  nemotron: "Nemotron",
   cloudflare: "Cloudflare",
   gemini: "Gemini",
   free: "Free models",

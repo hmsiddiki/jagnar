@@ -34,14 +34,13 @@ export const STUDY_MOMENTS = "Taking a few more moments to learn more about it."
 
 /**
  * PLAN-VOICE-HANDS 25 (owner 2026-12-22): the models that may get project details by default: the paid agent, models
- * on this computer, Gemini and Cloudflare. Not Nemotron free (NVIDIA keeps what is said under its trial terms) and not
- * the free models (many free providers log what is sent to them). About me is not limited this way: its short
+ * on this computer, Gemini and Cloudflare. Not the free models (many free providers log what is sent to them). About me is not limited this way: its short
  * summary already went to every talker before (step 22), so its chain (summaryChain) stays as it is.
  */
 export const PROJECT_MODELS_DEFAULT: Talker[] = ["claude", "local", "gemini", "cloudflare"];
 
 /** Every model the user can allow project details to, in the order Settings, Voice shows them. */
-export const PROJECT_MODEL_PICKS: Talker[] = ["claude", "local", "gemini", "cloudflare", "nemotron", "free"];
+export const PROJECT_MODEL_PICKS: Talker[] = ["claude", "local", "gemini", "cloudflare", "free"];
 
 /** The models the user allows project details to (Settings, Voice); nothing saved = the defaults. */
 export function projectModelsOf(s: { project_models?: Talker[] } | null | undefined): Talker[] {

@@ -83,7 +83,7 @@ beforeEach(() => {
   voice.endFinds();
   // One model talks and decides here (PLAN-VOICE-HANDS 39: the paid talker's reviewer is switched off).
   voice.status = { running: false, settings: { claude_review_model: "off", decide_here: false } } as never;
-  voice.have = { nvidiaKey: false, claude: true, models: [] } as never;
+  voice.have = { claude: true, models: [] } as never;
 });
 
 afterEach(() => {
@@ -197,7 +197,7 @@ describe("a found project is studied, its summary kept and checked against stamp
       "re-studied 2 changed sources: file a, note b (gone)",
     );
     expect(STUDY_MAX).toBe(900);
-    const all = { gemini: true, cloudflare: true, free: true, local: true, nemotron: true, claude: true };
+    const all = { gemini: true, cloudflare: true, free: true, local: true, claude: true };
     expect(studyChain(all).at(-1)).toBe("claude");
   });
 });

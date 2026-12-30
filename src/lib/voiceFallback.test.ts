@@ -13,42 +13,28 @@ import {
   withTimeout,
 } from "./voiceFallback";
 
-const all = { nemotron: true, cloudflare: true, gemini: true, free: true, local: true, claude: true };
+const all = { cloudflare: true, gemini: true, free: true, local: true, claude: true };
 
 describe("the fallback order", () => {
   it("a judge falls to the other judge first, then the talkers", () => {
-    expect(talkChain("gemini", all)).toEqual(["gemini", "claude", "cloudflare", "nemotron", "free", "local"]);
-    expect(talkChain("claude", all)).toEqual(["claude", "gemini", "cloudflare", "nemotron", "free", "local"]);
-    expect(talkChain("nemotron", all, "judge")).toEqual([
-      "nemotron",
-      "gemini",
-      "claude",
-      "cloudflare",
-      "free",
-      "local",
-    ]);
+    expect(talkChain("gemini", all)).toEqual(["gemini", "claude", "cloudflare", "free", "local"]);
+    expect(talkChain("claude", all)).toEqual(["claude", "gemini", "cloudflare", "free", "local"]);
+    expect(talkChain("cloudflare", all, "judge")).toEqual(["cloudflare", "gemini", "claude", "free", "local"]);
   });
 
   it("a talker falls to the other free talkers first, then the judges", () => {
-    expect(talkChain("cloudflare", all, "talk")).toEqual([
-      "cloudflare",
-      "nemotron",
-      "free",
-      "local",
-      "gemini",
-      "claude",
-    ]);
-    expect(talkChain("nemotron", all, "talk")).toEqual(["nemotron", "cloudflare", "free", "local", "gemini", "claude"]);
-    expect(talkChain("gemini", all, "talk")).toEqual(["gemini", "cloudflare", "nemotron", "free", "local", "claude"]);
+    expect(talkChain("cloudflare", all, "talk")).toEqual(["cloudflare", "free", "local", "gemini", "claude"]);
+    expect(talkChain("free", all, "talk")).toEqual(["free", "cloudflare", "local", "gemini", "claude"]);
+    expect(talkChain("gemini", all, "talk")).toEqual(["gemini", "cloudflare", "free", "local", "claude"]);
   });
 
   it("leaves out what is not set up, but always tries the chosen one", () => {
-    expect(talkChain("nemotron", { ...all, nemotron: false, cloudflare: false, gemini: false, local: false })).toEqual([
-      "nemotron",
+    expect(talkChain("cloudflare", { ...all, cloudflare: false, gemini: false, local: false })).toEqual([
+      "cloudflare",
       "claude",
       "free",
     ]);
-    expect(talkChain("cloudflare", { ...all, nemotron: false, local: false, claude: false }, "talk")).toEqual([
+    expect(talkChain("cloudflare", { ...all, local: false, claude: false }, "talk")).toEqual([
       "cloudflare",
       "free",
       "gemini",
@@ -60,16 +46,16 @@ describe("the fallback order", () => {
     expect(failWords("401 Unauthorized")).toBe("its key was refused");
     expect(failWords("too slow")).toBe("it is too slow right now");
     expect(failWords("error sending request: dns error")).toBe("it cannot be reached");
-    expect(fellBackSay("nemotron", "claude", "429")).toBe(
-      "Nemotron free is not answering, its free limit is used up for now, so I am using Claude Code for now.",
+    expect(fellBackSay("cloudflare", "claude", "429")).toBe(
+      "Cloudflare free is not answering, its free limit is used up for now, so I am using Claude Code for now.",
     );
   });
 });
 
 describe("every try in the log", () => {
   it("names the talker and its model, the time, and the error", () => {
-    expect(tryLine("nemotron", "nvidia/nemotron-x", 20_000, "too slow")).toBe(
-      "Nemotron free (nvidia/nemotron-x) failed after 20.0 s: too slow",
+    expect(tryLine("gemini", "models/gemini-x", 20_000, "too slow")).toBe(
+      "Gemini free (models/gemini-x) failed after 20.0 s: too slow",
     );
     expect(tryLine("claude", "", 3_140)).toBe("Claude Code in 3.1 s");
     expect(tryLine("cloudflare", "@cf/openai/gpt-oss-20b", 2_400, undefined, 1_150)).toBe(
@@ -81,40 +67,40 @@ describe("every try in the log", () => {
 describe("said once, skipped for a while", () => {
   it("only a talker that cannot answer at all is skipped; a slow or limited one is asked again next turn", () => {
     const f = new Fallbacks();
-    f.failed("nemotron", 1000, "too slow");
-    expect(f.skipped("nemotron", 1001)).toBe(false);
-    f.failed("nemotron", 1000, "NVIDIA NIM: 429 Too Many Requests");
-    expect(f.skipped("nemotron", 1001)).toBe(false);
-    f.failed("nemotron", 1000, "401: Unauthorized");
-    expect(f.skipped("nemotron", 1001)).toBe(true);
+    f.failed("cloudflare", 1000, "too slow");
+    expect(f.skipped("cloudflare", 1001)).toBe(false);
+    f.failed("cloudflare", 1000, "429 Too Many Requests");
+    expect(f.skipped("cloudflare", 1001)).toBe(false);
+    f.failed("cloudflare", 1000, "401: Unauthorized");
+    expect(f.skipped("cloudflare", 1001)).toBe(true);
     f.failed("local", 1000, "local model not set up");
     expect(f.skipped("local", 1001)).toBe(true);
   });
 
   it("a switch is said once until the talker answers again", () => {
     const f = new Fallbacks();
-    expect(f.sayOnce("nemotron", "free")).toBe(true);
-    expect(f.sayOnce("nemotron", "free")).toBe(false);
-    f.failed("nemotron");
-    f.answered("nemotron");
-    expect(f.sayOnce("nemotron", "free")).toBe(true);
+    expect(f.sayOnce("cloudflare", "free")).toBe(true);
+    expect(f.sayOnce("cloudflare", "free")).toBe(false);
+    f.failed("cloudflare");
+    f.answered("cloudflare");
+    expect(f.sayOnce("cloudflare", "free")).toBe(true);
   });
 
   it("failing again after a long while is said again", () => {
     const f = new Fallbacks();
-    f.failed("nemotron", 0);
-    expect(f.sayOnce("nemotron", "free")).toBe(true);
-    f.failed("nemotron", 60_000);
-    expect(f.sayOnce("nemotron", "free")).toBe(false);
-    f.failed("nemotron", 60_000 + SAY_AGAIN_MS);
-    expect(f.sayOnce("nemotron", "free")).toBe(true);
+    f.failed("cloudflare", 0);
+    expect(f.sayOnce("cloudflare", "free")).toBe(true);
+    f.failed("cloudflare", 60_000);
+    expect(f.sayOnce("cloudflare", "free")).toBe(false);
+    f.failed("cloudflare", 60_000 + SAY_AGAIN_MS);
+    expect(f.sayOnce("cloudflare", "free")).toBe(true);
   });
 
   it("a talker that cannot answer is skipped for a few minutes", () => {
     const f = new Fallbacks();
-    f.failed("nemotron", 1000, "403 Forbidden");
-    expect(f.skipped("nemotron", 1000 + SKIP_MS - 1)).toBe(true);
-    expect(f.skipped("nemotron", 1000 + SKIP_MS)).toBe(false);
+    f.failed("cloudflare", 1000, "403 Forbidden");
+    expect(f.skipped("cloudflare", 1000 + SKIP_MS - 1)).toBe(true);
+    expect(f.skipped("cloudflare", 1000 + SKIP_MS)).toBe(false);
     expect(f.skipped("free", 1000)).toBe(false);
   });
 
@@ -127,16 +113,16 @@ describe("said once, skipped for a while", () => {
     await expect(withTimeout(Promise.resolve("ok"), 100)).resolves.toBe("ok");
   });
 
-  // Owner 2026-12-21: Nemotron kept failing on Windows and the log only said Claude Code answered; a new key waited
+  // Owner 2026-12-21: a talker kept failing on Windows and the log only said Claude Code answered; a new key waited
   // out the skip before it was tried.
   it("keeps why a talker failed and tries every talker again once a key is saved", () => {
     const f = new Fallbacks();
-    f.failed("nemotron", 1000, "HTTP 403 Authorization failed");
-    expect(f.skipped("nemotron", 2000)).toBe(true);
-    expect(f.why("nemotron")).toBe("HTTP 403 Authorization failed");
+    f.failed("cloudflare", 1000, "HTTP 403 Authorization failed");
+    expect(f.skipped("cloudflare", 2000)).toBe(true);
+    expect(f.why("cloudflare")).toBe("HTTP 403 Authorization failed");
     f.retryAll();
-    expect(f.skipped("nemotron", 2000)).toBe(false);
-    expect(f.why("nemotron")).toBe("HTTP 403 Authorization failed");
+    expect(f.skipped("cloudflare", 2000)).toBe(false);
+    expect(f.why("cloudflare")).toBe("HTTP 403 Authorization failed");
   });
 });
 

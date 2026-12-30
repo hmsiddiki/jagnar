@@ -2896,7 +2896,7 @@ impl Master {
             "web_research_start" => {
                 let settings = crate::settings::get_all(&self.db).unwrap_or_default();
                 let models = crate::web_answer::free_models(&settings).ok_or(
-                    "A research needs a free model: set one up in Settings, Models (Cloudflare or Nemotron cost nothing).",
+                    "A research needs a free model: set one up in Settings, Models (Cloudflare costs nothing).",
                 )?;
                 let service = crate::voice_search::Service::of(&self.voice_settings());
                 let (db, question) = (self.db.clone(), s(args, "question"));
@@ -2948,8 +2948,8 @@ impl Master {
                 let models = crate::voice_think::local_models(&s(args, "url"));
                 let m = crate::machine::detect();
                 let card = m.gpu.as_ref().map(|g| g.vram_gb).unwrap_or(0.0);
-                // A free talker is ready when one of their keys is kept (Nemotron free, Gemini free, Workers AI).
-                let free_ready = ["nvidia", "gemini", "cloudflare"]
+                // A free talker is ready when one of their keys is kept (Gemini free, Workers AI).
+                let free_ready = ["gemini", "cloudflare"]
                     .iter()
                     .any(|k| crate::model_keys::has(k));
                 let (kind, model, why) = crate::voice_think::suggest(claude, free_ready, &models, card);
@@ -2960,10 +2960,8 @@ impl Master {
                     "models": models,
                     "cardGb": card,
                     "ramGb": m.ram_gb,
-                    // PLAN-VOICE-HANDS 7: Nemotron 4B on this computer is offered with 5 GB+ free; Nemotron free
-                    // needs the user's NVIDIA key.
+                    // PLAN-VOICE-HANDS 7: Nemotron 4B on this computer is offered with 5 GB+ free.
                     "freeRamGb": crate::machine::room().map(|r| r.free_ram_gb).unwrap_or(0.0),
-                    "nvidiaKey": crate::model_keys::has("nvidia"),
                     // Gemini free (Google AI Studio) talks too when its key is kept (owner 2026-12-21).
                     "geminiKey": crate::model_keys::has("gemini"),
                     // The chosen web search service has its key (none: the voice offers the browser instead).
@@ -2984,7 +2982,7 @@ impl Master {
             // window asks its free models instead.
             "voice_answer" => {
                 let local = s(args, "via") == "local";
-                // PLAN-VOICE-HANDS 11 (owner 2026-12-21): Nemotron and Cloudflare speak while they write too; their
+                // PLAN-VOICE-HANDS 11 (owner 2026-12-21): Cloudflare and Gemini speak while they write too; their
                 // setup comes with the call and their keys are added here.
                 let setup = (s(args, "via") == "setup").then(|| s(args, "setup"));
                 if !local && setup.is_none() && !crate::voice_think::possible() {

@@ -39,10 +39,10 @@ pub struct Turn {
     /// What Jagnar said or did (the answer, the screen job's goal, the opened target, how a job ended).
     #[serde(default)]
     pub said: String,
-    /// PLAN-VOICE-HANDS 9: which model answered ("Nemotron free", "Claude Code"…), empty when none did.
+    /// PLAN-VOICE-HANDS 9: which model answered ("Gemini free", "Claude Code"…), empty when none did.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub by: String,
-    /// Why the chosen model did not answer when another one did ("Nemotron free: HTTP 403 …", or that it was skipped
+    /// Why the chosen model did not answer when another one did ("Gemini free: HTTP 403 …", or that it was skipped
     /// after failing a moment before); empty when the chosen one answered.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub fell: String,

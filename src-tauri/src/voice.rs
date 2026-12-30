@@ -830,12 +830,11 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
         "stay": false,
         "thinker": "",
         "thinker_model": "",
-        // PLAN-VOICE-HANDS 7: the NVIDIA model Nemotron free talks with ("" = Jagnar's pick), where real jobs go
-        // ("auto": the paid agent when there is one and its limit allows, else a free agent; "paid", "free", or
-        // "same" = the voice's own model), and whether hard questions are quietly asked of the paid model.
-        "talk_model": "",
         // PLAN-VOICE-HANDS 11: the Cloudflare Workers AI model the voice talks with ("" = Jagnar's pick).
         "cf_model": "",
+        // PLAN-VOICE-HANDS 7: where real jobs go ("auto": the paid agent when there is one and its limit allows, else a
+        // free agent; "paid", "free", or "same" = the voice's own model), and whether hard questions are quietly asked
+        // of the paid model.
         "worker": "auto",
         "ask_paid": true,
         "screen_reader": "",
@@ -875,8 +874,8 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
     v["judge"] = json!("");
     v["strength_checks"] = json!({});
     // PLAN-VOICE-HANDS 25 (owner 2026-12-22): the models that may get project details (studies, kept summaries, found
-    // projects' details). Not Nemotron free (NVIDIA keeps what is said under its trial terms) and not the free models
-    // (many free providers log what is sent); the user can change both in Settings, Voice.
+    // projects' details). Not the free models (many free providers log what is sent); the user can change it in
+    // Settings, Voice.
     v["project_models"] = json!(["claude", "local", "gemini", "cloudflare"]);
     // PLAN-VOICE-HANDS 17: learning the misheard words is on unless the user turned it off in Settings, Voice (the
     // switch writes learn_misheard_set; a saved false from before, written with the other settings, is not a choice).
@@ -895,6 +894,20 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
     }
     if v["learn_misheard_set"] != json!(true) {
         v["learn_misheard"] = json!(true);
+    }
+    // Nemotron free was removed (owner 2026-12-30: 3-21 s a turn on NVIDIA's free service, replies that missed the
+    // format, broken Bangla): a pick of it saved before reads as Automatic.
+    if v["thinker"] == "nemotron" {
+        v["thinker"] = json!("");
+    }
+    if v["judge"] == "nemotron" {
+        v["judge"] = json!("");
+    }
+    if let Some(list) = v["project_models"].as_array_mut() {
+        list.retain(|t| t != "nemotron");
+    }
+    if let Some(m) = v.as_object_mut() {
+        m.remove("talk_model");
     }
     v
 }
@@ -1644,7 +1657,7 @@ mod tests {
         assert_eq!(v["learn_misheard"], true, "on for new installs");
         assert_eq!(v["worker"], "auto");
         assert_eq!(v["ask_paid"], true);
-        assert_eq!(v["talk_model"], "");
+        assert!(v.get("talk_model").is_none());
         assert_eq!(v["cf_model"], "");
         assert_eq!(v["claude_talk_model"], "");
         assert_eq!(
@@ -1675,21 +1688,38 @@ mod tests {
         let mut all = serde_json::Map::new();
         all.insert(
             SETTINGS_KEY.into(),
-            json!({"thinker": "nemotron", "talk_model": "nvidia/x", "worker": "same", "ask_paid": false,
+            json!({"thinker": "cloudflare", "cf_model": "@cf/x", "worker": "same", "ask_paid": false,
                 "judge": "gemini", "strength_checks": {"local/x:7b": {"score": 5, "of": 8, "grade": "light"}},
-                "project_models": ["local", "nemotron"], "claude_talk_model": "claude-opus-5-6",
+                "project_models": ["local", "free"], "claude_talk_model": "claude-opus-5-6",
                 "claude_review_model": "off"}),
         );
         let v = settings_of(&all);
         assert_eq!(v["judge"], "gemini");
-        assert_eq!(v["project_models"], json!(["local", "nemotron"]));
+        assert_eq!(v["project_models"], json!(["local", "free"]));
         assert_eq!(v["strength_checks"]["local/x:7b"]["grade"], "light");
-        assert_eq!(v["thinker"], "nemotron");
-        assert_eq!(v["talk_model"], "nvidia/x");
+        assert_eq!(v["thinker"], "cloudflare");
+        assert_eq!(v["cf_model"], "@cf/x");
         assert_eq!(v["worker"], "same");
         assert_eq!(v["ask_paid"], false);
         // PLAN-VOICE-HANDS 40: the Paid picks come back as chosen (Jagnar never switches them).
         assert_eq!(v["claude_talk_model"], "claude-opus-5-6");
         assert_eq!(v["claude_review_model"], "off");
+    }
+
+    /// Nemotron free was removed (owner 2026-12-30): a pick of it saved before reads as Automatic, and it is no
+    /// longer a judge or a model allowed project details.
+    #[test]
+    fn a_saved_nemotron_free_pick_reads_as_automatic() {
+        let mut all = serde_json::Map::new();
+        all.insert(
+            SETTINGS_KEY.into(),
+            json!({"thinker": "nemotron", "talk_model": "nvidia/x", "judge": "nemotron",
+                "project_models": ["local", "nemotron"]}),
+        );
+        let v = settings_of(&all);
+        assert_eq!(v["thinker"], "");
+        assert_eq!(v["judge"], "");
+        assert_eq!(v["project_models"], json!(["local"]));
+        assert!(v.get("talk_model").is_none(), "{v}");
     }
 }

@@ -16,27 +16,27 @@ const have = (h: Partial<WorkHave> = {}): WorkHave => ({ paid, paidLimited: fals
 
 describe("who gets a handed-off job", () => {
   it("Automatic: the paid agent when its limit allows, else the free models", () => {
-    expect(workerSeat("auto", "nemotron", have())).toMatchObject({ kind: "paid", agentId: "claude" });
-    expect(workerSeat("auto", "nemotron", have({ paidLimited: true }))).toMatchObject({
+    expect(workerSeat("auto", "cloudflare", have())).toMatchObject({ kind: "paid", agentId: "claude" });
+    expect(workerSeat("auto", "cloudflare", have({ paidLimited: true }))).toMatchObject({
       kind: "free",
       agentId: "jagnar",
     });
-    expect(workerSeat("auto", "nemotron", have({ paid: undefined }))).toMatchObject({ kind: "free" });
-    expect(workerSeat("auto", "nemotron", have({ paid: undefined, free: false }))).toHaveProperty("none");
-    expect(workerSeat("auto", "nemotron", have({ paidLimited: true, free: false }))).toEqual({
+    expect(workerSeat("auto", "cloudflare", have({ paid: undefined }))).toMatchObject({ kind: "free" });
+    expect(workerSeat("auto", "cloudflare", have({ paid: undefined, free: false }))).toHaveProperty("none");
+    expect(workerSeat("auto", "cloudflare", have({ paidLimited: true, free: false }))).toEqual({
       none: "Claude Code is at its usage limit for now.",
     });
   });
 
   it("Paid only and Free only never use the other side", () => {
-    expect(workerSeat("paid", "nemotron", have({ paidLimited: true }))).toHaveProperty("none");
+    expect(workerSeat("paid", "cloudflare", have({ paidLimited: true }))).toHaveProperty("none");
     expect(workerSeat("free", "claude", have())).toMatchObject({ kind: "free" });
     expect(workerSeat("free", "claude", have({ free: false }))).toHaveProperty("none");
   });
 
   it("Same as the voice keeps the job on the voice's side", () => {
     expect(workerSeat("same", "claude", have())).toMatchObject({ kind: "paid" });
-    expect(workerSeat("same", "nemotron", have())).toMatchObject({ kind: "free" });
+    expect(workerSeat("same", "cloudflare", have())).toMatchObject({ kind: "free" });
     expect(workerSeat("same", "local", have())).toMatchObject({ kind: "free" });
   });
 
@@ -49,7 +49,7 @@ describe("who gets a handed-off job", () => {
 });
 
 describe("screen jobs", () => {
-  const toPaid = workerSeat("auto", "nemotron", have());
+  const toPaid = workerSeat("auto", "cloudflare", have());
   it("a screen job read by the voice's own side is handed to the paid agent when stuck", () => {
     expect(screenHandOff("local:qwen2.5vl", toPaid)).toBe(true);
     expect(screenHandOff("online:nvidia/x", toPaid)).toBe(true);
@@ -59,7 +59,7 @@ describe("screen jobs", () => {
   it("read by the paid agent already, or with no paid worker, it is not handed over", () => {
     expect(screenHandOff("claude:sonnet", toPaid)).toBe(false);
     expect(screenHandOff("claude:haiku", toPaid)).toBe(false);
-    expect(screenHandOff("local:x", workerSeat("free", "nemotron", have()))).toBe(false);
+    expect(screenHandOff("local:x", workerSeat("free", "cloudflare", have()))).toBe(false);
     expect(screenHandOff("local:x", { none: "no" })).toBe(false);
   });
 });

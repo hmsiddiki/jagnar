@@ -46,13 +46,13 @@ const study = (over: Partial<Study> = {}): Study => ({
 /** Which model a voice_answer call went to. */
 function whoOf(args: Record<string, unknown>): Talker {
   const setup = String(args.setup ?? "");
-  if (setup.includes("nvidia/")) return "nemotron";
+  if (setup.includes("cloudflare/")) return "cloudflare";
   if (setup.includes("gemini/")) return "gemini";
   return args.via === "local" ? "local" : "claude";
 }
 
 /**
- * A fake This PC where Nemotron free talks and Gemini judges: each model answers `reply` (a find first, then an
+ * A fake This PC where Cloudflare free talks and Gemini judges: each model answers `reply` (a find first, then an
  * answer), every turn's prompt is kept by who got it, and quiet (summary) calls, saves, speech and log lines too.
  */
 function pc(st: Study) {
@@ -109,20 +109,26 @@ beforeEach(() => {
   voice.pending = null;
   voice.endFinds();
   settings();
-  // Nemotron free talks (no Cloudflare), Gemini judges.
-  voice.have = { nvidiaKey: true, geminiKey: true, claude: true, models: [] } as never;
+  // Cloudflare free talks, Gemini judges.
+  voice.have = {
+    cloudflareUrl: "https://api.cloudflare.com/client/v4/accounts/acc1/ai/v1",
+    geminiKey: true,
+    claude: true,
+    models: [],
+  } as never;
 });
 
 describe("which models may get project details (PLAN-VOICE-HANDS 25)", () => {
-  it("a project turn with Nemotron talking goes to Gemini, said once a talk; Nemotron never sees the details", async () => {
+  it("a project turn with a talker not allowed goes to Gemini, said once a talk; the talker never sees the details", async () => {
+    settings(["claude", "local", "gemini"]);
     const f = pc(study());
     expect(await voice.respond("what about jagnar", "")).toMatchObject({ say: "Here is where Jagnar stands." });
     const withDetail = f.turns.filter((t) => t.prompt.includes(KEPT));
     expect(withDetail.length).toBeGreaterThan(0);
     expect(withDetail.every((t) => t.who === "gemini")).toBe(true);
-    expect(f.turns.filter((t) => t.who === "nemotron").some((t) => t.prompt.includes(FOLDER))).toBe(false);
+    expect(f.turns.filter((t) => t.who === "cloudflare").some((t) => t.prompt.includes(FOLDER))).toBe(false);
     expect(f.spoken.filter((s) => s === projectSay("gemini"))).toHaveLength(1);
-    expect(f.log.some((l) => (l.fell ?? "").includes("Nemotron free not allowed"))).toBe(true);
+    expect(f.log.some((l) => (l.fell ?? "").includes("Cloudflare free not allowed"))).toBe(true);
     // The next turn of the same talk still carries the details ("Known in this talk"): Gemini again, not said again.
     await voice.respond("and what is next there", "");
     expect(f.turns.at(-1)?.who).toBe("gemini");
@@ -130,12 +136,12 @@ describe("which models may get project details (PLAN-VOICE-HANDS 25)", () => {
     expect(f.spoken.filter((s) => s === projectSay("gemini"))).toHaveLength(1);
   });
 
-  it("allowing Nemotron free changes who gets it: Nemotron talks with the details", async () => {
-    settings([...PROJECT_MODELS_DEFAULT, "nemotron"]);
+  it("allowing the talker changes who gets it: Cloudflare talks with the details", async () => {
+    settings([...PROJECT_MODELS_DEFAULT]);
     const f = pc(study());
     await voice.respond("what about jagnar", "");
     const withDetail = f.turns.filter((t) => t.prompt.includes(KEPT));
-    expect(withDetail[0]?.who).toBe("nemotron");
+    expect(withDetail[0]?.who).toBe("cloudflare");
     expect(f.spoken).not.toContain(projectSay("gemini"));
   });
 
@@ -165,20 +171,20 @@ describe("which models may get project details (PLAN-VOICE-HANDS 25)", () => {
   });
 
   it("studyChain leaves out the models not allowed; the defaults and the order of the hand-over", () => {
-    const all = { gemini: true, cloudflare: true, free: true, local: true, nemotron: true, claude: true };
+    const all = { gemini: true, cloudflare: true, free: true, local: true, claude: true };
     expect(studyChain(all)).toEqual(["gemini", "cloudflare", "local", "claude"]);
-    expect(studyChain(all, ["nemotron", "local"])).toEqual(["local", "nemotron"]);
+    expect(studyChain(all, ["free", "local"])).toEqual(["free", "local"]);
     expect(studyChain(all, [])).toEqual([]);
     expect(projectModelsOf(undefined)).toEqual(["claude", "local", "gemini", "cloudflare"]);
     expect(projectModelsOf({ project_models: ["free", "claude"] })).toEqual(["claude", "free"]);
-    // Nemotron chosen and not allowed: the judge first, then the rest in order.
-    expect(projectOrder(["nemotron", "cloudflare", "gemini", "claude"], "gemini", PROJECT_MODELS_DEFAULT)).toEqual([
+    // The free models chosen and not allowed: the judge first, then the rest in order.
+    expect(projectOrder(["free", "cloudflare", "gemini", "claude"], "gemini", PROJECT_MODELS_DEFAULT)).toEqual([
       "gemini",
       "cloudflare",
       "claude",
     ]);
     // The judge not allowed either: the next allowed in the chain.
-    expect(projectOrder(["nemotron", "free", "gemini", "local"], "gemini", ["local"])).toEqual(["local"]);
+    expect(projectOrder(["free", "cloudflare", "gemini", "local"], "gemini", ["local"])).toEqual(["local"]);
     expect(carriesProject([jagnar], "")).toBe(true);
     expect(carriesProject([{ kind: "task", id: "t", name: "check disks", detail: "daily" }], "")).toBe(false);
     expect(withoutProjectDetail([jagnar], `project Jagnar (${FOLDER})`)).toEqual({
@@ -190,10 +196,10 @@ describe("which models may get project details (PLAN-VOICE-HANDS 25)", () => {
   it("the setting is saved and read back", async () => {
     const f = pc(study());
     void f;
-    await voice.set({ project_models: ["local", "nemotron"] });
+    await voice.set({ project_models: ["local", "free"] });
     expect(vi.mocked(callThisPc)).toHaveBeenCalledWith("voice_set", {
-      values: { project_models: ["local", "nemotron"] },
+      values: { project_models: ["local", "free"] },
     });
-    expect(projectModelsOf(voice.status?.settings)).toEqual(["local", "nemotron"]);
+    expect(projectModelsOf(voice.status?.settings)).toEqual(["local", "free"]);
   });
 });

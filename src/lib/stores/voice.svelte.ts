@@ -159,14 +159,12 @@ export type VoiceSettings = {
   stay_by?: StayBy;
   /** Who thinks for the voice: "" (Claude Code kept warm when installed, else the free models), "claude", "local"
    * (a model in this computer's Ollama, `thinker_model`) or "free" (the free models in Settings, Models). */
-  thinker?: "" | "claude" | "local" | "free" | "nemotron" | "cloudflare" | "gemini";
+  thinker?: "" | "claude" | "local" | "free" | "cloudflare" | "gemini";
   thinker_model?: string;
   /** PLAN-VOICE-HANDS 21: who checks the actions of a light talker picked by hand ("" = the cleverest strong one). */
   judge?: "" | Talker;
   /** PLAN-VOICE-HANDS 20: short checks of models the strength table does not know, by model id. */
   strength_checks?: Record<string, StrengthCheck>;
-  /** PLAN-VOICE-HANDS 7: the NVIDIA model "nemotron" talks with ("" = NEMOTRON_FREE). */
-  talk_model?: string;
   /** PLAN-VOICE-HANDS 11: the Cloudflare Workers AI model "cloudflare" talks with ("" = CLOUDFLARE_TALK). */
   cf_model?: string;
   /** The Claude model "claude" talks with through Claude Code ("" = Claude Code's quick model, as before). Offered in
@@ -579,8 +577,6 @@ export type VoiceThinkers = {
   ramGb: number;
   /** Memory free right now (0 when unknown): Nemotron 4B on this computer is offered with 5 GB or more. */
   freeRamGb?: number;
-  /** This PC keeps an NVIDIA key (Nemotron free needs one). */
-  nvidiaKey?: boolean;
   /** This PC keeps a Google AI Studio key (Gemini free talks with it). */
   geminiKey?: boolean;
   searchKey?: boolean;
@@ -592,12 +588,7 @@ export type VoiceThinkers = {
 /** Where the voice's real jobs go (Settings, Voice, "Work goes to"). */
 export type Worker = "auto" | "paid" | "free" | "same";
 /** Who talks, once Automatic is decided. */
-export type Talker = "nemotron" | "cloudflare" | "gemini" | "local" | "free" | "claude";
-
-/** Nemotron free (NVIDIA's API, the user's own key) when no other NVIDIA model was picked. */
-export const NEMOTRON_FREE = "nvidia/nemotron-3.5-lightning-30b-a3b";
-/** How many tokens Nemotron free may think before a voice answer (right answers within the voice's wait). */
-export const NEMOTRON_THINK_BUDGET = 256;
+export type Talker = "cloudflare" | "gemini" | "local" | "free" | "claude";
 
 /** The Cloudflare Workers AI model the voice talks with when no other was picked. Measured 2026-12-21 with the voice
  * rules (about 2,400 tokens in), 5 tries each: gpt-oss-20b right 5/5 in 1.1-1.9 s, about 48 neurons a turn (about 200
@@ -613,25 +604,35 @@ export const NEMOTRON_LOCAL = "nemotron-mini:4b";
 /** Free memory needed before Nemotron 4B on this computer is offered. */
 export const NEMOTRON_LOCAL_GB = 5;
 
+/** The talkers that can be picked by hand in "Voice talks with". */
+const PICKABLE: string[] = ["claude", "local", "free", "cloudflare", "gemini"];
+
+/** The talker picked by hand, or "" for Automatic: a pick Jagnar no longer has (Nemotron free, removed 2026-12-30)
+ * reads as Automatic. */
+export function pickedTalker(s: Pick<VoiceSettings, "thinker"> | undefined): VoiceSettings["thinker"] {
+  const t = s?.thinker ?? "";
+  return PICKABLE.includes(t) ? t : "";
+}
+
 /**
  * Who talks for the voice (owner 2026-12-18, option A; PLAN-VOICE-HANDS 13, owner 2026-12-22): a model picked by hand
- * does it all, talking and deciding; Automatic is free and quick first: Cloudflare Workers AI, else Nemotron free,
- * else the judge (judgeOf), so the voice always has someone to talk.
+ * does it all, talking and deciding; Automatic is Cloudflare Workers AI when its token is kept, else the judge
+ * (judgeOf) talks and decides alone (Gemini free when its key is kept), so the voice always has someone to talk.
+ * Nemotron free was removed (owner 2026-12-30): 3-21 s a turn on NVIDIA's free service, its replies missed the
+ * format so every turn went to the judge too, and its Bangla came out broken.
  */
 export function talkerOf(s: Pick<VoiceSettings, "thinker" | "thinker_model"> | undefined, have: TalkHave): Talker {
-  const t = s?.thinker ?? "";
+  const t = pickedTalker(s);
   // Not read yet (undefined): the warm session is tried, and the free models answer when it cannot.
   const claude = have.claude ?? true;
   if (t === "local") return s?.thinker_model ? "local" : claude ? "claude" : "free";
   if (t) return t;
   if (have.cloudflareUrl) return "cloudflare";
-  if (have.nvidiaKey) return "nemotron";
   return judgeOf(s, have);
 }
 
 /** What talkerOf and judgeOf know of This PC. */
 export type TalkHave = {
-  nvidiaKey?: boolean;
   geminiKey?: boolean;
   claude?: boolean;
   cloudflareUrl?: string;
@@ -640,7 +641,7 @@ export type TalkHave = {
 };
 
 /** The judges a light talker picked by hand may get, cleverest first (PLAN-VOICE-HANDS 21). */
-export const JUDGE_PICKS: Talker[] = ["gemini", "claude", "cloudflare", "nemotron", "free"];
+export const JUDGE_PICKS: Talker[] = ["gemini", "claude", "cloudflare", "free"];
 
 /** Whether a talker may judge a free one: strong, and the paid agent always (as before section K: it judges with its
  * own models, whatever its quick talker is graded). */
@@ -653,15 +654,13 @@ export function talkerSetUp(t: Talker, have: TalkHave): boolean {
   if (t === "gemini") return !!have.geminiKey;
   if (t === "claude") return have.claude === true;
   if (t === "cloudflare") return !!have.cloudflareUrl;
-  if (t === "nemotron") return !!have.nvidiaKey;
   if (t === "free") return !!have.free;
   return false;
 }
 
 /**
  * Who decides (the judge, PLAN-VOICE-HANDS 13 and 21, owner 2026-12-22). Automatic: the cleverest there is: Gemini
- * free, else the paid agent (the last choice, it spends the user's limits), else the small ones (Cloudflare,
- * Nemotron), else the free models. A model picked by hand in "Voice talks with" decides by itself when it is strong
+ * free, else the paid agent (the last choice, it spends the user's limits), else Cloudflare, else the free models. A model picked by hand in "Voice talks with" decides by itself when it is strong
  * (how clever it is counts, not its price); a light or not yet graded one gets a judge: the one picked in "Decides
  * with", else the cleverest strong one set up here, else (nobody) itself.
  */
@@ -670,12 +669,12 @@ export function judgeOf(
   have: TalkHave,
   strong: (t: Talker) => boolean = () => true,
 ): Talker {
-  if (s?.thinker) {
+  if (pickedTalker(s)) {
     const talker = talkerOf(s, have);
     // The paid agent is never judged by a free model (PLAN-VOICE-HANDS K): its own reviewer checks a light paid
     // talker, and that review stays on the paid side.
     if (talker === "claude" || strong(talker)) return talker;
-    const picked = s.judge;
+    const picked = s?.judge;
     if (picked && picked !== talker && talkerSetUp(picked, have)) return picked;
     return JUDGE_PICKS.find((t) => t !== talker && talkerSetUp(t, have) && judgeStrong(t, strong)) ?? talker;
   }
@@ -683,7 +682,6 @@ export function judgeOf(
   if (have.geminiKey) return "gemini";
   if (have.claude === true) return "claude";
   if (have.cloudflareUrl) return "cloudflare";
-  if (have.nvidiaKey) return "nemotron";
   return claude ? "claude" : "free";
 }
 
@@ -694,13 +692,12 @@ export function judgeOf(
  */
 export function strengthIdOf(
   t: Talker,
-  s: Pick<VoiceSettings, "thinker_model" | "talk_model" | "cf_model" | "claude_talk_model"> | undefined,
+  s: Pick<VoiceSettings, "thinker_model" | "cf_model" | "claude_talk_model"> | undefined,
   firstFree: string,
   paidTalker = "",
 ): string {
   if (t === "claude") return s?.claude_talk_model?.trim() || paidTalker || "haiku";
   if (t === "gemini") return GEMINI_TALK;
-  if (t === "nemotron") return s?.talk_model?.trim() || NEMOTRON_FREE;
   if (t === "cloudflare") return s?.cf_model?.trim() || CLOUDFLARE_TALK;
   if (t === "local") return s?.thinker_model?.trim() || NEMOTRON_LOCAL;
   return firstFree;
@@ -760,28 +757,9 @@ export function cloudflareSetup(url: string, model: string) {
   };
 }
 
-/** The longest a whole Nemotron answer may take: it is given up sooner after TALK_TIMEOUT_MS without a word. */
-export const NEMOTRON_WHOLE_MS = 120_000;
-
-/** The setup for one call to Nemotron free (core_decide asks the models of a setup in order). */
-export function nemotronSetup(model: string) {
-  const id = model.trim() || NEMOTRON_FREE;
-  return {
-    endpoints: [{ id: "nvidia", kind: "openai", url: "https://integrate.api.nvidia.com/v1" }],
-    // Thinking capped at 256 tokens (measured on Windows 2026-12-21, a two-step time question, 3 tries each): off was
-    // wrong 3 of 3 in 0.5-0.8 s; uncapped was right but took 2.9-13 s; capped at 256 was right 3 of 3 in 2.4-3.2 s.
-    models: [
-      {
-        id: `nvidia/${id}`,
-        local: false,
-        free: true,
-        thinkBudget: NEMOTRON_THINK_BUDGET,
-        // Streamed: left after 20 s without a word, waited for while it writes (owner 2026-12-21).
-        idleSecs: TALK_TIMEOUT_MS / 1000,
-      },
-    ],
-  };
-}
+/** The longest a whole streamed answer (Cloudflare, Gemini) may take: it is given up sooner after TALK_TIMEOUT_MS
+ * without a word. */
+export const STREAM_WHOLE_MS = 120_000;
 
 /** The computer's date and time for the talker (owner 2026-12-21: asked "what time is it?", Nemotron answered that it
  *  has no clock when the small picker on this computer missed the question). */
@@ -1148,7 +1126,7 @@ class Voice {
   async refresh(): Promise<void> {
     try {
       this.status = await callThisPc<VoiceStatus>("voice_status", {});
-      // Who can talk here (an NVIDIA key, Claude Code) decides Automatic; read once in the background.
+      // Who can talk here (a Gemini or Cloudflare key, Claude Code) decides Automatic; read once in the background.
       if (this.status.settings.on && this.have.claude === undefined) void this.thinkers().catch(() => {});
     } catch (e) {
       this.error = plainGate(String(e));
@@ -2124,7 +2102,6 @@ class Voice {
   thinkers(): Promise<VoiceThinkers> {
     return callThisPc<VoiceThinkers>("voice_thinkers", {}).then((t) => {
       this.have = {
-        nvidiaKey: !!t.nvidiaKey,
         geminiKey: !!t.geminiKey,
         claude: t.claude,
         models: t.models.map((m) => m.name),
@@ -2135,9 +2112,8 @@ class Voice {
     });
   }
 
-  /** What This PC has for talking (an NVIDIA key, Claude Code, Ollama's models), read with thinkers(). */
+  /** What This PC has for talking (a Gemini key, Claude Code, Ollama's models), read with thinkers(). */
   have = $state<{
-    nvidiaKey?: boolean;
     geminiKey?: boolean;
     claude?: boolean;
     models?: string[];
@@ -2227,7 +2203,6 @@ class Voice {
 
   /** The model a talker uses, for the voice log ("" when it has no single model, as the free models in turn). */
   #modelOf(t: Talker, role: Role = "talk"): string {
-    if (t === "nemotron") return this.status?.settings.talk_model?.trim() || NEMOTRON_FREE;
     if (t === "cloudflare") return this.status?.settings.cf_model?.trim() || CLOUDFLARE_TALK;
     if (t === "gemini") return GEMINI_TALK;
     if (t === "local") return this.#localModel();
@@ -2248,7 +2223,6 @@ class Voice {
   /** Which talkers can answer here (not known yet counts as yes: it is tried). */
   #can(role: Role): Record<Talker, boolean> {
     return {
-      nemotron: this.have.nvidiaKey !== false,
       // Only with a known address: the account ID is in it.
       cloudflare: !!this.have.cloudflareUrl,
       gemini: !!this.have.geminiKey,
@@ -2258,7 +2232,7 @@ class Voice {
     };
   }
 
-  /** One answer from one talker: Nemotron free is left after TALK_TIMEOUT_MS without a word (NEMOTRON_WHOLE_MS in all), the free models after TALK_TIMEOUT_MS. */
+  /** One answer from one talker: Cloudflare and Gemini are left after TALK_TIMEOUT_MS without a word (STREAM_WHOLE_MS in all), the free models after TALK_TIMEOUT_MS. */
   async #thinkWith(
     t: Talker,
     system: string,
@@ -2269,15 +2243,8 @@ class Voice {
     quiet = false,
   ): Promise<{ raw: string; spoken: boolean; firstWordsMs?: number; totalMs?: number }> {
     const started = Date.now();
-    if (t === "nemotron" || t === "cloudflare" || t === "gemini") {
-      const setup =
-        t === "cloudflare"
-          ? this.#cloudflareSetup()
-          : t === "gemini"
-            ? this.have.geminiKey
-              ? geminiSetup()
-              : null
-            : nemotronSetup(this.status?.settings.talk_model ?? "");
+    if (t === "cloudflare" || t === "gemini") {
+      const setup = t === "cloudflare" ? this.#cloudflareSetup() : this.have.geminiKey ? geminiSetup() : null;
       if (!setup) throw new Error("not set up here");
       // Spoken sentence by sentence while it is written (owner 2026-12-21), by This PC's core like the warm session;
       // only a reply that starts the answer is read early, so leaked thinking is never spoken.
@@ -2291,7 +2258,7 @@ class Voice {
           via: "setup",
           setup: JSON.stringify(setup),
         }),
-        NEMOTRON_WHOLE_MS,
+        STREAM_WHOLE_MS,
       );
     }
     if (t === "free") {
@@ -2323,9 +2290,9 @@ class Voice {
   }
 
   /**
-   * One answer from whoever talks (Settings, Voice, "Voice talks with"): Nemotron free through the user's NVIDIA key,
+   * One answer from whoever talks (Settings, Voice, "Voice talks with"): Cloudflare or Gemini through the user's key,
    * the warm Claude Code session or the local model (spoken while written), or the free models. When it fails, the
-   * next in the fallback order answers (Nemotron free, the free models, the model on this computer, the paid agent);
+   * next in the fallback order answers (Cloudflare, the free models, the model on this computer, Gemini, the paid agent);
    * the switch is said once, and a talker that failed is skipped for a few minutes.
    */
   async #think(
@@ -2426,25 +2393,16 @@ class Voice {
   }
 
   /**
-   * Asks Nemotron free one short question the way a voice turn does (the same model and the same time limit), for
-   * Settings, Voice, "Try Nemotron": how long it took, or why it failed. Past the limit it keeps waiting (up to two
-   * minutes), so a slow model shows its real time instead of only "too slow".
+   * Asks Cloudflare Workers AI one short question the way a voice turn does (the same model and the same time limit),
+   * for Settings, Voice, "Try Cloudflare": how long it took, or why it failed. Past the limit it keeps waiting (up to
+   * two minutes), so a slow model shows its real time instead of only "too slow".
    */
-  async tryNemotron(): Promise<{ ok: boolean; text: string }> {
-    return this.#tryTalker("nemotron");
-  }
-
-  /** The same for Cloudflare Workers AI (Settings, Voice, "Try Cloudflare"). */
   async tryCloudflare(): Promise<{ ok: boolean; text: string }> {
     await this.thinkers().catch(() => {});
-    return this.#tryTalker("cloudflare");
-  }
-
-  async #tryTalker(t: "nemotron" | "cloudflare"): Promise<{ ok: boolean; text: string }> {
     const started = Date.now();
     const secs = () => ((Date.now() - started) / 1000).toFixed(1);
-    const model = this.#modelOf(t);
-    const setup = t === "cloudflare" ? this.#cloudflareSetup() : nemotronSetup(model);
+    const model = this.#modelOf("cloudflare");
+    const setup = this.#cloudflareSetup();
     if (!setup)
       return {
         ok: false,
@@ -3358,10 +3316,10 @@ The user says now: ${text}${
   /** Why the chosen model did not answer the last turn (for the voice log), "" when it did. */
   lastFell = "";
 
-  /** A model key was saved: a talker that failed is tried again at once (a new NVIDIA key is used on the next turn). */
+  /** A model key was saved: a talker that failed is tried again at once (a new key is used on the next turn). */
   keySaved(): void {
     this.#fallbacks.retryAll();
-    // A new NVIDIA or Cloudflare key (or Cloudflare account ID) is used from the next turn on.
+    // A new Gemini or Cloudflare key (or Cloudflare account ID) is used from the next turn on.
     void this.thinkers().catch(() => {});
   }
 

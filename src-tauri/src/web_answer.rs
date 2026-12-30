@@ -1,5 +1,5 @@
 //! PLAN-SEARCH 5: a free model reads what a search found and writes the short answer, with the numbers of its sources.
-//! The user's free Cloudflare account is asked first, then Nemotron free, then the model on this computer; none paid.
+//! The user's free Cloudflare account is asked first, then the model on this computer; none paid.
 //! The pages are other people's text: they go in as marked material, the model has no tools, and what it writes is
 //! only ever shown as an answer. No free model, or none in time: the results stand by themselves, as before.
 
@@ -10,10 +10,8 @@ use crate::web_read::Found;
 use serde_json::{Map, Value};
 use std::time::Duration;
 
-const NEMOTRON_URL: &str = "https://integrate.api.nvidia.com/v1";
 /// The same picks as the voice's (`voice.svelte.ts`).
 const CLOUDFLARE: &str = "@cf/openai/gpt-oss-20b";
-const NEMOTRON: &str = "nvidia/nemotron-3.5-lightning-30b-a3b";
 const NEMOTRON_LOCAL: &str = "nemotron-mini:4b";
 
 /// How much of each page the model gets (characters).
@@ -62,18 +60,13 @@ pub fn free_models(settings: &Map<String, Value>) -> Option<Setup> {
         .then(|| key("cloudflare"))
         .flatten()
         .map(|k| (url, k, pick("cf_model", CLOUDFLARE)));
-    let nemotron = key("nvidia").map(|k| (k, pick("talk_model", NEMOTRON)));
     let local = crate::voice_think::local_models("")
         .into_iter()
         .any(|m| m.name == NEMOTRON_LOCAL);
-    models(cloudflare, nemotron, local)
+    models(cloudflare, local)
 }
 
-fn models(
-    cloudflare: Option<(String, String, String)>,
-    nemotron: Option<(String, String)>,
-    local: bool,
-) -> Option<Setup> {
+fn models(cloudflare: Option<(String, String, String)>, local: bool) -> Option<Setup> {
     let mut s = Setup::default();
     let mut add = |id: &str, kind: Kind, url: String, key: Option<String>, model: &str| {
         s.endpoints.push(Endpoint {
@@ -88,9 +81,7 @@ fn models(
             local: kind == Kind::Ollama,
             free: true,
             context: 0,
-            // Everything it may say stands in the material. Nemotron thinking first took 4 to 26 s and wrote its
-            // thoughts into the answer; without, 1.4 to 3.1 s and only the answer (measured 2026-12-25).
-            think: (id == "nvidia").then_some(false),
+            think: None,
             think_budget: None,
             idle_secs: Some(8),
             think_low: (id == "cloudflare").then_some(true),
@@ -98,15 +89,6 @@ fn models(
     };
     if let Some((url, key, model)) = cloudflare {
         add("cloudflare", Kind::Openai, url, Some(key), &model);
-    }
-    if let Some((key, model)) = nemotron {
-        add(
-            "nvidia",
-            Kind::Openai,
-            NEMOTRON_URL.into(),
-            Some(key),
-            &model,
-        );
     }
     if local {
         let ep = crate::voice_think::ollama_at("");
@@ -466,14 +448,13 @@ mod tests {
 
     #[test]
     fn free_models_are_asked_in_order_and_none_is_no_answer() {
-        assert!(models(None, None, false).is_none());
+        assert!(models(None, false).is_none());
         let s = models(
             Some((
                 "https://api.cloudflare.com/client/v4/accounts/a/ai/v1".into(),
                 "k".into(),
                 CLOUDFLARE.into(),
             )),
-            Some(("n".into(), NEMOTRON.into())),
             true,
         )
         .unwrap();
@@ -483,21 +464,19 @@ mod tests {
             ids,
             [
                 "cloudflare/@cf/openai/gpt-oss-20b",
-                "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b",
                 "ollama/nemotron-mini:4b"
             ]
         );
         assert!(s.models.iter().all(|m| m.free));
-        // Nemotron answers without thinking first: the voice waits for this answer.
-        assert_eq!(s.models[1].thinking(), crate::llm::Think::Off);
         assert_eq!(s.models[0].thinking(), crate::llm::Think::Low);
+        assert_eq!(s.models[1].thinking(), crate::llm::Think::Default);
     }
 
     #[test]
     fn a_slow_model_is_not_waited_for() {
         // A server that takes the call and never answers.
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut s = models(None, Some(("k".into(), "m".into())), false).unwrap();
+        let mut s = models(Some(("http://x/v1".into(), "k".into(), "m".into())), false).unwrap();
         s.endpoints[0].url = format!("http://{}/v1", l.local_addr().unwrap());
         let began = std::time::Instant::now();
         assert!(ask_free(s, Duration::from_millis(300))("s", "p").is_err());

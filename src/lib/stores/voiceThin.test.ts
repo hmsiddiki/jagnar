@@ -58,13 +58,9 @@ describe("the voice's thin layer (PLAN-VOICE-HANDS 22)", () => {
 
   it("the summary is made on free and local models first, the paid agent last", () => {
     expect(SUMMARY_ORDER.at(-1)).toBe("claude");
-    const all = { gemini: true, cloudflare: true, free: true, local: true, nemotron: true, claude: true };
-    expect(summaryChain(all)).toEqual(["gemini", "cloudflare", "free", "local", "nemotron", "claude"]);
-    expect(summaryChain({ ...all, gemini: false, cloudflare: false, nemotron: false })).toEqual([
-      "free",
-      "local",
-      "claude",
-    ]);
+    const all = { gemini: true, cloudflare: true, free: true, local: true, claude: true };
+    expect(summaryChain(all)).toEqual(["gemini", "cloudflare", "free", "local", "claude"]);
+    expect(summaryChain({ ...all, gemini: false, cloudflare: false })).toEqual(["free", "local", "claude"]);
   });
 
   it("every turn carries the summary and the regular things, not the raw About me lines", async () => {
@@ -90,7 +86,7 @@ describe("the voice's thin layer (PLAN-VOICE-HANDS 22)", () => {
   });
 
   it("About me unchanged: no summary is made, no model asked", async () => {
-    voice.have = { nvidiaKey: false, claude: true, models: [] } as never;
+    voice.have = { claude: true, models: [] } as never;
     callThisPc.mockImplementation(async (cmd: string) =>
       cmd === "voice_thin" ? thin({ summary: "Kept.", stale: false }) : null,
     );
@@ -101,7 +97,6 @@ describe("the voice's thin layer (PLAN-VOICE-HANDS 22)", () => {
   it("About me changed: a quiet summary is made in the background, free first, and kept with its fingerprint", async () => {
     voice.status = status();
     voice.have = {
-      nvidiaKey: false,
       claude: true,
       models: [],
       cloudflareUrl: "https://api.cloudflare.com/client/v4/accounts/acc1/ai/v1",

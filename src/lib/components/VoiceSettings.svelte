@@ -21,13 +21,13 @@
     listenerSuggestion,
     localNemotronOffered,
     talkerOf,
+    pickedTalker,
     judgeOf,
     judgeStrong,
     talkerSetUp,
     JUDGE_PICKS,
     textReader,
     workSettings,
-    NEMOTRON_FREE,
     NEMOTRON_LOCAL,
     CLOUDFLARE_TALK,
     GEMINI_TALK,
@@ -99,7 +99,7 @@
       ? `local:${v.thinker_model}`
       : v.thinker === "local"
         ? ""
-        : (v.thinker ?? "");
+        : (pickedTalker(v) ?? "");
   }
   function setThinker(choice: string) {
     const done = choice.startsWith("local:")
@@ -125,23 +125,6 @@
     }
   }
   // PLAN-VOICE-HANDS 7: who talks and who works.
-  /** The NVIDIA key being typed (Nemotron free), and what saving it said. */
-  let nvidiaKeyText = $state("");
-  let nvidiaNote = $state("");
-  async function saveNvidiaKey() {
-    const err = await brain.setKey("nvidia", nvidiaKeyText.trim());
-    if (!err) voice.keySaved();
-    nvidiaNote = err || "Kept in this computer's credential store.";
-    nvidiaKeyText = "";
-    thinkers = await voice.thinkers().catch(() => thinkers);
-  }
-  /** Settings, Voice, "Try Nemotron": the last try's result. */
-  let nemotronTry = $state<{ state: "trying" | "ok" | "failed"; text: string } | null>(null);
-  async function tryNemotron() {
-    nemotronTry = { state: "trying", text: "Asking Nemotron…" };
-    const r = await voice.tryNemotron();
-    nemotronTry = { state: r.ok ? "ok" : "failed", text: r.text };
-  }
   /** Settings, Voice, "Try Cloudflare": the last try's result. */
   let cloudflareTry = $state<{ state: "trying" | "ok" | "failed"; text: string } | null>(null);
   async function tryCloudflare() {
@@ -153,7 +136,6 @@
   let have = $derived(
     thinkers
       ? {
-          nvidiaKey: thinkers.nvidiaKey,
           geminiKey: thinkers.geminiKey,
           claude: thinkers.claude,
           cloudflareUrl: thinkers.cloudflareUrl,
@@ -576,10 +558,7 @@
         </span>
         <select value={thinkerOf(s)} onchange={(e) => setThinker(e.currentTarget.value)}>
           <option value=""
-            >Automatic (Cloudflare or Nemotron free talks; Gemini free, else the paid agent, decides every action)</option
-          >
-          <option value="nemotron"
-            >Nemotron free (NVIDIA, your own key){thinkers && !thinkers.nvidiaKey ? " (key needed)" : ""}</option
+            >Automatic (Cloudflare free talks when set up, else Gemini free, else the paid agent, talks and decides)</option
           >
           <option value="cloudflare"
             >Cloudflare free (Workers AI, your own account){thinkers && !thinkers.cloudflareUrl
@@ -657,33 +636,13 @@
           </div>
         {/if}
       {/if}
-      {#if s.thinker === "nemotron" || (!s.thinker && thinkers?.nvidiaKey && !thinkers?.cloudflareUrl)}
-        <p class="muted">
-          Nemotron free runs on NVIDIA's servers under its trial terms: NVIDIA keeps what is said to improve its models.
-          When it stops answering, Jagnar falls back to the next model and says so once.
-        </p>
-        {#if thinkers?.nvidiaKey}
-          <div class="row nemotron-try" aria-live="polite">
-            <span class="muted">
-              {nemotronTry ? nemotronTry.text : "Asks Nemotron one short question the way a voice turn does."}
-            </span>
-            <button
-              type="button"
-              class="btn"
-              class:bad={nemotronTry?.state === "failed"}
-              disabled={nemotronTry?.state === "trying"}
-              onclick={() => void tryNemotron()}>Try Nemotron</button
-            >
-          </div>
-        {/if}
-      {/if}
       {#if s.thinker === "cloudflare" || (!s.thinker && thinkers?.cloudflareUrl)}
         <p class="muted">
           Cloudflare free runs on Cloudflare's servers: 10,000 neurons a day (about 200 voice turns, shared with
           pictures), reset at 00:00 UTC. When they are used up, Jagnar falls back to the next model and says so once.
         </p>
         {#if thinkers?.cloudflareUrl}
-          <div class="row nemotron-try" aria-live="polite">
+          <div class="row talker-try" aria-live="polite">
             <span class="muted">
               {cloudflareTry ? cloudflareTry.text : "Asks Cloudflare one short question the way a voice turn does."}
             </span>
@@ -778,38 +737,6 @@
           {#if reviewWarning}
             <p class="warn paid-warn" role="alert">{reviewWarning}</p>
           {/if}
-        </div>
-      {/if}
-      {#if s.thinker === "nemotron" && thinkers && !thinkers.nvidiaKey}
-        <div class="row">
-          <span>
-            <strong>Your NVIDIA key</strong>
-            <span class="muted">
-              1. Open <a href="https://build.nvidia.com" target="_blank" rel="noreferrer">build.nvidia.com</a> and sign
-              in (a free account). 2. Open any model, for example Nemotron 3.5 Lightning, and click "Get API Key". 3.
-              Copy the key (it starts with nvapi-) and paste it here. It is kept in this computer's credential store.
-              {#if nvidiaNote}<br />{nvidiaNote}{/if}
-            </span>
-          </span>
-          <span class="keyrow">
-            <input type="password" autocomplete="off" placeholder="nvapi-…" bind:value={nvidiaKeyText} />
-            <button type="button" class="btn" disabled={!nvidiaKeyText.trim()} onclick={() => void saveNvidiaKey()}
-              >Keep</button
-            >
-          </span>
-        </div>
-      {/if}
-      {#if s.thinker === "nemotron"}
-        <div class="row">
-          <span>
-            <strong>NVIDIA model</strong>
-            <span class="muted">Empty: {NEMOTRON_FREE}. Any model id from build.nvidia.com works.</span>
-          </span>
-          <input
-            value={s.talk_model ?? ""}
-            placeholder={NEMOTRON_FREE}
-            onchange={(e) => set({ talk_model: e.currentTarget.value.trim() })}
-          />
         </div>
       {/if}
       {#if s.thinker === "local" && s.thinker_model === NEMOTRON_LOCAL && thinkers && !localNemotron}
@@ -1020,8 +947,7 @@
           <strong>Project details go to</strong>
           <span class="muted"
             >A project's summary and details go only to the models ticked here; a turn about a project is handed to one
-            of them. Nemotron free is off by default: NVIDIA keeps what is said under its trial terms. The free models
-            are off too: many free providers keep or log what is sent to them.</span
+            of them. The free models are off by default: many free providers keep or log what is sent to them.</span
           >
         </span>
       </div>
@@ -1409,7 +1335,7 @@
 {/if}
 
 <style>
-  .nemotron-try .btn.bad {
+  .talker-try .btn.bad {
     border-color: var(--qx-status-failed);
   }
   h2 {

@@ -25,9 +25,8 @@ export const SUMMARY_MAX = 600;
 
 /**
  * Who makes the summary, in order: free and local ones first, the paid agent last (it spends the user's limits).
- * Nemotron free is late: NVIDIA keeps what is said under its trial terms.
  */
-export const SUMMARY_ORDER: Talker[] = ["gemini", "cloudflare", "free", "local", "nemotron", "claude"];
+export const SUMMARY_ORDER: Talker[] = ["gemini", "cloudflare", "free", "local", "claude"];
 
 /** The models to try for the summary here, in SUMMARY_ORDER, leaving out what is not set up. */
 export function summaryChain(can: Record<Talker, boolean>): Talker[] {
