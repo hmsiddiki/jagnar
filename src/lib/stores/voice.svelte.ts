@@ -2255,6 +2255,8 @@ class Voice {
           id,
           thenListen,
           quiet,
+          // A talker's reply is read while written only once it is marked plain talk (the core checks it).
+          talker: role === "talk",
           via: "setup",
           setup: JSON.stringify(setup),
         }),
@@ -2285,6 +2287,7 @@ class Voice {
       id,
       thenListen,
       quiet,
+      talker: role === "talk",
       ...(t === "local" ? { via: "local", model: this.#localModel() } : { claudeModel: this.#paidTalkModel() }),
     });
   }

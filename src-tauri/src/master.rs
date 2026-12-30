@@ -2997,8 +2997,11 @@ impl Master {
                 let reply_first = setup.is_some();
                 // PLAN-VOICE-HANDS 20: a model's short strength check is never spoken.
                 let quiet = b(args, "quiet");
+                // The quick talker (a judge behind it): only a reply it marked plain talk is read while written; one
+                // passed to the judge is never half said before the judge's answer.
+                let talker = b(args, "talker");
                 let mut speak_so_far = |text: &str| {
-                    if quiet {
+                    if quiet || (talker && !crate::voice_think::talk_marked(text)) {
                         return;
                     }
                     let found = if reply_first {

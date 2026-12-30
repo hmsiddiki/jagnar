@@ -379,6 +379,27 @@ pub fn tone_so_far(text: &str) -> String {
     }
 }
 
+/// Whether the quick talker marked a reply being written as plain talk: "meant" is "talk" and comes before "say".
+/// Only such a reply may be read while written; any other goes to the judge, and only the judge's answer is spoken.
+pub fn talk_marked(text: &str) -> bool {
+    let Some(at) = text.find("\"meant\"") else {
+        return false;
+    };
+    if text.find("\"say\"").is_some_and(|say| say < at) {
+        return false;
+    }
+    let after = text[at + 7..].trim_start();
+    let Some(body) = after
+        .strip_prefix(':')
+        .map(str::trim_start)
+        .and_then(|a| a.strip_prefix('"'))
+    else {
+        return false;
+    };
+    body.find('"')
+        .is_some_and(|end| body[..end].eq_ignore_ascii_case("talk"))
+}
+
 /// The "say" of an answer that is still being written (`{"do":"answer","say":"..."}`): what is there so far, and
 /// whether it is complete. None while it is not (or not yet seen to be) an answer to say.
 pub fn say_so_far(text: &str) -> Option<(String, bool)> {
@@ -823,5 +844,28 @@ mod made_up_tests {
             super::say_so_far_reply_first(r#"{"do":"work","why":"x"}"#),
             None
         );
+    }
+
+    /// The quick talker's answer is read while written only when it marked it plain talk first: one without
+    /// "meant":"talk" goes to the judge, whose answer is spoken (Zorin 2026-12-30: the talker's answer was half said,
+    /// then the judge's, heard as a reply stopping and starting again).
+    #[test]
+    fn a_talker_answer_is_read_early_only_when_marked_plain_talk() {
+        assert!(!super::talk_marked(
+            r#"{"do":"answer","tone":"warm","say":"Main theek hoon. Aap"#
+        ));
+        assert!(!super::talk_marked(
+            r#"{"meant":"act","do":"pass","say":"Let me check"#
+        ));
+        assert!(!super::talk_marked(
+            r#"{"do":"answer","say":"x","meant":"talk"}"#
+        ));
+        assert!(!super::talk_marked(r#"{"meant":"ta"#));
+        assert!(super::talk_marked(
+            r#"{"meant":"talk","do":"answer","say":"Hi. Th"#
+        ));
+        assert!(super::talk_marked(
+            r#"{ "meant" : "Talk", "do":"answer","say":"Hi."}"#
+        ));
     }
 }
