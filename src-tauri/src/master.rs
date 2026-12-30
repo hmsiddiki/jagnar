@@ -2895,9 +2895,12 @@ impl Master {
             // PLAN-SEARCH 6: a research in the background; its report is saved in the project `dir`.
             "web_research_start" => {
                 let settings = crate::settings::get_all(&self.db).unwrap_or_default();
-                let models = crate::web_answer::free_models(&settings).ok_or(
-                    "A research needs a free model: set one up in Settings, Models (Cloudflare costs nothing).",
+                let asker = crate::web_answer::research_asker(
+                    crate::web_answer::free_models(&settings),
+                    crate::agent::find_claude().is_some(),
                 )?;
+                let (data, claude_model) =
+                    (self.dir.clone(), crate::voice::claude_model_asked("", &self.voice_settings()));
                 let service = crate::voice_search::Service::of(&self.voice_settings());
                 let (db, question) = (self.db.clone(), s(args, "question"));
                 let asked = question.trim().to_string();
@@ -2910,8 +2913,15 @@ impl Master {
                     let read = |hits: &[crate::voice_search::Hit]| {
                         crate::web_read::read_found(&db, hits, crate::web_research::PAGES, crate::web_read::PAGES_LIMIT)
                     };
-                    let ask = crate::web_answer::ask_free(models.patient(), crate::web_research::MODEL);
-                    let tools = crate::web_research::Tools { search: &search, read: &read, ask: &ask };
+                    let ask: crate::web_answer::Ask<'_> = match &asker {
+                        crate::web_answer::Asker::Free(models) => {
+                            Box::new(crate::web_answer::ask_free(models.clone().patient(), crate::web_research::MODEL))
+                        }
+                        crate::web_answer::Asker::Claude => Box::new(|system: &str, prompt: &str| {
+                            crate::voice::think_with_agent(&data, system, prompt, &claude_model)
+                        }),
+                    };
+                    let tools = crate::web_research::Tools { search: &search, read: &read, ask: &*ask };
                     crate::web_research::research(&asked, &tools, say, stop)
                 })
             }

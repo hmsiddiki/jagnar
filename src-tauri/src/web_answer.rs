@@ -145,6 +145,27 @@ impl Answer {
     }
 }
 
+/// One question to a model: (system, prompt) to its answer.
+pub type Ask<'a> = Box<dyn Fn(&str, &str) -> Result<String, String> + 'a>;
+
+/// Who writes a research: the free models when there are any, else Claude Code (owner 2026-12-30: it spends the
+/// user's paid limits, so only when nothing free is set up).
+pub enum Asker {
+    Free(Setup),
+    Claude,
+}
+
+/// `Asker` for a research from the free models found and whether Claude Code is installed; an error with neither.
+pub fn research_asker(free: Option<Setup>, claude: bool) -> Result<Asker, String> {
+    match free {
+        Some(s) => Ok(Asker::Free(s)),
+        None if claude => Ok(Asker::Claude),
+        None => Err("A research needs a free model (set one up in Settings, Models; Cloudflare and Gemini cost \
+                     nothing) or Claude Code."
+            .into()),
+    }
+}
+
 /// Asks the free models in their order, for at most `limit`; one that is slower is left to end by itself.
 pub fn ask_free(setup: Setup, limit: Duration) -> impl Fn(&str, &str) -> Result<String, String> {
     move |system, prompt| {
@@ -489,6 +510,17 @@ mod tests {
         assert_eq!(s.models[0].thinking(), crate::llm::Think::Low);
         assert_eq!(s.models[1].thinking(), crate::llm::Think::Default);
         assert_eq!(s.models[2].thinking(), crate::llm::Think::Default);
+    }
+
+    #[test]
+    fn a_research_asks_free_models_first_then_claude_code() {
+        // Owner 2026-12-30: with no free model set up, a research is written by Claude Code (the user's paid limits)
+        // instead of being refused; only with neither is it refused.
+        let free = models(None, Some("g".into()), false);
+        assert!(matches!(research_asker(free, true), Ok(Asker::Free(_))));
+        assert!(matches!(research_asker(None, true), Ok(Asker::Claude)));
+        let e = research_asker(None, false).err().unwrap();
+        assert!(e.contains("free model") && e.contains("Claude Code"), "{e}");
     }
 
     #[test]
