@@ -1186,7 +1186,7 @@ pub fn run(opts: Options) -> Result<(), String> {
                                 vad.reset();
                                 mode = if h.text.is_empty() || engine::is_noise(&h.text) {
                                     // Woken with the name alone: it answers at once, then listens.
-                                    let text = greeting(&s.user_name);
+                                    let text = greeting(&s.user_name, &s.speak_lang);
                                     emit(json!({"ev": "speaking", "id": "greet", "text": text}));
                                     Mode::Speaking {
                                         id: "greet".into(),
@@ -1662,14 +1662,31 @@ fn chime_tone() -> Vec<f32> {
     out
 }
 
-/// What it says when woken with the name alone.
-pub fn greeting(name: &str) -> String {
+/// What it says when woken with the name alone, in the speaking language (Zorin 2026-12-31: it was English with Hindi
+/// picked). `{n}` is where the user's name goes; a language not listed here greets in English.
+pub fn greeting(name: &str, lang: &str) -> String {
+    let (plain, named) = match lang {
+        "hi" => ("हाँ? मैं कैसे मदद करूँ?", "हाँ, {n}? मैं कैसे मदद करूँ?"),
+        "bn" => ("হ্যাঁ? কীভাবে সাহায্য করতে পারি?", "হ্যাঁ, {n}? কীভাবে সাহায্য করতে পারি?"),
+        "ar" => ("نعم؟ كيف أساعدك؟", "نعم يا {n}؟ كيف أساعدك؟"),
+        "de" => ("Ja? Wie kann ich helfen?", "Ja, {n}? Wie kann ich helfen?"),
+        "es" => ("¿Sí? ¿En qué te ayudo?", "¿Sí, {n}? ¿En qué te ayudo?"),
+        "fr" => ("Oui ? Comment puis-je aider ?", "Oui, {n} ? Comment puis-je aider ?"),
+        "id" => ("Ya? Ada yang bisa saya bantu?", "Ya, {n}? Ada yang bisa saya bantu?"),
+        "it" => ("Sì? Come posso aiutarti?", "Sì, {n}? Come posso aiutarti?"),
+        "ja" => ("はい、何をしましょうか？", "はい、{n}さん、何をしましょうか？"),
+        "ko" => ("네? 무엇을 도와드릴까요?", "네, {n}님? 무엇을 도와드릴까요?"),
+        "nl" => ("Ja? Waarmee kan ik helpen?", "Ja, {n}? Waarmee kan ik helpen?"),
+        "pl" => ("Tak? W czym mogę pomóc?", "Tak, {n}? W czym mogę pomóc?"),
+        "pt" => ("Sim? Como posso ajudar?", "Sim, {n}? Como posso ajudar?"),
+        "ru" => ("Да? Чем могу помочь?", "Да, {n}? Чем могу помочь?"),
+        "tr" => ("Evet? Nasıl yardımcı olabilirim?", "Evet, {n}? Nasıl yardımcı olabilirim?"),
+        "uk" => ("Так? Чим можу допомогти?", "Так, {n}? Чим можу допомогти?"),
+        "vi" => ("Vâng? Tôi giúp gì được?", "Vâng, {n}? Tôi giúp gì được?"),
+        _ => ("Yes? How can I help?", "Yes, {n}? How can I help?"),
+    };
     let name = name.trim();
-    if name.is_empty() {
-        "Yes? How can I help?".into()
-    } else {
-        format!("Yes, {name}? How can I help?")
-    }
+    if name.is_empty() { plain.to_string() } else { named.replace("{n}", name) }
 }
 
 fn listening(why: &str) -> Mode {
@@ -2086,5 +2103,15 @@ mod hint_tests {
             hint_names(&s),
             vec!["Jagnar", "jarvis", "Dhaka Post", "PageSpeed"]
         );
+    }
+
+    /// Zorin 2026-12-31: woken with the name alone it greeted in English with Hindi picked.
+    #[test]
+    fn the_greeting_is_in_the_speaking_language() {
+        assert_eq!(greeting("", "en"), "Yes? How can I help?");
+        assert_eq!(greeting("boss", "en"), "Yes, boss? How can I help?");
+        assert_eq!(greeting("", "hi"), "हाँ? मैं कैसे मदद करूँ?");
+        assert_eq!(greeting("Neel", "hi"), "हाँ, Neel? मैं कैसे मदद करूँ?");
+        assert_eq!(greeting("", "xx"), "Yes? How can I help?");
     }
 }

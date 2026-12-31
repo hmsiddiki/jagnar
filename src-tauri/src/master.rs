@@ -3010,8 +3010,14 @@ impl Master {
                 // The quick talker (a judge behind it): only a reply it marked plain talk is read while written; one
                 // passed to the judge is never half said before the judge's answer.
                 let talker = b(args, "talker");
+                // The user's speaking language: a reply that says it is in another is never read while written (the
+                // window asks once more).
+                let language = s(args, "language");
                 let mut speak_so_far = |text: &str| {
                     if quiet || (talker && !crate::voice_think::talk_marked(text)) {
+                        return;
+                    }
+                    if !crate::voice_think::lang_fits(text, &language) {
                         return;
                     }
                     let found = if reply_first {
@@ -3020,6 +3026,14 @@ impl Master {
                         crate::voice_think::say_so_far(text)
                     };
                     let Some((say, done)) = found else { return };
+                    // An unasked "I am Jagnar, made by the Jagnar Team" opening is left unsaid.
+                    let skip = if crate::voice_think::me_asked(text) {
+                        0
+                    } else {
+                        let Some(skip) = crate::voice_think::identity_skip(&say, done) else { return };
+                        skip
+                    };
+                    said = said.max(skip);
                     let end = if done { say.len() } else { crate::voice_think::sentences_end(&say) };
                     if end <= said {
                         return;

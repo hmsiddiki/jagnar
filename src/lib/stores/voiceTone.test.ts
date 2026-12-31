@@ -32,7 +32,7 @@ describe("M3: the tone an answer is said in", () => {
   });
 
   it("asks for the tone before the say, so a streamed answer knows it at its first sentence", () => {
-    expect(VOICE_SYSTEM).toContain('{"do":"answer","tone":"...","say":"..."}');
+    expect(VOICE_SYSTEM).toContain('{"do":"answer","tone":"...","lang":"...","say":"..."}');
     expect(VOICE_SYSTEM).toContain('always written before "say"');
   });
 

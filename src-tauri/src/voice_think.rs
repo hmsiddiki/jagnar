@@ -456,6 +456,61 @@ pub fn say_so_far_reply_first(text: &str) -> Option<(String, bool)> {
     say_so_far(t)
 }
 
+/// A short string field written before "say" in a reply still being written (`"lang":"English"`), once complete.
+fn field_before_say(text: &str, name: &str) -> Option<String> {
+    let say_at = text.find("\"say\"")?;
+    let head = &text[..say_at];
+    let at = head.find(&format!("\"{name}\""))?;
+    let after = head[at + name.len() + 2..].trim_start().strip_prefix(':')?.trim_start();
+    let body = after.strip_prefix('"')?;
+    body.find('"').map(|end| body[..end].trim().to_string())
+}
+
+/// Whether a reply being written may be read aloud for the user's speaking language: the "lang" it writes before
+/// "say" names that language (a reply with no "lang" there is not held). Zorin 2026-12-31: Gemini answered an English
+/// question in Hindi written in English letters and the English voice read it out as nonsense.
+pub fn lang_fits(text: &str, language: &str) -> bool {
+    let language = language.trim();
+    if language.is_empty() {
+        return true;
+    }
+    field_before_say(text, "lang").is_none_or(|l| l.eq_ignore_ascii_case(language))
+}
+
+/// Whether the reply marks the user's words as asking who it is or who made it (`"me":true` before "say").
+pub fn me_asked(text: &str) -> bool {
+    let Some(say_at) = text.find("\"say\"") else { return false };
+    let head = &text[..say_at];
+    head.find("\"me\"").is_some_and(|at| {
+        head[at + 4..].trim_start().strip_prefix(':').is_some_and(|v| v.trim_start().starts_with("true"))
+    })
+}
+
+/// How much of `say` to leave unsaid at its start: an opening sentence saying it is Jagnar, made by the Jagnar Team,
+/// when the user did not ask (Zorin 2026-12-31: "I am Jagnar, made by the Jagnar Team, jagnar.com." before the news).
+/// Some(0) when there is none; None to wait (that sentence is finished but nothing after it is written yet). A reply
+/// that is only that sentence is kept.
+pub fn identity_skip(say: &str, done: bool) -> Option<usize> {
+    let mut prev_stop = false;
+    let mut first = None;
+    for (i, c) in say.char_indices() {
+        if prev_stop && c.is_whitespace() {
+            first = Some(i);
+            break;
+        }
+        prev_stop = matches!(c, '.' | '!' | '?' | '।' | '。' | '？' | '！' | '؟');
+    }
+    let Some(end) = first else { return Some(0) };
+    let lower = say[..end].to_lowercase();
+    if !(lower.contains("jagnar team") || lower.contains("jagnar.com")) {
+        return Some(0);
+    }
+    if say[end..].trim().is_empty() {
+        return if done { Some(0) } else { None };
+    }
+    Some(end + (say[end..].len() - say[end..].trim_start().len()))
+}
+
 /// Where the last finished sentence in `say` ends (after its . ! ? and the space that follows), 0 when none is.
 pub fn sentences_end(say: &str) -> usize {
     let mut end = 0;
@@ -867,5 +922,31 @@ mod made_up_tests {
         assert!(super::talk_marked(
             r#"{ "meant" : "Talk", "do":"answer","say":"Hi."}"#
         ));
+    }
+
+    /// Zorin 2026-12-31: a reply that says it is in another language than the user's is not read while written.
+    #[test]
+    fn a_reply_in_another_language_is_held() {
+        let hindi = r#"{"meant":"talk","do":"answer","tone":"calm","lang":"Hindi","say":"Bangladesh mein"#;
+        assert!(!super::lang_fits(hindi, "English"));
+        assert!(super::lang_fits(hindi, "hindi"));
+        assert!(super::lang_fits(r#"{"do":"answer","lang":"English","say":"Hi"#, "English"));
+        // No "lang" before "say" (an older reply form), or no language known: not held.
+        assert!(super::lang_fits(r#"{"do":"answer","say":"Hi","lang":"Hindi"}"#, "English"));
+        assert!(super::lang_fits(hindi, ""));
+    }
+
+    /// Zorin 2026-12-31: "I am Jagnar, made by the Jagnar Team, jagnar.com." before the news it was asked for.
+    #[test]
+    fn an_unasked_who_i_am_opening_is_left_unsaid() {
+        let say = "I am Jagnar, made by the Jagnar Team, jagnar.com. Recent news from Bangladesh";
+        let skip = super::identity_skip(say, false).unwrap();
+        assert_eq!(&say[skip..], "Recent news from Bangladesh");
+        // Finished but nothing after it yet: wait; a reply that is only that sentence is kept.
+        assert_eq!(super::identity_skip("I am Jagnar, made by the Jagnar Team. ", false), None);
+        assert_eq!(super::identity_skip("I am Jagnar, made by the Jagnar Team.", true), Some(0));
+        assert_eq!(super::identity_skip("It is sunny. More later", false), Some(0));
+        assert!(super::me_asked(r#"{"do":"answer","me":true,"say":"I am"#));
+        assert!(!super::me_asked(r#"{"do":"answer","say":"I am","me":true}"#));
     }
 }

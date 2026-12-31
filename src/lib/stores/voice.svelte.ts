@@ -2268,6 +2268,7 @@ class Voice {
           quiet,
           // A talker's reply is read while written only once it is marked plain talk (the core checks it).
           talker: role === "talk",
+          language: this.languageName(),
           via: "setup",
           setup: JSON.stringify(setup),
         }),
@@ -2299,6 +2300,7 @@ class Voice {
       thenListen,
       quiet,
       talker: role === "talk",
+      language: this.languageName(),
       ...(t === "local" ? { via: "local", model: this.#localModel() } : { claudeModel: this.#paidTalkModel() }),
     });
   }
@@ -2345,7 +2347,12 @@ class Voice {
     for (const t of order) {
       const started = Date.now();
       try {
-        const a = await this.#thinkWith(t, system, prompt, id, thenListen, role);
+        let a = await this.#thinkWith(t, system, prompt, id, thenListen, role);
+        // A reply in another language than the user's speaking one is not spoken while written (the core holds it):
+        // the same model is asked once more, told the language (Zorin 2026-12-31: Hindi in English letters).
+        const wrong = needReply && !a.spoken ? wrongLanguage(a.raw, this.languageName()) : "";
+        if (wrong)
+          a = await this.#thinkWith(t, system, languageAgain(prompt, wrong, this.languageName()), id, thenListen, role);
         // A voice turn's reply with no answer in it, only the model's thinking (Nemotron 2026-12-22 spoke "The user
         // said 'It is not'. I'm not sure what they're referring to..."): never spoken, the next model answers.
         if (needReply && !a.spoken && !hasReply(a.raw)) {
@@ -3086,7 +3093,7 @@ class Voice {
     // PLAN-VOICE-HANDS 9: hard questions may go quietly to the paid model (on in Settings, Voice; not when it talks).
     const asking = project && !project.includes("claude") ? null : this.#canAskPaid();
     const strong = asking ? `\nA stronger model can be asked: ${asking.name}.` : "";
-    const prompt = `${manner}${mood}${stay}${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said; bring it up only when the user asks about it or about that work):\n${chat}\n` : ""}\nThe user's language: ${language}.\n${clockLine(new Date())}${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
+    const prompt = `${manner}${mood}${stay}${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said; bring it up only when the user asks about it or about that work):\n${chat}\n` : ""}\nThe user's language: ${language} (every "say" in ${language}).\n${clockLine(new Date())}${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
 What you can open in the app (id: what it opens):
 ${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? (this.pending.act === "question" ? `\nYou asked the user a question with choices (${(this.pending.options ?? []).join("; ") || "their own words"}): ${this.pending.question}` : `\nYou asked the user (yes/no): ${this.pending.question}`) : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${this.researching ? `\nA web research is under way: ${this.researching.question} (${this.researching.note || "starting"})` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${facts ? "" : searchLine(this.status?.settings.search)}${this.have.cloudflareUrl ? "\nPictures: set up (free through Cloudflare, saved in the project's pictures folder)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe}${selfBriefForVoice(self)}${misheardForVoice(this.status?.settings)}${this.placesLine()}${notesForVoice(this.status?.settings.notes)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${followLine(this.chatFollow, this.box)}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}${knownForVoice(known, foundNow)}${this.addedLine()}${foundNow ? `\nFound just now in Jagnar's lists for these words (answer from it; do not find it again): ${foundNow}` : ""}${selfFactsLine(jagnar)}${strong}
 The user says now: ${text}${
@@ -3275,6 +3282,7 @@ The user says now: ${text}${
         prompt: `${prompt}\n(The quick model passed this question to you, the stronger model: answer it yourself in "answer"; never reply with "ask". The question: ${question})`,
         id: `ask${turn}-${Date.now()}`,
         thenListen: true,
+        language: this.languageName(),
       });
       const r = parseReply(a.raw);
       if (r.do !== "answer") return { do: "fail", say: `I could not get an answer from ${name}.` };
@@ -3615,7 +3623,7 @@ When you do answer and the user is correcting you or saying you got it wrong, ad
 export const VOICE_SYSTEM = `You are Jagnar, a voice assistant on the user's computer. The user just spoke to you.
 ${JAGNAR_IDENTITY}
 Reply with one JSON object only:
-{"do":"answer","tone":"...","say":"..."} to answer them out loud: short, plain spoken words, no markdown, no lists, no code. Answer what they asked first and directly (asked the time, say the time); no small talk they did not ask for, no topics they did not bring up. Always in the user's language given below, whatever language or script the words came in, unless they clearly ask you to use another language. This is the usual reply.
+{"do":"answer","tone":"...","lang":"...","say":"..."} to answer them out loud: short, plain spoken words, no markdown, no lists, no code. "lang" is the language "say" is written in, named exactly as the user's language below when it is that one, always before "say". Add "me":true before "say" only when the user asks who you are, who made you or which model thinks for you. Answer what they asked first and directly (asked the time, say the time); no small talk they did not ask for, no topics they did not bring up. Always in the user's language given below, whatever language or script the words came in, unless they clearly ask you to use another language. This is the usual reply.
 "tone" is how the answer is said, always written before "say": "cheerful" for good news, jokes and when they sound happy; "warm" for everyday friendly talk; "calm" when they sound angry, stressed or in a hurry; "serious" for problems, errors, money, health or anything important; "gentle" when they sound sad, tired or low. Pick it from what they say first, then from how they sound (their mood, when given), then from the subject. A goodbye ({"do":"end"}) may carry a tone too.
 The words come from a speech listener that can mishear: speech may arrive in a wrong script or as words that make no sense. Then say, in the user's language, that you did not catch it and ask them to say it again; never answer in that wrong language.
 {"do":"go_on"} only when "not said yet" is given below (you were cut off) and they mean you should carry on with it. Without "not said yet" below, never reply go_on.
@@ -3684,6 +3692,36 @@ function objectEnd(text: string, from: number): number {
  * and quote the rules' own examples (Windows 2026-12-21: Nemotron's thinking with {"do":"end"} in it came before the
  * reply, and the first "{" to the last "}" was no JSON, so all of it was spoken).
  */
+/** The language a voice reply says its "say" is in ("lang"), or "" when it names none. */
+export function replyLang(raw: string): string {
+  const v = replyObject(raw);
+  return v && typeof v.lang === "string" ? v.lang.trim() : "";
+}
+
+/** The language a reply is in when it is not the user's speaking language, else "" (Zorin 2026-12-31: an English
+ *  question answered in Hindi written in English letters, read out by the English voice as nonsense). */
+export function wrongLanguage(raw: string, language: string): string {
+  const lang = replyLang(raw);
+  return lang && language && lang.toLowerCase() !== language.toLowerCase() ? lang : "";
+}
+
+/** The prompt asked once more after a reply came in the wrong language. */
+export function languageAgain(prompt: string, wrong: string, language: string): string {
+  return `${prompt}\n(Your reply was in ${wrong}. The user's language is ${language}: write "say" in ${language} only, whatever language the talk so far, the facts or the words heard are in.)`;
+}
+
+/** An answer without an opening sentence saying it is Jagnar, made by the Jagnar Team, when there is more after it
+ *  (Zorin 2026-12-31: "I am Jagnar, made by the Jagnar Team, jagnar.com." before the news it was asked for). Only used
+ *  when the reply does not mark the question as about who it is ("me"). */
+export function withoutIdentity(say: string): string {
+  const m = /^(.*?[.!?।。？！؟])\s+/su.exec(say);
+  if (!m) return say;
+  const first = m[1].toLowerCase();
+  if (!first.includes("jagnar team") && !first.includes("jagnar.com")) return say;
+  const rest = say.slice(m[0].length).trim();
+  return rest || say;
+}
+
 function replyObject(raw: string): Record<string, unknown> | null {
   const text = raw.replace(/<think>[\s\S]*?<\/think>/g, "");
   let found: Record<string, unknown> | null = null;
@@ -3930,7 +3968,7 @@ export function parseReply(raw: string): VoiceReply {
       // was spoken): the action is what counts; an unknown id is refused by runVoiceAction.
       if (typeof v.action === "string" && /^[a-z_]+:[\w:.-]+$/i.test(v.action.trim()) && !PLAIN_DOS.has(String(v.do)))
         return { do: "app", action: v.action.trim(), say };
-      if (say) return { do: "answer", say, ...toned };
+      if (say) return { do: "answer", say: v.me === true ? say : withoutIdentity(say), ...toned };
     }
   }
   // A reply cut off before its end: only its words are spoken, never the thinking or the JSON around them.
