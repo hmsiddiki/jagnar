@@ -889,19 +889,29 @@ void main() {
       expect(pos().pixels, greaterThanOrEqualTo(at));
     });
 
-    testWidgets('a chat followed again after a lost link reads from where its part starts', (tester) async {
+    testWidgets('a chat followed again after a lost link reads only what came while it was down', (tester) async {
       final core = await open(tester);
       core.chatLines['s1'] = [
         for (var i = 0; i < 400; i++) line({'type': 'jagnar_user', 'text': 'Line $i'}),
       ];
       await tester.tap(find.byKey(const Key('chat-s1')));
       await tester.pumpAndSettle();
+      // A live line (stored) and live text as it is written (not stored) come before the link drops.
+      core.chatEvent('s1', {
+        'kind': 'line',
+        'line': line({'type': 'jagnar_user', 'text': 'Live one'}),
+      });
+      core.chatEvent('s1', {'kind': 'line', 'line': delta('Typing')});
+      await tester.pump();
+      core.chatLines['s1']!.add(line({'type': 'jagnar_user', 'text': 'Live one'}));
       core.roads['m1']!.addError('The connection ended.');
       await tester.pump(const Duration(seconds: 6));
       core.chatLines['s1']!.add(line({'type': 'jagnar_user', 'text': 'While away'}));
       core.road('m1', 'direct');
       await tester.pumpAndSettle();
-      expect(core.sent.lastWhere((c) => c.$1 == 'agent_watch').$2['from'], 100);
+      // PLAN-MULTI-RELAY 9: from the line after the last one the screen has (401 stored), not the part's start.
+      expect(core.sent.lastWhere((c) => c.$1 == 'agent_watch').$2['from'], 401);
+      expect(find.text('Live one', skipOffstage: false), findsOneWidget, reason: 'not read twice');
       expect(find.text('While away'), findsOneWidget);
       expect(find.text('Line 399', skipOffstage: false), findsOneWidget);
     });

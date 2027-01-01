@@ -587,6 +587,11 @@ class _ChatScreenState extends State<ChatScreen> {
   /// The lines shown, from line [_from] of the chat (stored ones, then the live ones that showed something).
   List<String> _lines = [];
   int _from = 0;
+
+  /// PLAN-MULTI-RELAY 9: how many stored lines of the chat the screen has had (the line after the last one): a link
+  /// that came back reads only what came after it. Every line but the live text as it is written is stored, so the
+  /// count is the answer's lines plus each live line that is not that text.
+  int _end = 0;
   bool _loadingOlder = false;
 
   /// Lines of the chat's earlier sessions (before a handover) shown above [_lines]; they start at line [_topFrom]
@@ -689,16 +694,17 @@ class _ChatScreenState extends State<ChatScreen> {
 
   void _watch() {
     _watching?.cancel();
-    // Followed again (the link came back): read from where the shown part starts. A master from before parts
-    // answers the whole chat (no `from`), read from its start.
+    // Followed again (the link came back): only what came after the last line the screen has (PLAN-MULTI-RELAY 9).
+    // A master from before parts answers the whole chat (no `from`), read from its start.
     final again = _lines.isNotEmpty;
+    final end = _end;
     // A reader scrolled up to read stays where they are when the chat is followed again.
     final follow = !again || _atEnd();
     _watching = widget.links
         .watch(_id, 'agent_watch', {
           'sessionId': _session!.id,
           'watchId': _watchId,
-          if (again) 'from': _from else 'limit': chatPartLines,
+          if (again) 'from': end else 'limit': chatPartLines,
         })
         .listen(
           (w) {
@@ -706,10 +712,19 @@ class _ChatScreenState extends State<ChatScreen> {
             if (w.isAnswer) {
               final m = v is Map<String, dynamic> ? v : const <String, dynamic>{};
               final lines = [for (final l in (m['lines'] as List? ?? const [])) '$l'];
+              final from = (m['from'] as num?)?.toInt();
               setState(() {
-                _from = (m['from'] as num?)?.toInt() ?? 0;
-                _lines = lines;
-                _reader = _read([..._before, ...lines]);
+                if (again && from == end) {
+                  // What came while the link was down goes on after what the screen has.
+                  for (final l in lines) {
+                    if (_reader.add(l)) _lines.add(l);
+                  }
+                } else {
+                  _from = from ?? 0;
+                  _lines = lines;
+                  _reader = _read([..._before, ...lines]);
+                }
+                _end = (from ?? 0) + lines.length;
                 if (m['session'] != null) _session = _known(ChatSession.fromJson(m['session']));
                 _handover = m['handover'] is Map<String, dynamic> ? m['handover'] : null;
                 _error = null;
@@ -739,6 +754,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 final line = '${v['line'] ?? ''}';
                 // Only a reader at the end follows new lines; one scrolled up to read stays where they are.
                 final follow = _atEnd();
+                if (!line.contains('"stream_event"')) _end++;
                 if (_reader.add(line)) {
                   if (!line.contains('"stream_event"')) _lines.add(line);
                   setState(() {});
@@ -790,6 +806,7 @@ class _ChatScreenState extends State<ChatScreen> {
       _before = [..._before, ..._lines];
       _lines = [];
       _from = 0;
+      _end = 0;
       _session = next;
     });
     _watch();

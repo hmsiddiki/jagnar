@@ -121,6 +121,13 @@ pub fn link_close(id: String) {
     links::close(&id);
 }
 
+/// PLAN-MULTI-RELAY 9: the app is in front again: every open link is checked now (one Android let die in the
+/// background is found in a few seconds, not at its next ping).
+#[flutter_rust_bridge::frb(sync)]
+pub fn link_check_all() {
+    links::check_all();
+}
+
 /// Closes every link.
 #[flutter_rust_bridge::frb(sync)]
 pub fn link_close_all() {

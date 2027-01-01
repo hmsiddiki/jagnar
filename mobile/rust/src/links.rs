@@ -196,6 +196,13 @@ pub fn watch(
     Ok(answer)
 }
 
+/// PLAN-MULTI-RELAY 9: checks every open link now (the app came back to the front).
+pub fn check_all() {
+    for l in lock().values() {
+        l.master.check();
+    }
+}
+
 /// Closes the link to `id` (nothing is told).
 pub fn close(id: &str) {
     let gone = lock().remove(id);

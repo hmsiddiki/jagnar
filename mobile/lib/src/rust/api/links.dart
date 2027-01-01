@@ -48,6 +48,10 @@ Stream<String> linkWatch({
 void linkClose({required String id}) =>
     RustLib.instance.api.crateApiLinksLinkClose(id: id);
 
+/// PLAN-MULTI-RELAY 9: the app is in front again: every open link is checked now (one Android let die in the
+/// background is found in a few seconds, not at its next ping).
+void linkCheckAll() => RustLib.instance.api.crateApiLinksLinkCheckAll();
+
 /// Closes every link.
 void linkCloseAll() => RustLib.instance.api.crateApiLinksLinkCloseAll();
 

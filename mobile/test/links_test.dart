@@ -18,6 +18,7 @@ class FakeCore {
   final roads = <String, StreamController<String>>{};
   final opened = <String>[];
   final closed = <String>[];
+  int checks = 0;
 
   /// Machines whose open fails at once with this reason.
   final refuse = <String, String>{};
@@ -104,6 +105,7 @@ class FakeCore {
 
   Links links() => Links(
     giveToken: (id, token) async => tokens.add((id, token)),
+    check: () => checks++,
     open: (kept) {
       final j = jsonDecode(kept) as Map<String, dynamic>;
       // One of the account's devices (PLAN-ACCOUNT-DEVICES 8) goes by `account:<its id>`, as in the core.
@@ -398,6 +400,22 @@ void main() {
       expect(core.opened, ['a', 'b'], reason: 'nothing tried in the background');
       links.toFront([a, b]);
       expect(core.opened, ['a', 'b', 'a'], reason: 'only the one without a link');
+      expect(core.checks, 1, reason: 'b still shows up: the open links are checked at once');
+      links.dispose();
+    });
+
+    testWidgets('back in front with no link up, nothing is checked', (tester) async {
+      final core = FakeCore();
+      final links = core.links();
+      final a = fakeMachine('a', 'Office Mac');
+      links.keepUp([a]);
+      core.road('a', 'relay');
+      await tester.pump();
+      links.toBackground();
+      core.road('a', 'closed');
+      await tester.pump();
+      links.toFront([a]);
+      expect(core.checks, 0);
       links.dispose();
     });
 

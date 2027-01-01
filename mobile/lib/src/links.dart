@@ -91,6 +91,9 @@ typedef WatchLink = Stream<String> Function(String id, String cmd, String args);
 /// Gives a machine this phone's push token (step 11).
 typedef GiveToken = Future<void> Function(String id, String token);
 
+/// PLAN-MULTI-RELAY 9: checks every open link now (the app came back to the front).
+typedef CheckLinks = void Function();
+
 /// The core's errors on a stream come wrapped (and may carry a backtrace); the app shows only their words.
 final _plainErrors = StreamTransformer<String, String>.fromHandlers(
   handleError: (e, st, sink) =>
@@ -102,6 +105,8 @@ Stream<String> openWithCore(String kept) => core.linkOpen(kept: kept).map((c) =>
 Future<String> callWithCore(String id, String cmd, String args) => core.linkCall(id: id, cmd: cmd, args: args);
 
 void closeWithCore(String id) => core.linkClose(id: id);
+
+void checkWithCore() => core.linkCheckAll();
 
 Future<void> giveTokenWithCore(String id, String token) => core.linkPushToken(id: id, token: token);
 
@@ -118,6 +123,7 @@ class Links extends ChangeNotifier {
     CloseLink? close,
     WatchLink? watch,
     GiveToken? giveToken,
+    CheckLinks? check,
     Duration Function(int tries)? wait,
     this.quietFor = const Duration(minutes: 1),
   }) : _open = open ?? openWithCore,
@@ -125,6 +131,7 @@ class Links extends ChangeNotifier {
        _watch = watch ?? watchWithCore,
        _close = close ?? closeWithCore,
        _giveToken = giveToken ?? giveTokenWithCore,
+       _check = check ?? checkWithCore,
        _wait = wait ?? retryWait;
 
   final OpenLink _open;
@@ -132,6 +139,7 @@ class Links extends ChangeNotifier {
   final WatchLink _watch;
   final CloseLink _close;
   final GiveToken _giveToken;
+  final CheckLinks _check;
   final Duration Function(int tries) _wait;
 
   /// How long a link that was up is tried again quietly in front before it shows as not reachable.
@@ -304,10 +312,17 @@ class Links extends ChangeNotifier {
   }
 
   /// The app is in front again: every machine without a link is tried at once, quietly for a minute when it had
-  /// been reached before (Android closes links in the background; that is no failure to show in red).
+  /// been reached before (Android closes links in the background; that is no failure to show in red). The links
+  /// still shown as up are checked at once (PLAN-MULTI-RELAY 9): one Android let die in the background is found in a
+  /// few seconds and tried again, instead of at its next ping.
   void toFront(List<PairedMachine> machines) {
     _front = true;
     _tries.clear();
+    if (machines.any((m) => stateOf(m.id).up)) {
+      try {
+        _check();
+      } catch (_) {}
+    }
     for (final m in machines) {
       final s = _states[m.id];
       if (s != null && !s.up && !s.unpaired && s.why != null && _everUp.contains(m.id)) {

@@ -83,6 +83,8 @@ struct Inner {
     push: Mutex<Option<String>>,
     /// A direct road was asked for and no offer has come yet (asked again after a move, for the same reason).
     asking: AtomicBool,
+    /// PLAN-MULTI-RELAY 9: until when the relay road is looked at as if a call were late (a check asked for).
+    check_until: Mutex<Option<Instant>>,
 }
 
 /// A live connection to one master. Dropping it closes it.
@@ -159,6 +161,7 @@ impl Master {
             roads,
             push: Mutex::default(),
             asking: AtomicBool::new(true),
+            check_until: Mutex::default(),
         });
         // An older master leaves the ask, and everything stays on the relay.
         let _ = conversation.send_line(crate::direct::ASK);
@@ -202,8 +205,8 @@ impl Master {
                 // PLAN-MULTI-RELAY 7: the session moves to a better relay when its own gets bad; a call unanswered
                 // too long has it check its road at once.
                 if moves
-                    && let Some(fresh) =
-                        conversation.look_road(false, c.call_late(crate::relay_client::CALL_LATE))
+                    && let Some(fresh) = conversation
+                        .look_road(false, c.call_late(crate::relay_client::CALL_LATE) || c.checking())
                 {
                     conversation = fresh;
                     c.moved(&mut conversation, &relay_out);
@@ -289,6 +292,19 @@ impl Master {
     /// known).
     pub fn relay_now(&self) -> Option<RelayEntry> {
         lock(&self.inner.relay).clone()
+    }
+
+    /// PLAN-MULTI-RELAY 9: the app came back to the front (where Android may have let the link die): the direct link
+    /// is pinged and ends when it does not answer; an account session's relay road is pinged at once and moves when it
+    /// does not answer (instead of at the next ping, up to 10 s later). A dead paired session ends as before.
+    pub fn check(&self) {
+        if self.inner.ended.load(Ordering::SeqCst) {
+            return;
+        }
+        crate::direct::check(&self.inner.direct);
+        *lock(&self.inner.check_until) = Some(
+            Instant::now() + crate::relay_quality::PROBE_LIMIT + Duration::from_secs(2),
+        );
     }
 
     /// PLAN-MULTI-RELAY 7: what an account session logged about its relays (moves), oldest first.
@@ -397,6 +413,19 @@ impl Inner {
         }
         if self.asking.load(Ordering::SeqCst) && !crate::direct::is_up(&self.direct) {
             let _ = out.send_line(crate::direct::ASK);
+        }
+    }
+
+    /// PLAN-MULTI-RELAY 9: a check asked for is under way.
+    fn checking(&self) -> bool {
+        let mut until = lock(&self.check_until);
+        match *until {
+            Some(t) if Instant::now() < t => true,
+            Some(_) => {
+                *until = None;
+                false
+            }
+            None => false,
         }
     }
 

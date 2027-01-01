@@ -125,6 +125,8 @@ pub struct Out {
     crypto: Session,
     /// When this side last sent anything on the link.
     sent: Instant,
+    /// PLAN-MULTI-RELAY 9: a check asked for now (the app came back to the front): when its ping went.
+    check_at: Option<Instant>,
 }
 
 impl Out {
@@ -166,6 +168,18 @@ pub fn try_send(slot: &Slot, line: &[u8]) -> bool {
 pub fn close_slot(slot: &Slot) {
     if let Some(o) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
         o.close();
+    }
+}
+
+/// PLAN-MULTI-RELAY 9: checks the direct link now (the phone came back to the front, where Android may have let it
+/// die): it is pinged, and with a side that answers pings it ends when no answer comes within ANSWER_WINDOW.
+pub fn check(slot: &Slot) {
+    let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(o) = s.as_mut() {
+        match o.ping() {
+            Ok(()) => o.check_at = Some(Instant::now()),
+            Err(_) => *s = None,
+        }
     }
 }
 
@@ -250,6 +264,12 @@ fn read_lines(
                 if plain.is_empty() {
                     // A ping (or the answer to ours): answered when this side has been quiet itself.
                     let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
+                    // The answer to a check's ping (`check`) shows the other side answers too.
+                    if let Some(at) = s.as_ref().filter(|o| o.id == id).and_then(|o| o.check_at)
+                        && now.saturating_duration_since(at) <= ANSWER_WINDOW
+                    {
+                        quiet.answers = true;
+                    }
                     if let Some(o) = s.as_mut().filter(|o| o.id == id)
                         && o.sent.elapsed() >= ANSWER_GAP
                         && o.ping().is_err()
@@ -275,6 +295,25 @@ fn read_lines(
             }
             Err(_) => break,
         };
+        // A check asked for (`check`): an answer, or anything at all, must have come within the window.
+        let checked = {
+            let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
+            match s.as_mut().filter(|o| o.id == id) {
+                Some(o) => match o.check_at {
+                    Some(at) if now.saturating_duration_since(at) >= ANSWER_WINDOW => {
+                        o.check_at = None;
+                        // Heard a moment before the check: the other side sent then, so it does not answer the ping
+                        // (ANSWER_GAP), and it was there.
+                        !(quiet.answers && quiet.heard + ANSWER_GAP + TICK < at)
+                    }
+                    _ => true,
+                },
+                None => true,
+            }
+        };
+        if !checked {
+            break;
+        }
         match quiet.next(now) {
             Step::Wait => {}
             Step::Dead => break,
@@ -426,6 +465,7 @@ pub(crate) fn start_link(
         stream,
         crypto: out,
         sent: Instant::now(),
+        check_at: None,
     });
     let slot = slot.clone();
     std::thread::spawn(move || {
@@ -819,5 +859,79 @@ mod tests {
         assert!(ended.recv_timeout(Duration::from_secs(50)).is_err());
         assert!(is_up(&app_slot) && is_up(&master_slot));
         assert!(try_send(&master_slot, b"still"));
+    }
+
+    /// A TCP relay between two ends that can go silent without closing (a network that died under a link).
+    fn freezable_proxy(to: u16) -> (u16, Arc<std::sync::atomic::AtomicBool>) {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let frozen = Arc::new(AtomicBool::new(false));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let f = frozen.clone();
+        std::thread::spawn(move || {
+            for inc in listener.incoming() {
+                let Ok(a) = inc else { return };
+                let Ok(b) = TcpStream::connect(("127.0.0.1", to)) else { return };
+                for (mut from, mut to) in [
+                    (a.try_clone().unwrap(), b.try_clone().unwrap()),
+                    (b, a),
+                ] {
+                    let f = f.clone();
+                    std::thread::spawn(move || {
+                        let mut buf = [0u8; 65536];
+                        while let Ok(n) = from.read(&mut buf) {
+                            if n == 0 {
+                                break;
+                            }
+                            if !f.load(Ordering::SeqCst) && to.write_all(&buf[..n]).is_err() {
+                                break;
+                            }
+                        }
+                    });
+                }
+            }
+        });
+        (port, frozen)
+    }
+
+    #[test]
+    fn a_check_finds_a_direct_link_that_went_silent_in_seconds() {
+        let key = [6u8; 32];
+        let (input, _from_app) = channel();
+        let master_slot: Slot = Arc::default();
+        let port = serve(
+            Arc::new(One {
+                key,
+                input,
+                slot: master_slot.clone(),
+            }),
+            0,
+        )
+        .unwrap();
+        let (proxy, frozen) = freezable_proxy(port);
+        let offer = Offer {
+            port: proxy,
+            addrs: vec!["127.0.0.1".into()],
+        };
+        let app_slot: Slot = Arc::default();
+        let (ended_tx, ended) = channel();
+        connect(&offer, &key, "p1", 5, &app_slot, |_| {}, move || {
+            let _ = ended_tx.send(());
+        })
+        .unwrap();
+        std::thread::sleep(Duration::from_secs(5));
+        // A check on a live link: the other side answers, and the link stays.
+        check(&app_slot);
+        assert!(ended.recv_timeout(Duration::from_secs(5)).is_err());
+        assert!(is_up(&app_slot));
+        // The way goes silent (nothing closes); a check finds it within its window, not at the 20 s limit.
+        frozen.store(true, std::sync::atomic::Ordering::SeqCst);
+        std::thread::sleep(Duration::from_secs(5));
+        let at = Instant::now();
+        check(&app_slot);
+        ended.recv_timeout(Duration::from_secs(8)).unwrap();
+        assert!(at.elapsed() < ANSWER_WINDOW + Duration::from_secs(3), "{:?}", at.elapsed());
+        assert!(!is_up(&app_slot));
     }
 }
