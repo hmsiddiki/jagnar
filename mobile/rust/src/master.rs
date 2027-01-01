@@ -78,6 +78,11 @@ struct Inner {
     relay: Mutex<Option<RelayEntry>>,
     /// What an account session measured about its relays, and its log (None for a paired master).
     roads: Option<Arc<Roads>>,
+    /// The push token last given (sent again after a move: a line the old relay swallowed is not sent again by
+    /// itself, and the master keeps it once more harmlessly).
+    push: Mutex<Option<String>>,
+    /// A direct road was asked for and no offer has come yet (asked again after a move, for the same reason).
+    asking: AtomicBool,
 }
 
 /// A live connection to one master. Dropping it closes it.
@@ -152,6 +157,8 @@ impl Master {
             unanswered: Mutex::new(moves.then(HashMap::new)),
             relay: Mutex::new(conversation.relay_now()),
             roads,
+            push: Mutex::default(),
+            asking: AtomicBool::new(true),
         });
         // An older master leaves the ask, and everything stays on the relay.
         let _ = conversation.send_line(crate::direct::ASK);
@@ -204,7 +211,10 @@ impl Master {
                 }
                 match conversation.poll_line() {
                     Ok(Some(line)) => match line.strip_prefix(crate::direct::OFFER) {
-                        Some(offer) => go_direct(&c, &conversation, &relay_out, &proof, offer),
+                        Some(offer) => {
+                            c.asking.store(false, Ordering::SeqCst);
+                            go_direct(&c, &conversation, &relay_out, &proof, offer)
+                        }
                         None => c.on_line(&line),
                     },
                     Ok(None) => {}
@@ -308,6 +318,7 @@ impl Master {
         if self.inner.ended.load(Ordering::SeqCst) {
             return Err(GONE.into());
         }
+        *lock(&self.inner.push) = Some(token.to_string());
         lock(&self.inner.out)
             .as_ref()
             .ok_or(GONE)?
@@ -379,6 +390,14 @@ impl Inner {
         for (_, line) in again {
             let _ = out.send_line(&line);
         }
+        // What was told without an answer may have been lost with the old relay: the push token and a direct ask
+        // still unanswered go again (a direct link that is up keeps the session from moving at all).
+        if let Some(token) = lock(&self.push).clone() {
+            let _ = out.send_line(&format!("{}{token}", crate::relay_client::PUSH_LINE));
+        }
+        if self.asking.load(Ordering::SeqCst) && !crate::direct::is_up(&self.direct) {
+            let _ = out.send_line(crate::direct::ASK);
+        }
     }
 
     /// PLAN-MULTI-RELAY 7: a call has waited longer than `limit` for its answer.
@@ -426,6 +445,7 @@ fn go_direct(
                 (c.on_change)(Change::Road { direct: false });
                 std::thread::sleep(wait);
                 if !c.closed.load(Ordering::SeqCst) && !c.ended.load(Ordering::SeqCst) {
+                    c.asking.store(true, Ordering::SeqCst);
                     let _ = lock(&asker).send_line(crate::direct::ASK);
                 }
             }

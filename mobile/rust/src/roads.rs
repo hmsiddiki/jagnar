@@ -4,8 +4,10 @@
 //! and measures them by its session's own pings. A relay that failed the session is tried again a while later, as a
 //! computer's link to it would be.
 //!
-//! The relays a computer told are kept for the next opening too (in memory, by the computer's signing key), so the
-//! link opens on the best two of them the way a computer's does (`open_on_best`).
+//! The relays a computer told are kept for the next opening too (by the computer's signing key, in memory and in the
+//! app's store, so they outlive an app start), and the link opens on the best two of them the way a computer's does
+//! (`open_on_best`). Before a computer told any, the phone goes by Jagnar's public relay list (the signed public
+//! knowledge every Jagnar reads, fetched by the phone itself and kept the same way): nothing rests on one computer.
 
 use crate::relay_client::{RoadHome, check_relay_url};
 use crate::relay_list::{Region, RelayEntry, same_key};
@@ -38,16 +40,156 @@ fn known_all() -> &'static Mutex<HashMap<String, Vec<RelayEntry>>> {
     KNOWN.get_or_init(Mutex::default)
 }
 
-/// The relays the computer `peer` told last (none before the first session with it, or from an older computer).
+/// The app's store item the relays a computer told are kept in (the computer's signing key follows).
+pub const TOLD_ITEM: &str = "device:relays:";
+/// The app's store item the public relay list is kept in (its signed release, checked again when read).
+pub const PUBLIC_ITEM: &str = "device:relays-public";
+/// Where the public relay list is published (the desktop's knowledge_pack.rs DEFAULT_URL; `.sig` beside it).
+pub const PUBLIC_URL: &str = "https://download.jagnar.com/releases/knowledge2.json";
+/// The key it is signed with (the desktop's knowledge.rs PUBLIC_KEY; a test checks they are the same).
+pub const PUBLIC_KEY: &str = "ZVkoC8pbZs5CvTyph593L5rYW4NUKdR/c0rTsXUOfaY=";
+/// How often the public list is fetched again while the app runs.
+const PUBLIC_AGAIN: Duration = Duration::from_secs(6 * 3600);
+/// A release bigger than this is refused.
+const PUBLIC_MAX: usize = 1024 * 1024;
+
+/// The relays the computer `peer` told last (none before the first session with it, or from an older computer):
+/// from memory, else from the app's store (the last app start's).
 pub fn known(peer: &str) -> Vec<RelayEntry> {
-    lock(known_all()).get(peer).cloned().unwrap_or_default()
+    if let Some(told) = lock(known_all()).get(peer) {
+        return told.clone();
+    }
+    let told: Vec<RelayEntry> = crate::kept::keep()
+        .get(&format!("{TOLD_ITEM}{peer}"))
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    if !told.is_empty() {
+        lock(known_all()).insert(peer.to_string(), told.clone());
+    }
+    told
+}
+
+/// Keeps the relays `peer` told, in memory and (when they changed) in the app's store. A store that is not ready
+/// (the tests, or before the app handed it in) keeps them in memory only.
+fn keep_told(peer: &str, told: &[RelayEntry]) {
+    if known(peer) == told {
+        return;
+    }
+    lock(known_all()).insert(peer.to_string(), told.to_vec());
+    if let Ok(text) = serde_json::to_string(told) {
+        let _ = crate::kept::keep().put(&format!("{TOLD_ITEM}{peer}"), Some(&text));
+    }
+}
+
+/// The public list fetched this run, and when it was last asked for.
+type Fetched = Option<(Vec<RelayEntry>, Instant)>;
+
+fn public_now() -> &'static Mutex<Fetched> {
+    static PUBLIC: OnceLock<Mutex<Fetched>> = OnceLock::new();
+    PUBLIC.get_or_init(Mutex::default)
+}
+
+/// Reads a signed release of the public knowledge: the signature must be Jagnar's (`key`), and its relays are
+/// checked as a computer checks them (`relay_list::check_item`; a broken one refuses the whole list). Answers the
+/// usable relays, Jagnar's own first; None when the release is not whole or brings no relays.
+pub fn public_from(body: &str, sig: &str, key: &str) -> Option<Vec<RelayEntry>> {
+    use base64::Engine;
+    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let key: [u8; 32] = b64.decode(key.trim()).ok()?.try_into().ok()?;
+    let sig: [u8; 64] = b64.decode(sig.trim()).ok()?.try_into().ok()?;
+    VerifyingKey::from_bytes(&key)
+        .ok()?
+        .verify(body.as_bytes(), &Signature::from_bytes(&sig))
+        .ok()?;
+    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    let items = v["parts"]["relays"]["items"].as_array()?;
+    let mut listed = Vec::new();
+    for it in items {
+        crate::relay_list::check_item(it).ok()?;
+        listed.push(serde_json::from_value::<RelayEntry>(it.clone()).ok()?);
+    }
+    Some(crate::relay_list::usable(&listed))
+}
+
+/// Jagnar's public relays as the phone knows them: fetched this run, else the kept release (checked again), else
+/// none (the app's relay alone is used then).
+pub fn public() -> Vec<RelayEntry> {
+    if let Some((list, _)) = lock(public_now()).as_ref()
+        && !list.is_empty()
+    {
+        return list.clone();
+    }
+    crate::kept::keep()
+        .get(PUBLIC_ITEM)
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|k| public_from(k["body"].as_str()?, k["sig"].as_str()?, PUBLIC_KEY))
+        .unwrap_or_default()
+}
+
+fn fetch_text(url: &str) -> Option<String> {
+    let mut res = crate::account::agent().get(url).call().ok()?;
+    if res.status().as_u16() != 200 {
+        return None;
+    }
+    let text = res
+        .body_mut()
+        .with_config()
+        .limit(PUBLIC_MAX as u64)
+        .read_to_string()
+        .ok()?;
+    Some(text)
+}
+
+/// Fetches the public relay list again when it was not fetched this run or a while ago, on a thread of its own
+/// (an opening never waits for it); a good one is kept for the next start too.
+pub fn refresh_public() {
+    // Tests on local relays keep to them (the real list would bring relays on the internet into the test).
+    if std::env::var_os("JAGNAR_PUBLIC_RELAYS_OFF").is_some() {
+        return;
+    }
+    {
+        let mut now = lock(public_now());
+        if now
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() < PUBLIC_AGAIN)
+        {
+            return;
+        }
+        // Marked at once so two openings do not both fetch; what the store keeps stands meanwhile.
+        let meanwhile = now.take().map(|(l, _)| l).unwrap_or_default();
+        *now = Some((meanwhile, Instant::now()));
+    }
+    std::thread::spawn(|| {
+        let got = fetch_text(PUBLIC_URL).and_then(|body| {
+            let sig = fetch_text(&format!("{PUBLIC_URL}.sig"))?;
+            let list = public_from(&body, &sig, PUBLIC_KEY)?;
+            Some((body, sig.trim().to_string(), list))
+        });
+        let mut now = lock(public_now());
+        match got {
+            Some((body, sig, list)) => {
+                let kept = serde_json::json!({"body": body, "sig": sig}).to_string();
+                let _ = crate::kept::keep().put(PUBLIC_ITEM, Some(&kept));
+                *now = Some((list, Instant::now()));
+            }
+            // Not fetched: the kept one is used, and the next opening tries again.
+            None => {
+                *now = None;
+            }
+        }
+    });
 }
 
 /// The relays to open a link to the computer `peer` through, best first: `relay` (the one the app passes, Jagnar's
-/// own when empty), then the others the computer told last.
+/// own when empty), then the others the computer told last; before it told any, Jagnar's public ones.
 pub fn open_order(peer: &str, relay: &str) -> Vec<String> {
     let mut out = vec![relay.to_string()];
-    for e in known(peer) {
+    let mut others = known(peer);
+    if others.is_empty() {
+        others = public();
+    }
+    for e in others {
         if !out.iter().any(|a| same_key(a) == same_key(&e.address)) {
             out.push(e.address);
         }
@@ -74,7 +216,8 @@ impl Roads {
             notes: Mutex::default(),
         };
         let mut entries = vec![plain_entry(current)];
-        entries.extend(known(peer));
+        let told = known(peer);
+        entries.extend(if told.is_empty() { public() } else { told });
         roads.set(entries);
         roads
     }
@@ -158,7 +301,7 @@ impl RoadHome for Roads {
             })
             .collect();
         if !told.is_empty() {
-            lock(known_all()).insert(self.peer.clone(), told.clone());
+            keep_told(&self.peer, &told);
         }
         let mut entries = vec![plain_entry(current)];
         entries.extend(told);
@@ -252,5 +395,77 @@ mod tests {
         );
         roads.note("moved");
         assert_eq!(roads.notes(), ["moved"]);
+    }
+
+    fn signed(body: &str) -> (String, String) {
+        use base64::Engine;
+        use ed25519_dalek::{Signer, SigningKey};
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let key = SigningKey::from_bytes(&[7u8; 32]);
+        (
+            b64.encode(key.sign(body.as_bytes()).to_bytes()),
+            b64.encode(key.verifying_key().to_bytes()),
+        )
+    }
+
+    const RELEASE: &str = r#"{"format":2,"version":5,"published":"2026-12-24","parts":{"relays":{"needs":"0.1.119",
+        "items":[{"address":"wss://relay.jagnar.com","name":"Jagnar relay Singapore","region":{"country":"SG","place":"Singapore"}},
+        {"address":"wss://de.relay.example","name":"Germany","region":{"country":"DE","place":"Falkenstein"}},
+        {"address":"wss://old.relay.example","name":"Old","region":{"country":"US","place":"Old"},"stopped":true}]}}}"#;
+
+    #[test]
+    fn the_public_relay_list_is_taken_only_when_jagnar_signed_it() {
+        let (sig, key) = signed(RELEASE);
+        let list = public_from(RELEASE, &sig, &key).unwrap();
+        let names: Vec<_> = list.iter().map(|e| e.name.as_str()).collect();
+        // Jagnar's own first (with the listed name), a stopped one left out.
+        assert_eq!(names, ["Jagnar relay Singapore", "Germany"]);
+        // Changed after signing, signed by another key, or with a broken relay: not taken at all.
+        assert!(public_from(&RELEASE.replace("Germany", "Elsewhere"), &sig, &key).is_none());
+        assert!(public_from(RELEASE, &sig, PUBLIC_KEY).is_none());
+        let broken = RELEASE.replace("\"DE\"", "\"Germany\"");
+        let (bsig, _) = signed(&broken);
+        assert!(public_from(&broken, &bsig, &key).is_none());
+        // No relays part: nothing.
+        let none = r#"{"format":2,"parts":{}}"#;
+        let (nsig, _) = signed(none);
+        assert!(public_from(none, &nsig, &key).is_none());
+    }
+
+    #[test]
+    fn the_relays_a_computer_told_outlive_an_app_start() {
+        let peer = "roads-test-kept-peer";
+        let told = vec![
+            plain_entry("ws://127.0.0.1:5"),
+            plain_entry("ws://127.0.0.1:6"),
+        ];
+        // What the last app start wrote to the app's store, handed in at this start.
+        crate::kept::keep().items.lock().unwrap().insert(
+            format!("{TOLD_ITEM}{peer}"),
+            serde_json::to_string(&told).unwrap(),
+        );
+        assert_eq!(known(peer), told);
+        assert_eq!(
+            open_order(peer, "ws://127.0.0.1:5"),
+            ["ws://127.0.0.1:5", "ws://127.0.0.1:6"]
+        );
+        let roads = Roads::new(peer, "ws://127.0.0.1:5");
+        assert!(
+            roads
+                .table()
+                .lock()
+                .unwrap()
+                .entry("ws://127.0.0.1:6")
+                .is_some()
+        );
+    }
+
+    #[test]
+    #[ignore = "reaches download.jagnar.com"]
+    fn the_published_relay_list_reads() {
+        let body = fetch_text(PUBLIC_URL).unwrap();
+        let sig = fetch_text(&format!("{PUBLIC_URL}.sig")).unwrap();
+        let list = public_from(&body, &sig, PUBLIC_KEY).unwrap();
+        assert!(list.len() >= 2, "{list:?}");
     }
 }

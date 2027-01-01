@@ -190,6 +190,7 @@ pub fn open_link(
     let (sign, known) = trust
         .peer_named(device)
         .ok_or("That device is not one of your approved devices on this account.")?;
+    crate::roads::refresh_public();
     let relays = crate::roads::open_order(&sign, relay);
     let conversation = crate::relay_client::open_on_best(&relays, keys, &sign, &known.seal)?;
     let peer = AccountPeer {

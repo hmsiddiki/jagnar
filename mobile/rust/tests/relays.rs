@@ -69,6 +69,8 @@ fn the_phones_session_moves_to_another_relay_when_its_relay_dies_and_no_call_is_
     // Direct links stay on this computer's own address (no firewall question, no other machine reached).
     // SAFETY: set before this test starts any thread; it is the only test in this file.
     unsafe { std::env::set_var("JAGNAR_DIRECT_LOOPBACK", "1") };
+    // The phone keeps to the two local relays (not Jagnar's public list).
+    unsafe { std::env::set_var("JAGNAR_PUBLIC_RELAYS_OFF", "1") };
     use jagnar_lib::relay_wire::{PING_EVERY, SILENT};
     let (sg, sg_server) = jagnar_lib::relay_server::start_local_relay(PING_EVERY, SILENT).unwrap();
     let (de, _de_server) = jagnar_lib::relay_server::start_local_relay(PING_EVERY, SILENT).unwrap();
