@@ -24,9 +24,21 @@ pub const PORTS: u16 = 11;
 /// JSON, so an older master's core leaves the ask, and an older app never asks.
 pub const ASK: &str = "\u{2}direct?";
 pub const OFFER: &str = "\u{2}direct ";
-/// How long a quiet direct link waits before it pings, and how many quiet waits end it.
+/// How long a quiet direct link waits before it pings, and how long it may stay silent before it counts as dead.
+/// PLAN-MULTI-RELAY 8: a ping is answered now, so once the other side has answered one the link pings after 10 s
+/// and is dead after 20 s silent (a phone leaving the house notices in 20 s, not 45 s, and the computer's side does
+/// too); with an older side, which never answers, it keeps the old 15 s pings and 45 s.
 const QUIET: Duration = Duration::from_secs(15);
-const QUIET_TIMES: u32 = 3;
+const DEAD_OLD: Duration = Duration::from_secs(45);
+const PING_ANSWERED: Duration = Duration::from_secs(10);
+const DEAD_ANSWERED: Duration = Duration::from_secs(20);
+/// How often the reader looks at the time while nothing comes.
+const TICK: Duration = Duration::from_secs(1);
+/// An empty frame that comes within this of our ping is its answer.
+const ANSWER_WINDOW: Duration = Duration::from_secs(3);
+/// A ping is answered only when this side has sent nothing for this long (else what it sent serves, and an answer
+/// is never answered in turn).
+const ANSWER_GAP: Duration = Duration::from_secs(3);
 pub(crate) const TRY_LIMIT: Duration = Duration::from_millis(300);
 pub(crate) const HANDSHAKE_LIMIT: Duration = Duration::from_secs(3);
 pub(crate) const HELLO_MAX: usize = 4096;
@@ -111,12 +123,15 @@ pub struct Out {
     id: u64,
     stream: TcpStream,
     crypto: Session,
+    /// When this side last sent anything on the link.
+    sent: Instant,
 }
 
 impl Out {
     pub fn send_line(&mut self, line: &[u8]) -> Result<(), String> {
         let packed = crate::relay_client::pack(line);
         let sealed = self.crypto.seal(packed.as_deref().unwrap_or(line))?;
+        self.sent = Instant::now();
         write_frame(&mut self.stream, &sealed).map_err(|e| e.to_string())
     }
 
@@ -158,6 +173,62 @@ pub fn is_up(slot: &Slot) -> bool {
     slot.lock().unwrap_or_else(|e| e.into_inner()).is_some()
 }
 
+/// PLAN-MULTI-RELAY 8: what a direct link's reader does about silence, by the clock.
+#[derive(Debug, PartialEq)]
+enum Step {
+    Wait,
+    Ping,
+    Dead,
+}
+
+struct Quiet {
+    heard: Instant,
+    pinged: Option<Instant>,
+    /// The other side has answered a ping (a side built since PLAN-MULTI-RELAY 8).
+    answers: bool,
+}
+
+impl Quiet {
+    fn new(now: Instant) -> Self {
+        Self {
+            heard: now,
+            pinged: None,
+            answers: false,
+        }
+    }
+
+    /// Something came (`empty`: a ping or an answer).
+    fn heard(&mut self, now: Instant, empty: bool) {
+        if empty
+            && self
+                .pinged
+                .is_some_and(|p| now.saturating_duration_since(p) <= ANSWER_WINDOW)
+        {
+            self.answers = true;
+        }
+        self.pinged = None;
+        self.heard = now;
+    }
+
+    fn next(&mut self, now: Instant) -> Step {
+        let (ping_after, dead_after) = if self.answers {
+            (PING_ANSWERED, DEAD_ANSWERED)
+        } else {
+            (QUIET, DEAD_OLD)
+        };
+        let silent = now.saturating_duration_since(self.heard);
+        if silent >= dead_after {
+            return Step::Dead;
+        }
+        let since_ping = self.pinged.map(|p| now.saturating_duration_since(p));
+        if silent >= ping_after && since_ping.is_none_or(|d| d >= ping_after) {
+            self.pinged = Some(now);
+            return Step::Ping;
+        }
+        Step::Wait
+    }
+}
+
 /// Reads a direct link's lines until it ends (pinging while it is quiet), then takes it out of the slot if it is
 /// still the one there. Empty lines are pings and are not passed on.
 fn read_lines(
@@ -167,21 +238,32 @@ fn read_lines(
     id: u64,
     mut on_line: impl FnMut(Vec<u8>),
 ) {
-    let _ = stream.set_read_timeout(Some(QUIET));
+    let _ = stream.set_read_timeout(Some(TICK));
     let watching = watch_network(&stream);
-    let mut quiet = 0;
+    let mut quiet = Quiet::new(Instant::now());
     loop {
-        match read_frame(&mut stream, FRAME_MAX) {
+        let now = match read_frame(&mut stream, FRAME_MAX) {
             Ok(f) => {
-                quiet = 0;
                 let Ok(plain) = crypto.open(&f) else { break };
+                let now = Instant::now();
+                quiet.heard(now, plain.is_empty());
                 if plain.is_empty() {
+                    // A ping (or the answer to ours): answered when this side has been quiet itself.
+                    let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(o) = s.as_mut().filter(|o| o.id == id)
+                        && o.sent.elapsed() >= ANSWER_GAP
+                        && o.ping().is_err()
+                    {
+                        *s = None;
+                        break;
+                    }
                     continue;
                 }
                 match crate::relay_client::unpack(plain) {
                     Ok(line) => on_line(line),
                     Err(_) => break,
                 }
+                now
             }
             Err(e)
                 if matches!(
@@ -189,10 +271,14 @@ fn read_lines(
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                 ) =>
             {
-                quiet += 1;
-                if quiet >= QUIET_TIMES {
-                    break;
-                }
+                Instant::now()
+            }
+            Err(_) => break,
+        };
+        match quiet.next(now) {
+            Step::Wait => {}
+            Step::Dead => break,
+            Step::Ping => {
                 let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(o) = s.as_mut().filter(|o| o.id == id)
                     && o.ping().is_err()
@@ -201,7 +287,6 @@ fn read_lines(
                     break;
                 }
             }
-            Err(_) => break,
         }
     }
     watching.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -340,6 +425,7 @@ pub(crate) fn start_link(
         id,
         stream,
         crypto: out,
+        sent: Instant::now(),
     });
     let slot = slot.clone();
     std::thread::spawn(move || {
@@ -553,6 +639,43 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_silent_direct_link_is_dead_after_20_s_once_the_other_side_answers_pings_and_45_s_before() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        // An older side never answers: pings after 15 s and 30 s, dead at 45 s, as before.
+        let mut q = Quiet::new(t0);
+        assert_eq!(q.next(at(14)), Step::Wait);
+        assert_eq!(q.next(at(15)), Step::Ping);
+        assert_eq!(q.next(at(29)), Step::Wait);
+        assert_eq!(q.next(at(30)), Step::Ping);
+        assert_eq!(q.next(at(44)), Step::Wait);
+        assert_eq!(q.next(at(45)), Step::Dead);
+        // Its own ping, long after ours, is no answer.
+        let mut q = Quiet::new(t0);
+        assert_eq!(q.next(at(15)), Step::Ping);
+        q.heard(at(19), true);
+        assert!(!q.answers);
+        // A side that answers at once: from then on a ping after 10 s, dead at 20 s silent.
+        let mut q = Quiet::new(t0);
+        assert_eq!(q.next(at(15)), Step::Ping);
+        q.heard(at(15), true);
+        assert!(q.answers);
+        assert_eq!(q.next(at(24)), Step::Wait);
+        assert_eq!(q.next(at(25)), Step::Ping);
+        q.heard(at(25), true);
+        assert_eq!(q.next(at(35)), Step::Ping);
+        assert_eq!(q.next(at(44)), Step::Wait);
+        assert_eq!(q.next(at(45)), Step::Dead);
+        // Lines keep it alive without pings.
+        let mut q = Quiet::new(t0);
+        q.answers = true;
+        for s in (5..60).step_by(5) {
+            q.heard(at(s), false);
+            assert_eq!(q.next(at(s)), Step::Wait);
+        }
+    }
     use std::sync::mpsc::channel;
 
     struct One {
@@ -657,5 +780,44 @@ mod tests {
         ended.recv_timeout(wait).unwrap();
         assert!(!is_up(&app_slot));
         assert!(!try_send(&app_slot, b"x"));
+    }
+
+    #[test]
+    fn an_idle_direct_link_between_two_sides_that_answer_pings_stays_up() {
+        let key = [8u8; 32];
+        let (input, _from_app) = channel();
+        let master_slot: Slot = Arc::default();
+        let port = serve(
+            Arc::new(One {
+                key,
+                input,
+                slot: master_slot.clone(),
+            }),
+            0,
+        )
+        .unwrap();
+        let offer = Offer {
+            port,
+            addrs: vec!["127.0.0.1".into()],
+        };
+        let app_slot: Slot = Arc::default();
+        let (ended_tx, ended) = channel();
+        connect(
+            &offer,
+            &key,
+            "p1",
+            5,
+            &app_slot,
+            |_| {},
+            move || {
+                let _ = ended_tx.send(());
+            },
+        )
+        .unwrap();
+        // Nothing is said for longer than the old 45 s limit: the pings and their answers keep both ends up (the faster
+        // 20 s limit, taken once a side has answered, never drops a link that is only quiet).
+        assert!(ended.recv_timeout(Duration::from_secs(50)).is_err());
+        assert!(is_up(&app_slot) && is_up(&master_slot));
+        assert!(try_send(&master_slot, b"still"));
     }
 }
