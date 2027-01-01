@@ -17,10 +17,17 @@
 //! through it (`open_on_best`); the other device tells its own measured table inside the session (RELAYS, asked now
 //! and then), so both sides' quality picks the relay (`Chooser::set_peer`). A call left unanswered past CALL_LATE has
 //! the session check its road at once: an ask the other device used to answer that goes unanswered counts as a stall.
+//!
+//! PLAN-MULTI-RELAY 7: the phone's core compiles this file too (with `phone_core`, the master's side left out): a
+//! phone's session with one of the account's computers opens and moves the same way, measuring into a table of its own
+//! (`RoadHome`), since a phone keeps no links on other relays.
+
+// The phone's core uses the app's side alone; the master's parts it leaves unused.
+#![cfg_attr(phone_core, allow(dead_code, unused_imports))]
 
 use super::*;
 use crate::relay_list::{RelayEntry, same_key};
-use crate::relay_quality::{Chooser, PROBE_LIMIT, Row, SESSION_PROBE};
+use crate::relay_quality::{Chooser, PROBE_LIMIT, Row, SESSION_PROBE, Table};
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::AtomicU64;
 
@@ -180,6 +187,37 @@ fn retag(m: Msg, f: impl Fn(u64) -> u64) -> Msg {
     }
 }
 
+/// PLAN-MULTI-RELAY 7: where a session this device opened measures its relays and tells what it did: a computer's
+/// relay side (its links measure every relay it is on), or a phone's own table (measured by its sessions alone).
+pub trait RoadHome: Send + Sync {
+    /// What is measured about the relays.
+    fn table(&self) -> &Mutex<Table>;
+    /// A line for the log.
+    fn note(&self, line: &str);
+    /// A session's own ping on `address` (None: it went unanswered).
+    fn sample(&self, address: &str, rtt: Option<Duration>) {
+        self.table()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .record(address, Instant::now(), rtt);
+    }
+    /// The other device told its relays (a phone learns from them where it may move); `current` is the session's.
+    fn peer_relays(&self, _current: &str, _rows: &[Row]) {}
+    /// Just before the session looks at its road.
+    fn before_look(&self) {}
+}
+
+#[cfg(not(phone_core))]
+impl RoadHome for RelayMaster {
+    fn table(&self) -> &Mutex<Table> {
+        &self.quality
+    }
+    fn note(&self, line: &str) {
+        RelayMaster::note(self, line);
+    }
+}
+
+#[cfg(not(phone_core))]
 impl RelayMaster {
     /// Tests: the relay list and time zone to pick from, instead of the kept knowledge's and this computer's.
     pub fn use_relays(&self, list: Vec<RelayEntry>, zone: Option<&str>) {
@@ -302,14 +340,6 @@ impl RelayMaster {
             .set_up(address, false, Instant::now());
     }
 
-    /// PLAN-MULTI-RELAY 4: a session's own ping on `address` (None: it went unanswered).
-    fn session_sample(&self, address: &str, rtt: Option<Duration>) {
-        self.quality
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .record(address, Instant::now(), rtt);
-    }
-
     /// PLAN-MULTI-RELAY 4: the id the session `old` (as the relay `from` numbers it) is kept under here; None when
     /// `from` is not one of this device's relays.
     pub(super) fn on_relay(&self, i: &Inner, from: &str, old: u64) -> Option<u64> {
@@ -368,23 +398,11 @@ impl RelayMaster {
     /// PLAN-MULTI-RELAY 4: an account session opened by this device (on a relay, not the home network alone) learns
     /// how to move: the relays' measurements, its keys and the other device's.
     pub(super) fn give_road(&self, c: &mut Conversation, sign: &str, seal: &str) {
-        let (Some(link), Some(keys), Some(me)) =
-            (c.link.as_ref(), self.device_keys(), self.me.upgrade())
-        else {
+        let (Some(keys), Some(me)) = (self.device_keys(), self.me.upgrade()) else {
             return;
         };
-        let relay = link.relay().to_string();
-        let mut chooser = Chooser::new(&relay);
-        chooser.set_peer(c.ends.fresh_table());
-        c.road = Some(Box::new(Road {
-            master: Arc::downgrade(&me),
-            keys,
-            sign: sign.to_string(),
-            seal: seal.to_string(),
-            chooser,
-            probed: Instant::now(),
-            looked: Instant::now(),
-        }));
+        let home: Arc<dyn RoadHome> = me;
+        c.set_road(Arc::downgrade(&home), keys, sign, seal);
     }
 
     /// Links this device's account side to its chosen relays for `generation` (once per generation; a signed-out
@@ -702,6 +720,7 @@ impl RelayMaster {
 
 /// PLAN-MULTI-RELAY 5: a spare session (opened beside another, not kept) leaves no "connected" line in the activity:
 /// the last one for `device` goes.
+#[cfg(not(phone_core))]
 pub(super) fn unlog_connected(i: &mut Inner, device: &str) {
     if let Some(at) = i
         .activity
@@ -739,8 +758,8 @@ impl Ends {
 /// PLAN-MULTI-RELAY 5: opens a session with another device of this account on the best two of `relays` it is on (a
 /// relay it is not on answers "not online" and the next is tried), both at once, and keeps the one whose round trip
 /// through the other device (its RELAYS answer; an older device: the time the opening took) is shorter; the other
-/// ends quietly (SPARE).
-pub(super) fn open_on_best(
+/// ends quietly (SPARE). PLAN-MULTI-RELAY 7: the phone's core opens its account links with this too.
+pub fn open_on_best(
     relays: &[String],
     keys: &crate::device_keys::DeviceKeys,
     sign: &str,
@@ -822,6 +841,7 @@ pub(super) fn open_on_best(
 
 /// PLAN-MULTI-RELAY 4: an account session's master side parks (waits for a move) instead of ending when its relay
 /// forgets it: a proven session of one of the account's devices.
+#[cfg(not(phone_core))]
 pub(super) fn parks(s: &LiveSession) -> bool {
     s.pairing.starts_with(ACCOUNT) && s.proof.is_none()
 }
@@ -906,7 +926,7 @@ impl Calls {
 
 /// PLAN-MULTI-RELAY 4: what an account session this device opened needs to move to another relay.
 pub(super) struct Road {
-    master: std::sync::Weak<RelayMaster>,
+    master: std::sync::Weak<dyn RoadHome>,
     keys: Arc<crate::device_keys::DeviceKeys>,
     sign: String,
     seal: String,
@@ -917,6 +937,32 @@ pub(super) struct Road {
 }
 
 impl Conversation {
+    /// PLAN-MULTI-RELAY 4: this session (opened by this device, on a relay) learns how to move: where it measures its
+    /// relays (`home`, held weakly: the session stops moving once it is gone), its keys and the other device's.
+    /// PLAN-MULTI-RELAY 7: the phone's core gives its sessions with the account's computers a road with this too.
+    pub fn set_road(
+        &mut self,
+        home: std::sync::Weak<dyn RoadHome>,
+        keys: Arc<crate::device_keys::DeviceKeys>,
+        sign: &str,
+        seal: &str,
+    ) {
+        let Some(link) = self.link.as_ref() else {
+            return;
+        };
+        let mut chooser = Chooser::new(link.relay());
+        chooser.set_peer(self.ends.fresh_table());
+        self.road = Some(Box::new(Road {
+            master: home,
+            keys,
+            sign: sign.to_string(),
+            seal: seal.to_string(),
+            chooser,
+            probed: Instant::now(),
+            looked: Instant::now(),
+        }));
+    }
+
     /// PLAN-MULTI-RELAY 4 (for step 5): the relay this session is on now (its list entry when it is a linked relay;
     /// None on the home network alone).
     pub fn relay_now(&self) -> Option<RelayEntry> {
@@ -928,7 +974,12 @@ impl Conversation {
             .road
             .as_ref()
             .and_then(|r| r.master.upgrade())
-            .and_then(|m| m.relay_entry(&address));
+            .and_then(|m| {
+                m.table()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .entry(&address)
+            });
         Some(known.unwrap_or(RelayEntry {
             name: address.clone(),
             address,
@@ -957,6 +1008,9 @@ impl Conversation {
         }
         self.ends.answers = true;
         if let Some(road) = self.road.as_mut() {
+            if let Some(home) = road.master.upgrade() {
+                home.peer_relays(road.chooser.current(), &rows);
+            }
             road.chooser.set_peer(rows.clone());
         }
         self.ends.table = Some((rows, Instant::now()));
@@ -1007,17 +1061,18 @@ impl Conversation {
 
     fn next_road(&mut self, road: &mut Road, ended: bool, late: bool) -> Option<Conversation> {
         let master = road.master.upgrade()?;
+        master.before_look();
         let current = road.chooser.current().to_string();
         let mut stalled = ended;
         if ended {
-            master.session_sample(&current, None);
+            master.sample(&current, None);
         } else {
             let link = self.link.as_mut()?;
             let probe_every = if late { CALL_LATE } else { SESSION_PROBE };
             match link.probe_result(PROBE_LIMIT) {
-                Probe::Answered(rtt) => master.session_sample(&current, Some(rtt)),
+                Probe::Answered(rtt) => master.sample(&current, Some(rtt)),
                 Probe::Lost => {
-                    master.session_sample(&current, None);
+                    master.sample(&current, None);
                     stalled = true;
                 }
                 Probe::Waiting => {}
@@ -1033,7 +1088,7 @@ impl Conversation {
                 Some(at) if at.elapsed() > PROBE_LIMIT => {
                     self.ends.asked = None;
                     if self.ends.answers {
-                        master.session_sample(&current, None);
+                        master.sample(&current, None);
                         stalled = true;
                     }
                 }
@@ -1048,7 +1103,7 @@ impl Conversation {
             road.chooser.set_peer(self.ends.fresh_table());
         }
         let target = {
-            let q = master.quality.lock().unwrap_or_else(|e| e.into_inner());
+            let q = master.table().lock().unwrap_or_else(|e| e.into_inner());
             road.chooser.next(&q, Instant::now(), stalled)
         }?;
         match self.move_to(road, &target, ended) {
@@ -1062,7 +1117,7 @@ impl Conversation {
             }
             None => {
                 // Not taken up there: it counts as a drop, so the next look tries another relay.
-                master.session_sample(&target, None);
+                master.sample(&target, None);
                 None
             }
         }
@@ -1140,6 +1195,6 @@ impl Conversation {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(phone_core)))]
 #[path = "relay_links_tests.rs"]
 mod tests;

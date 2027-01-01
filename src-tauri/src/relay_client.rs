@@ -1029,10 +1029,8 @@ pub struct Conversation {
     /// or its RESUMED after a move); told on a move, so the other device sends again only what never came.
     got: u64,
     /// PLAN-MULTI-RELAY 4: how an account session this device opened moves to another relay (relay_links.rs).
-    #[cfg(not(phone_core))]
     road: Option<Box<links::Road>>,
     /// PLAN-MULTI-RELAY 5: what the other device told about its relays, and the ask for it under way.
-    #[cfg(not(phone_core))]
     ends: links::Ends,
 }
 
@@ -1133,9 +1131,7 @@ impl Conversation {
             early: Default::default(),
             got: 0,
             cut: Arc::default(),
-            #[cfg(not(phone_core))]
             road: None,
-            #[cfg(not(phone_core))]
             ends: Default::default(),
         }
     }
@@ -1226,7 +1222,6 @@ impl Conversation {
             match home.recv_timeout(wait) {
                 Ok(line) => {
                     let line = String::from_utf8_lossy(&line).to_string();
-                    #[cfg(not(phone_core))]
                     if self.took_relays(&line) {
                         return Ok(None);
                     }
@@ -1281,7 +1276,6 @@ impl Conversation {
                 }
                 let line = String::from_utf8_lossy(&unpack(line)?).to_string();
                 // PLAN-MULTI-RELAY 5: the other device's relay table, asked for by this side, is kept here.
-                #[cfg(not(phone_core))]
                 if self.took_relays(&line) {
                     return Ok(None);
                 }
@@ -3697,12 +3691,11 @@ const QUIET: [&str; 6] = [
     "browser_agent_view",
 ];
 
-/// PLAN-MULTI-RELAY 3: the account side on several relays at once.
-#[cfg(not(phone_core))]
+/// PLAN-MULTI-RELAY 3: the account side on several relays at once. PLAN-MULTI-RELAY 7: the phone's core takes the app's
+/// side of it (opening on the best relays, moving), the master's side left out.
 #[path = "relay_links.rs"]
 mod links;
-#[cfg(not(phone_core))]
-pub use links::CALL_LATE;
+pub use links::{CALL_LATE, RoadHome, open_on_best};
 
 /// The tests run the master end too (phone_core: the phone's core compiles this file without the master).
 #[cfg(all(test, not(phone_core)))]

@@ -2,15 +2,22 @@
 //! start_relay): `{"id", "cmd", "args"}` out, `{"id", "ok"|"err"}` and `{"stream", "event"}` back. Lines go over
 //! the direct link while one is up, else over the relay session, which stays open quietly and takes them again the
 //! moment the direct link drops.
+//!
+//! PLAN-MULTI-RELAY 7: a session with one of the account's computers moves to another relay when its relay stalls or
+//! drops, as a computer's does (relay_links.rs `look_road`, remote.rs): the computer keeps it waiting a while, takes
+//! it up on the new relay (RESUME) and sends again what the old one swallowed; the calls still waiting for their
+//! answer are sent again with their ids (the computer runs each once and sends a lost answer again).
 
 use crate::devices::AccountPeer;
-use crate::relay_client::{Conversation, Paired};
+use crate::relay_client::{Conversation, ConversationSender, Paired, RoadHome};
+use crate::relay_list::RelayEntry;
+use crate::roads::Roads;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 type Reply = Result<Value, String>;
 
@@ -28,6 +35,8 @@ pub enum Change {
 }
 
 type OnChange = Arc<dyn Fn(Change) + Send + Sync>;
+/// Where lines go over the relay now (a session that moves to another relay gets a new one).
+type RelayOut = Arc<Mutex<ConversationSender>>;
 
 const GONE: &str = "The connection to the master has ended.";
 /// How long a failed or dropped direct link waits before it is asked for again (as on the desktop).
@@ -62,6 +71,13 @@ struct Inner {
     next: AtomicU64,
     direct: crate::direct::Slot,
     on_change: OnChange,
+    /// PLAN-MULTI-RELAY 7: an account session's calls still waiting for their answer (their lines, and when each
+    /// went), sent again after a move; None for a paired master (its session does not move).
+    unanswered: Mutex<Option<HashMap<u64, (String, Instant)>>>,
+    /// The relay the session is on now (None: not known).
+    relay: Mutex<Option<RelayEntry>>,
+    /// What an account session measured about its relays, and its log (None for a paired master).
+    roads: Option<Arc<Roads>>,
 }
 
 /// A live connection to one master. Dropping it closes it.
@@ -100,6 +116,27 @@ impl Master {
         proof: Proof,
         on_change: impl Fn(Change) + Send + Sync + 'static,
     ) -> Self {
+        // PLAN-MULTI-RELAY 7: a session with one of the account's computers moves to another relay when its own gets
+        // bad; what it measures and the relays it may go to are kept here.
+        let roads = match &proof {
+            Proof::Account(peer) => {
+                let current = conversation
+                    .relay_now()
+                    .map(|r| r.address)
+                    .unwrap_or_default();
+                let roads = Arc::new(Roads::new(&peer.sign, &current));
+                let home: Arc<dyn RoadHome> = roads.clone();
+                conversation.set_road(
+                    Arc::downgrade(&home),
+                    peer.keys.clone(),
+                    &peer.sign,
+                    &peer.seal,
+                );
+                Some(roads)
+            }
+            Proof::Pairing(_) => None,
+        };
+        let moves = roads.is_some();
         let (tx, rx) = mpsc::channel::<String>();
         let inner = Arc::new(Inner {
             out: Mutex::new(Some(tx)),
@@ -109,17 +146,19 @@ impl Master {
             pending: Mutex::default(),
             streams: Mutex::default(),
             next: AtomicU64::new(0),
-            direct: Default::default(),
+            // The conversation's own slot: a session that moves keeps it, and does not move while it is up.
+            direct: conversation.direct_slot(),
             on_change: Arc::new(on_change),
+            unanswered: Mutex::new(moves.then(HashMap::new)),
+            relay: Mutex::new(conversation.relay_now()),
+            roads,
         });
         // An older master leaves the ask, and everything stays on the relay.
         let _ = conversation.send_line(crate::direct::ASK);
+        let relay_out: RelayOut = Arc::new(Mutex::new(conversation.sender()));
         {
-            let (out, ended, direct) = (
-                conversation.sender(),
-                inner.ended.clone(),
-                inner.direct.clone(),
-            );
+            let (relay_out, ended, direct) =
+                (relay_out.clone(), inner.ended.clone(), inner.direct.clone());
             std::thread::spawn(move || {
                 while !ended.load(Ordering::SeqCst) {
                     match rx.recv_timeout(Duration::from_millis(500)) {
@@ -127,13 +166,16 @@ impl Master {
                             if crate::direct::try_send(&direct, line.as_bytes()) {
                                 continue;
                             }
-                            if out.send_line(&line).is_err() {
+                            // PLAN-MULTI-RELAY 7: an account session's line that finds its relay gone is not the
+                            // end: the reader moves the session, and a call among them is sent again there.
+                            let out = lock(&relay_out).clone();
+                            if out.send_line(&line).is_err() && !moves {
                                 ended.store(true, Ordering::SeqCst);
                             }
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
                         Err(mpsc::RecvTimeoutError::Disconnected) => {
-                            out.close();
+                            lock(&relay_out).close();
                             ended.store(true, Ordering::SeqCst);
                         }
                     }
@@ -150,12 +192,30 @@ impl Master {
                 if c.ended.load(Ordering::SeqCst) {
                     break;
                 }
+                // PLAN-MULTI-RELAY 7: the session moves to a better relay when its own gets bad; a call unanswered
+                // too long has it check its road at once.
+                if moves
+                    && let Some(fresh) =
+                        conversation.look_road(false, c.call_late(crate::relay_client::CALL_LATE))
+                {
+                    conversation = fresh;
+                    c.moved(&mut conversation, &relay_out);
+                    continue;
+                }
                 match conversation.poll_line() {
                     Ok(Some(line)) => match line.strip_prefix(crate::direct::OFFER) {
-                        Some(offer) => go_direct(&c, &conversation, &proof, offer),
+                        Some(offer) => go_direct(&c, &conversation, &relay_out, &proof, offer),
                         None => c.on_line(&line),
                     },
                     Ok(None) => {}
+                    // PLAN-MULTI-RELAY 7: its relay session ended: it goes on on another relay (none: it ends).
+                    Err(_) if moves => match conversation.look_road(true, false) {
+                        Some(fresh) => {
+                            conversation = fresh;
+                            c.moved(&mut conversation, &relay_out);
+                        }
+                        None => break,
+                    },
                     Err(_) => break,
                 }
             }
@@ -180,8 +240,15 @@ impl Master {
         }
         let (tx, rx) = mpsc::channel();
         lock(&self.inner.pending).insert(id, tx);
-        if let Err(e) = self.send(&json!({"id": id, "cmd": cmd, "args": args})) {
+        let msg = json!({"id": id, "cmd": cmd, "args": args});
+        if let Some(kept) = lock(&self.inner.unanswered).as_mut() {
+            kept.insert(id, (msg.to_string(), Instant::now()));
+        }
+        if let Err(e) = self.send(&msg) {
             lock(&self.inner.pending).remove(&id);
+            if let Some(kept) = lock(&self.inner.unanswered).as_mut() {
+                kept.remove(&id);
+            }
             return Err(e);
         }
         rx.recv().unwrap_or_else(|_| Err(GONE.into()))
@@ -206,6 +273,21 @@ impl Master {
 
     pub fn is_open(&self) -> bool {
         !self.inner.ended.load(Ordering::SeqCst)
+    }
+
+    /// PLAN-MULTI-RELAY 7: the relay the session is on now (its list entry as the computer named it; None when not
+    /// known).
+    pub fn relay_now(&self) -> Option<RelayEntry> {
+        lock(&self.inner.relay).clone()
+    }
+
+    /// PLAN-MULTI-RELAY 7: what an account session logged about its relays (moves), oldest first.
+    pub fn road_notes(&self) -> Vec<String> {
+        self.inner
+            .roads
+            .as_ref()
+            .map(|r| r.notes())
+            .unwrap_or_default()
     }
 
     /// Ends the connection (the master's session ends too). Waiting calls get an error; nothing is told.
@@ -265,33 +347,74 @@ impl Inner {
             {
                 streams.remove(stream);
             }
-        } else if let Some(n) = msg["id"].as_u64()
-            && let Some(tx) = lock(&self.pending).remove(&n)
-        {
-            let reply = match msg.get("err") {
-                Some(e) => Err(e.as_str().unwrap_or("Error").to_string()),
-                None => Ok(msg["ok"].clone()),
-            };
-            let _ = tx.send(reply);
+        } else if let Some(n) = msg["id"].as_u64() {
+            if let Some(kept) = lock(&self.unanswered).as_mut() {
+                kept.remove(&n);
+            }
+            if let Some(tx) = lock(&self.pending).remove(&n) {
+                let reply = match msg.get("err") {
+                    Some(e) => Err(e.as_str().unwrap_or("Error").to_string()),
+                    None => Ok(msg["ok"].clone()),
+                };
+                let _ = tx.send(reply);
+            }
         }
+    }
+
+    /// PLAN-MULTI-RELAY 7: the session moved to another relay: what was still under way on the old one is read first,
+    /// then the calls whose answers have not come are sent again, in order (as remote.rs `moved` does on a computer).
+    fn moved(&self, conversation: &mut Conversation, relay_out: &RelayOut) {
+        *lock(&self.relay) = conversation.relay_now();
+        let out = conversation.sender();
+        *lock(relay_out) = out.clone();
+        for line in conversation.take_early() {
+            self.on_line(&line);
+        }
+        let mut again: Vec<(u64, String)> = lock(&self.unanswered)
+            .iter()
+            .flatten()
+            .map(|(id, (line, _))| (*id, line.clone()))
+            .collect();
+        again.sort();
+        for (_, line) in again {
+            let _ = out.send_line(&line);
+        }
+    }
+
+    /// PLAN-MULTI-RELAY 7: a call has waited longer than `limit` for its answer.
+    fn call_late(&self, limit: Duration) -> bool {
+        lock(&self.unanswered)
+            .iter()
+            .flatten()
+            .any(|(_, (_, at))| at.elapsed() > limit)
     }
 
     /// The session is over: waiting calls and streams end; the app is told once, unless it closed on purpose.
     fn finish(&self) {
         lock(&self.streams).clear();
         lock(&self.pending).clear();
+        if let Some(kept) = lock(&self.unanswered).as_mut() {
+            kept.clear();
+        }
         if !self.closed.load(Ordering::SeqCst) && !self.told.swap(true, Ordering::SeqCst) {
             (self.on_change)(Change::Ended);
         }
     }
 }
 
-/// The master offered a direct road: tried on a thread of its own (the relay session carries on meanwhile).
-fn go_direct(c: &Arc<Inner>, conversation: &Conversation, proof: &Proof, offer: &str) {
+/// The master offered a direct road: tried on a thread of its own (the relay session carries on meanwhile). The ask
+/// again later goes on the relay the session is on then (it may have moved).
+fn go_direct(
+    c: &Arc<Inner>,
+    conversation: &Conversation,
+    relay_out: &RelayOut,
+    proof: &Proof,
+    offer: &str,
+) {
     let Ok(offer) = serde_json::from_str::<crate::direct::Offer>(offer) else {
         return;
     };
-    let (c, asker) = (c.clone(), conversation.sender());
+    let (c, asker) = (c.clone(), relay_out.clone());
     let (proof, session) = (proof.clone(), conversation.session());
     std::thread::spawn(move || {
         let ask_later = |wait: Duration| {
@@ -303,7 +426,7 @@ fn go_direct(c: &Arc<Inner>, conversation: &Conversation, proof: &Proof, offer: 
                 (c.on_change)(Change::Road { direct: false });
                 std::thread::sleep(wait);
                 if !c.closed.load(Ordering::SeqCst) && !c.ended.load(Ordering::SeqCst) {
-                    let _ = asker.send_line(crate::direct::ASK);
+                    let _ = lock(&asker).send_line(crate::direct::ASK);
                 }
             }
         };

@@ -275,6 +275,15 @@ impl Table {
             .filter(|a| !self.stalled(a, now))
     }
 
+    /// PLAN-MULTI-RELAY 7: what was measured about `address` is forgotten (a phone tries a relay that failed for its
+    /// session again a while later, as a computer's link to it would be tried again).
+    pub fn forget(&mut self, address: &str) {
+        if let Some(m) = self.get_mut(address) {
+            m.samples.clear();
+            m.good_since = None;
+        }
+    }
+
     /// The relay's list entry (its name and region), when measured here.
     pub fn entry(&self, address: &str) -> Option<RelayEntry> {
         self.get(address).map(|m| m.entry.clone())
@@ -434,6 +443,6 @@ impl Chooser {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(phone_core)))]
 #[path = "relay_quality_tests.rs"]
 mod tests;

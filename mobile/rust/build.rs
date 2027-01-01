@@ -12,6 +12,9 @@ fn main() {
         "device_trust.rs",
         "account_list.rs",
         "home.rs",
+        "relay_links.rs",
+        "relay_list.rs",
+        "relay_quality.rs",
     ] {
         println!("cargo::rerun-if-changed=../../src-tauri/src/{f}");
     }

@@ -176,7 +176,8 @@ pub struct AccountPeer {
 
 /// Opens a sealed account link with the device `device` (its id on the account or its signing key) through `relay`.
 /// Only a device this phone trusts and saw on the account's list at the last look; its keys come from what the phone
-/// trusts, never from the app.
+/// trusts, never from the app. PLAN-MULTI-RELAY 7: once the device told its relays (roads.rs), the link opens on the
+/// best two of them the way a computer's does (`open_on_best`: the faster round trip kept).
 pub fn open_link(
     relay: &str,
     keys: &Arc<DeviceKeys>,
@@ -189,7 +190,8 @@ pub fn open_link(
     let (sign, known) = trust
         .peer_named(device)
         .ok_or("That device is not one of your approved devices on this account.")?;
-    let conversation = crate::relay_client::open_account_session(relay, keys, &sign, &known.seal)?;
+    let relays = crate::roads::open_order(&sign, relay);
+    let conversation = crate::relay_client::open_on_best(&relays, keys, &sign, &known.seal)?;
     let peer = AccountPeer {
         keys: keys.clone(),
         sign,

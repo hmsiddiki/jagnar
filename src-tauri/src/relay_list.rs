@@ -10,8 +10,10 @@
 //! A stopped relay, or one no longer in the kept release, is dropped at the next read. The helpers take a list or a
 //! pack, so the linking and picking code can use them on any list; `relays` reads the kept release.
 
+#[cfg(not(phone_core))]
 use crate::knowledge_pack::{self, Pack};
 use crate::relay_client::{DEFAULT_RELAY, check_relay_url, split_pin};
+#[cfg(not(phone_core))]
 use crate::store::Db;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -127,21 +129,24 @@ pub fn usable(listed: &[RelayEntry]) -> Vec<RelayEntry> {
     out
 }
 
+#[cfg(not(phone_core))]
 /// The relays from a knowledge release, or the default alone without one.
 pub fn from_pack(pack: Option<&Pack>) -> Vec<RelayEntry> {
     usable(&pack.map(Pack::relays).unwrap_or_default())
 }
 
+#[cfg(not(phone_core))]
 /// The relays from the release this machine keeps, checked with `key` for Jagnar `app`.
 pub fn relays_with(db: &Db, key: &str, app: &str) -> Vec<RelayEntry> {
     from_pack(knowledge_pack::kept_with(db, key, app).as_ref())
 }
 
+#[cfg(not(phone_core))]
 /// The relays this device may use now.
 pub fn relays(db: &Db) -> Vec<RelayEntry> {
     from_pack(knowledge_pack::kept(db).as_ref())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(phone_core)))]
 #[path = "relay_list_tests.rs"]
 mod tests;
