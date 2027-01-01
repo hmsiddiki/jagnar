@@ -9,6 +9,7 @@ import 'package:jagnar/src/lock.dart';
 import 'package:jagnar/src/machines.dart';
 import 'package:jagnar/src/secrets.dart';
 import 'package:jagnar/src/signin.dart';
+import 'package:jagnar/theme.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'links_test.dart' show FakeCore;
@@ -562,11 +563,66 @@ void main() {
       final watches = core.calls.where((c) => c == 'm1 agent_watch').length;
       core.roads['m1']!.addError('The connection ended.');
       await tester.pump();
-      expect(tester.widget<IconButton>(find.byKey(const Key('chat-send'))).onPressed, isNull);
+      expect(find.text('Reconnecting…'), findsOneWidget);
       await tester.pump(const Duration(seconds: 6));
       core.road('m1', 'direct');
       await tester.pumpAndSettle();
       expect(core.calls.where((c) => c == 'm1 agent_watch').length, watches + 1);
+    });
+
+    // PLAN-MULTI-RELAY 9.
+    testWidgets('a lost link reconnects quietly; a message sent meanwhile goes once when it is back', (tester) async {
+      final core = await open(tester);
+      await tester.tap(find.byKey(const Key('chat-s1')));
+      await tester.pumpAndSettle();
+      // The watch ends with the link, in the core's words: no red line, only the quiet one.
+      core.chatWatches['s1']!.addError('The connection to the master has ended.');
+      core.roads['m1']!.addError('The connection ended.');
+      await tester.pump();
+      expect(find.byKey(const Key('chat-error')), findsNothing);
+      expect(find.text('Reconnecting…'), findsOneWidget);
+      final road = tester.widget<Text>(find.byKey(const Key('chat-road')));
+      expect(road.style?.color, isNot(StatusColors.failed));
+      // A message sent now waits, and says so.
+      await tester.enterText(find.byKey(const Key('chat-input')), 'Still there?');
+      await tester.tap(find.byKey(const Key('chat-send')));
+      await tester.pump();
+      expect(starts(core), isEmpty);
+      expect(find.textContaining('your message goes when the connection is back'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 6));
+      core.road('m1', 'relay');
+      await tester.pumpAndSettle();
+      expect([for (final a in starts(core)) a['prompt']], ['Still there?']);
+      // Up and down again does not send it a second time.
+      core.roads['m1']!.addError('The connection ended.');
+      await tester.pump(const Duration(seconds: 6));
+      core.road('m1', 'relay');
+      await tester.pumpAndSettle();
+      expect(starts(core).length, 1);
+    });
+
+    testWidgets('a link down for over a minute shows in red', (tester) async {
+      final core = await open(tester);
+      await tester.tap(find.byKey(const Key('chat-s1')));
+      await tester.pumpAndSettle();
+      core.roads['m1']!.addError('The connection ended.');
+      // Every try fails (each new opening is refused at once).
+      var seen = core.opened.length;
+      for (var i = 0; i < 65; i++) {
+        await tester.pump(const Duration(seconds: 1));
+        if (core.opened.length > seen) {
+          seen = core.opened.length;
+          core.roads['m1']!.addError('The relay could not be reached.');
+        }
+      }
+      await tester.pump();
+      final road = tester.widget<Text>(find.byKey(const Key('chat-road')));
+      expect(road.data, 'Not reachable: The relay could not be reached.');
+      expect(road.style?.color, StatusColors.failed);
+      // Back at the next try.
+      await tester.pump(const Duration(minutes: 1));
+      core.road('m1', 'relay');
+      await tester.pumpAndSettle();
     });
 
     // PLAN-LIVE-VIEW step 4: a long chat opens with its newest part; the parts above are read when asked for.

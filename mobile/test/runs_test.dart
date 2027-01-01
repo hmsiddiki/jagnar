@@ -206,7 +206,10 @@ void main() {
     // Owner report: a run that ended waiting for the owner showed no Resume on its card (only a paused one did).
     for (final status in ['needs-you', 'stopped', 'failed']) {
       testWidgets('a $status run with steps left resumes from its card, as in the window', (tester) async {
-        final core = await open(tester, runView: view(status: status, running: false, step3: 'waiting'));
+        final core = await open(
+          tester,
+          runView: view(status: status, running: false, step3: 'waiting'),
+        );
         expect(find.byKey(const Key('run-resume')), findsOneWidget);
         expect(find.byKey(const Key('start-docs/PLAN.md')), findsNothing, reason: 'Resume, not a second Start');
         await tester.tap(find.byKey(const Key('run-resume')));
@@ -216,7 +219,10 @@ void main() {
     }
 
     testWidgets('a run whose plan has every step done has nothing to resume or start', (tester) async {
-      final core = await open(tester, runView: view(status: 'stopped', running: false, step3: 'done'));
+      final core = await open(
+        tester,
+        runView: view(status: 'stopped', running: false, step3: 'done'),
+      );
       core.files['docs/PLAN.md'] = plan.replaceAll(RegExp(r'- \[[ !-]\]'), '- [x]');
       await tester.drag(find.byKey(const Key('run-card')), const Offset(0, 300));
       await tester.pumpAndSettle();
@@ -247,7 +253,8 @@ void main() {
 
       core.road('m1', 'closed');
       await tester.pump();
-      expect(find.text('Not reachable: The connection ended.'), findsOneWidget);
+      // A link that was up is tried again quietly first (PLAN-MULTI-RELAY 9).
+      expect(find.text('Reconnecting…'), findsOneWidget);
       expect(tester.widget<TextButton>(find.byKey(const Key('start-docs/PLAN.md'))).onPressed, isNull);
       await tester.pump(const Duration(seconds: 5));
       core.road('m1', 'direct');

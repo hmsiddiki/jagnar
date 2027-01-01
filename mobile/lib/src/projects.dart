@@ -11,6 +11,7 @@ import 'rust/api/machines.dart' show PairedMachine;
 String roadText(LinkState s) => switch (s.road) {
   Road.direct => 'On this network',
   Road.relay => 'Through the relay',
+  _ when s.reconnecting => 'Reconnecting…',
   Road.connecting => 'Connecting…',
   Road.offline when s.unpaired => 'This computer removed this phone. Forget it here and pair again.',
   Road.offline => s.why == null ? 'Not reachable' : 'Not reachable: ${s.why}',
@@ -27,6 +28,7 @@ class RoadDot extends StatelessWidget {
     final color = switch (state.road) {
       Road.direct || Road.relay => Colors.green.shade600,
       Road.connecting => c.outline,
+      Road.offline when state.reconnecting => c.outline,
       Road.offline => c.error,
     };
     return Container(
@@ -153,7 +155,9 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
           ],
         );
       }
-      if (_loading || state.road == Road.connecting) return const Center(child: CircularProgressIndicator());
+      if (_loading || state.road == Road.connecting || state.reconnecting) {
+        return const Center(child: CircularProgressIndicator());
+      }
       return note('Not connected', 'The projects show when this computer can be reached.');
     }
     if (projects.isEmpty) {

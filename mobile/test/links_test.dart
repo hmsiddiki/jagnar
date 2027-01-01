@@ -98,6 +98,7 @@ class FakeCore {
 
   /// Push tokens handed to machines (step 11): (machine, token).
   final tokens = <(String, String)>[];
+
   /// hello: each machine's own name (its host).
   final hosts = <String, String>{};
 
@@ -275,6 +276,53 @@ void main() {
       await tester.pump(const Duration(seconds: 2));
       expect(core.opened, ['m1', 'm1']);
       expect(links.stateOf('m1').road, Road.connecting);
+      links.dispose();
+    });
+
+    testWidgets('a link that was up is tried again quietly for a minute, then shows as not reachable', (tester) async {
+      final core = FakeCore();
+      final links = core.links();
+      links.keepUp([fakeMachine('m1', 'Office Mac')]);
+      // Never up yet: a failure shows at once.
+      core.roads['m1']!.addError('The relay could not be reached.');
+      await tester.pump();
+      expect(links.stateOf('m1').reconnecting, isFalse);
+      await tester.pump(const Duration(seconds: 5));
+      core.road('m1', 'relay');
+      await tester.pump();
+      core.road('m1', 'closed');
+      await tester.pump();
+      expect(links.stateOf('m1').road, Road.offline);
+      expect(links.stateOf('m1').reconnecting, isTrue);
+      // Tries again within the minute stay quiet, failed or not.
+      await tester.pump(const Duration(seconds: 5));
+      expect(links.stateOf('m1').road, Road.connecting);
+      expect(links.stateOf('m1').reconnecting, isTrue);
+      // Every try fails (each new opening is refused at once).
+      var seen = 0;
+      for (var i = 0; i < 50; i++) {
+        if (core.opened.length > seen) {
+          seen = core.opened.length;
+          core.roads['m1']!.addError('The relay could not be reached.');
+        }
+        await tester.pump(const Duration(seconds: 1));
+      }
+      expect(links.stateOf('m1').reconnecting, isTrue);
+      // Over a minute from the first loss: not reachable, with the core's words.
+      await tester.pump(const Duration(seconds: 6));
+      expect(links.stateOf('m1').reconnecting, isFalse);
+      expect(links.stateOf('m1').road, Road.offline);
+      expect(links.stateOf('m1').why, 'The relay could not be reached.');
+      // Up again at the next try, and lost again: quiet again.
+      final before = core.opened.length;
+      while (core.opened.length == before) {
+        await tester.pump(const Duration(seconds: 1));
+      }
+      core.road('m1', 'direct');
+      await tester.pump();
+      core.roads['m1']!.addError('The connection ended.');
+      await tester.pump();
+      expect(links.stateOf('m1').reconnecting, isTrue);
       links.dispose();
     });
 
@@ -474,7 +522,10 @@ void main() {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pump();
       expect(core.opened, ['m1', 'm1']);
-      expect(find.text('Connecting…'), findsOneWidget);
+      // It had been reached before: tried again quietly, not shown as a failure (PLAN-MULTI-RELAY 9).
+      expect(find.text('Reconnecting…'), findsOneWidget);
+      core.road('m1', 'relay');
+      await tester.pump();
     });
 
     testWidgets('a forgotten machine is closed', (tester) async {

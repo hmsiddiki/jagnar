@@ -27,11 +27,15 @@ String guardWhy(String text) {
 enum Road { connecting, direct, relay, offline }
 
 class LinkState {
-  const LinkState(this.road, [this.why]);
+  const LinkState(this.road, [this.why, this.reconnecting = false]);
   final Road road;
 
   /// Why it is offline (the core's words), if known.
   final String? why;
+
+  /// PLAN-MULTI-RELAY 9: a link that was up is being tried again, for under a minute in front: the screens say
+  /// "Reconnecting…" quietly instead of the red "not reachable".
+  final bool reconnecting;
 
   bool get up => road == Road.direct || road == Road.relay;
 
@@ -115,6 +119,7 @@ class Links extends ChangeNotifier {
     WatchLink? watch,
     GiveToken? giveToken,
     Duration Function(int tries)? wait,
+    this.quietFor = const Duration(minutes: 1),
   }) : _open = open ?? openWithCore,
        _call = call ?? callWithCore,
        _watch = watch ?? watchWithCore,
@@ -129,6 +134,12 @@ class Links extends ChangeNotifier {
   final GiveToken _giveToken;
   final Duration Function(int tries) _wait;
 
+  /// How long a link that was up is tried again quietly in front before it shows as not reachable.
+  final Duration quietFor;
+
+  /// The machines whose link was up and is being tried again quietly, with the timer that ends the quiet time.
+  final _quiet = <String, Timer>{};
+
   /// This phone's push token (step 11): given to each machine when its link comes up, and to all when it changes.
   String _pushToken = '';
 
@@ -137,6 +148,9 @@ class Links extends ChangeNotifier {
   final _retries = <String, Timer>{};
   final _tries = <String, int>{};
   final _kept = <String, PairedMachine>{};
+
+  /// The machines whose link has been up since the app started.
+  final _everUp = <String>{};
   bool _front = true;
   bool _gone = false;
 
@@ -155,7 +169,7 @@ class Links extends ChangeNotifier {
     _kept[id] = m;
     _retries.remove(id)?.cancel();
     _subs.remove(id)?.cancel();
-    _set(id, const LinkState(Road.connecting));
+    _set(id, LinkState(Road.connecting, null, _quiet.containsKey(id)));
     Stream<String> roads;
     try {
       roads = _open(m.kept);
@@ -166,13 +180,16 @@ class Links extends ChangeNotifier {
     _subs[id] = roads.listen(
       (road) {
         final wasUp = stateOf(id).up;
+        if (road != 'direct' && road != 'relay' && wasUp) _quietly(id);
         switch (road) {
           case 'direct':
             _tries[id] = 0;
+            _quiet.remove(id)?.cancel();
             _set(id, const LinkState(Road.direct));
             if (!wasUp) _came(id);
           case 'relay':
             _tries[id] = 0;
+            _quiet.remove(id)?.cancel();
             _set(id, const LinkState(Road.relay));
             if (!wasUp) _came(id);
           default:
@@ -181,10 +198,22 @@ class Links extends ChangeNotifier {
         }
       },
       onError: (Object e) {
+        if (stateOf(id).up) _quietly(id);
         _subs.remove(id)?.cancel();
         _lost(id, '$e');
       },
     );
+  }
+
+  /// A link that was up went down in front: it is tried again quietly for [quietFor] (from the first loss; losses
+  /// again within it do not lengthen it).
+  void _quietly(String id) {
+    if (!_front || _gone || _quiet.containsKey(id)) return;
+    _quiet[id] = Timer(quietFor, () {
+      _quiet.remove(id);
+      final s = stateOf(id);
+      if (!s.up) _set(id, LinkState(s.road, s.why));
+    });
   }
 
   /// A machine paired without a name (its remote access had none) is told by its own name; the app keeps it.
@@ -197,6 +226,7 @@ class Links extends ChangeNotifier {
   /// The link to `id` just came up: it gets the push token, and a machine without a name is asked for its own (a
   /// paired one for its machine id too, when the app listens for it).
   void _came(String id) {
+    _everUp.add(id);
     _give(id);
     final m = _kept[id];
     final keep = onHost;
@@ -233,7 +263,9 @@ class Links extends ChangeNotifier {
 
   /// Offline, and tried again later while the app is in front.
   void _lost(String id, String why) {
-    _set(id, LinkState(Road.offline, why));
+    final quiet = _quiet.containsKey(id) && !why.contains('no longer paired');
+    if (!quiet) _quiet.remove(id)?.cancel();
+    _set(id, LinkState(Road.offline, why, quiet));
     if (!_front || _gone || stateOf(id).unpaired) return;
     final tries = _tries[id] ?? 0;
     _tries[id] = tries + 1;
@@ -264,22 +296,32 @@ class Links extends ChangeNotifier {
   /// The app went to the background: no tries until it comes back.
   void toBackground() {
     _front = false;
-    for (final t in _retries.values) {
+    for (final t in [..._retries.values, ..._quiet.values]) {
       t.cancel();
     }
     _retries.clear();
+    _quiet.clear();
   }
 
-  /// The app is in front again: every machine without a link is tried at once.
+  /// The app is in front again: every machine without a link is tried at once, quietly for a minute when it had
+  /// been reached before (Android closes links in the background; that is no failure to show in red).
   void toFront(List<PairedMachine> machines) {
     _front = true;
     _tries.clear();
+    for (final m in machines) {
+      final s = _states[m.id];
+      if (s != null && !s.up && !s.unpaired && s.why != null && _everUp.contains(m.id)) {
+        _quietly(m.id);
+        _set(m.id, LinkState(s.road, s.why, true));
+      }
+    }
     keepUp(machines);
   }
 
   /// Closes and forgets a machine's link.
   void forget(String id) {
     _retries.remove(id)?.cancel();
+    _quiet.remove(id)?.cancel();
     _subs.remove(id)?.cancel();
     _kept.remove(id);
     _tries.remove(id);

@@ -98,8 +98,7 @@ const chatModes = [
   ('plan', 'Plan', 'Explores and presents a plan; changes nothing.'),
 ];
 
-String modelName(String id) =>
-    [...chatModels, ..._olderModels].where((m) => m.$1 == id).firstOrNull?.$2 ?? id;
+String modelName(String id) => [...chatModels, ..._olderModels].where((m) => m.$1 == id).firstOrNull?.$2 ?? id;
 String modeName(String id) => chatModes.where((m) => m.$1 == id).firstOrNull?.$2 ?? id;
 
 String statusName(String s) => switch (s) {
@@ -610,6 +609,9 @@ class _ChatScreenState extends State<ChatScreen> {
   final _scroll = ScrollController();
   bool _wasUp = false;
   bool _sending = false;
+
+  /// A message sent while reconnecting waits in the box for the link (PLAN-MULTI-RELAY 9).
+  bool _queued = false;
   String? _error;
 
   /// An open question card's picks (`request-question` → labels) and typed words, until it is answered.
@@ -675,7 +677,13 @@ class _ChatScreenState extends State<ChatScreen> {
   void _changed() {
     final up = widget.links.stateOf(_id).up;
     if (up && !_wasUp && _session != null) _watch();
+    // PLAN-MULTI-RELAY 9: a message sent while reconnecting goes now, once.
+    final queued = up && !_wasUp && _queued;
     _wasUp = up;
+    if (queued) {
+      _queued = false;
+      unawaited(_send());
+    }
     if (mounted) setState(() {});
   }
 
@@ -684,6 +692,8 @@ class _ChatScreenState extends State<ChatScreen> {
     // Followed again (the link came back): read from where the shown part starts. A master from before parts
     // answers the whole chat (no `from`), read from its start.
     final again = _lines.isNotEmpty;
+    // A reader scrolled up to read stays where they are when the chat is followed again.
+    final follow = !again || _atEnd();
     _watching = widget.links
         .watch(_id, 'agent_watch', {
           'sessionId': _session!.id,
@@ -710,7 +720,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 _moveTo(_known(ChatSession.fromJson(later)));
                 return;
               }
-              _toEnd();
+              if (follow) _toEnd();
               // A session just handed over has little of its own yet: the end of the one before shows above it.
               if (!again && _before.isEmpty && lines.length < 100 && _hasAbove) unawaited(_loadOlder());
               return;
@@ -746,10 +756,15 @@ class _ChatScreenState extends State<ChatScreen> {
             }
           },
           onError: (Object e) {
+            // PLAN-MULTI-RELAY 9: the link ended: it is tried again, and the line under the chat says so quietly.
+            if (_linkGone(e)) return;
             if (mounted) setState(() => _error = '$e');
           },
         );
   }
+
+  /// The core's words for a link that ended (master.rs GONE), or the link is not up now.
+  bool _linkGone(Object e) => '$e'.contains('connection to the master has ended') || !widget.links.stateOf(_id).up;
 
   /// Notes where a session goes on from, for reading the chat up through its sessions.
   ChatSession _known(ChatSession s) {
@@ -844,6 +859,11 @@ class _ChatScreenState extends State<ChatScreen> {
   Future<void> _send() async {
     final prompt = _text.text.trim();
     if (prompt.isEmpty || _sending) return;
+    // PLAN-MULTI-RELAY 9: while reconnecting the message waits in the box and goes when the link is back.
+    if (!widget.links.stateOf(_id).up) {
+      setState(() => _queued = true);
+      return;
+    }
     setState(() {
       _sending = true;
       _error = null;
@@ -885,7 +905,11 @@ class _ChatScreenState extends State<ChatScreen> {
         _moveTo(_known(ChatSession.fromJson(started)));
       }
     } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      // The link ended while it went: it may have arrived, so it is not sent again by itself (never twice).
+      final why = _linkGone(e)
+          ? 'The connection dropped while sending. If your message is not in the chat once it is back, send it again.'
+          : '$e';
+      if (mounted) setState(() => _error = why);
     } finally {
       if (mounted) setState(() => _sending = false);
     }
@@ -1326,7 +1350,8 @@ class _ChatScreenState extends State<ChatScreen> {
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     final s = _session;
-    final up = widget.links.stateOf(_id).up;
+    final link = widget.links.stateOf(_id);
+    final up = link.up;
     final items = _reader.items;
     return Scaffold(
       appBar: AppBar(
@@ -1443,7 +1468,14 @@ class _ChatScreenState extends State<ChatScreen> {
             if (!up)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: Space.edge),
-                child: Text(roadText(widget.links.stateOf(_id)), style: t.bodySmall),
+                child: Text(
+                  _queued ? 'Reconnecting… your message goes when the connection is back.' : roadText(link),
+                  key: const Key('chat-road'),
+                  // Red only once it has failed for over a minute; before that it is being tried again quietly.
+                  style: link.road == Road.offline && !link.reconnecting
+                      ? t.bodySmall?.copyWith(color: StatusColors.failed)
+                      : t.bodySmall,
+                ),
               ),
             Padding(
               padding: const EdgeInsets.fromLTRB(Space.s2, Space.s1, Space.s2, Space.s2),
@@ -1502,7 +1534,7 @@ class _ChatScreenState extends State<ChatScreen> {
                       IconButton.filled(
                         key: const Key('chat-send'),
                         tooltip: 'Send',
-                        onPressed: up && !_sending ? _send : null,
+                        onPressed: (up || link.reconnecting) && !_sending && !_queued ? _send : null,
                         icon: _sending
                             ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
                             : const Icon(Icons.send),
