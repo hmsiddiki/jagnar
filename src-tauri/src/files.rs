@@ -128,27 +128,34 @@ const SKIP_FOR_REPOS: &[&str] = &["node_modules", "vendor", "target", ".git", "d
 /// own repository in a folder the parent ignores). Their files belong to the user's work too, so they are walked with
 /// their own rules, as VS Code finds nested repositories.
 fn hidden_repos(root: &Path) -> Vec<PathBuf> {
+    // First the nested repositories themselves (a folder holding `.git`, whose insides are not walked); most
+    // projects have none, and then the project is not walked a second time to learn which folders its rules keep.
+    let mut found: Vec<PathBuf> = Vec::new();
+    let mut b = WalkBuilder::new(root);
+    b.standard_filters(false)
+        .max_depth(Some(6))
+        .filter_entry(|e| !SKIP_FOR_REPOS.iter().any(|s| e.file_name() == *s));
+    for e in b.build().flatten() {
+        if e.depth() > 0
+            && e.file_type().is_some_and(|t| t.is_dir())
+            && e.path().join(".git").exists()
+        {
+            found.push(e.path().to_path_buf());
+        }
+    }
+    if found.is_empty() {
+        return found;
+    }
     let mut seen_dirs = std::collections::HashSet::new();
     for e in walker(root).build().flatten() {
         if e.file_type().is_some_and(|t| t.is_dir()) {
             seen_dirs.insert(e.path().to_path_buf());
         }
     }
-    let mut repos = Vec::new();
-    let mut b = WalkBuilder::new(root);
-    b.standard_filters(false)
-        .max_depth(Some(6))
-        .filter_entry(|e| {
-            !SKIP_FOR_REPOS.iter().any(|s| e.file_name() == *s) || e.file_name() == ".git"
-        });
-    for e in b.build().flatten() {
-        if e.file_name() == ".git"
-            && let Some(repo) = e.path().parent()
-            && repo != root
-            && !seen_dirs.contains(repo)
-            && !repos.iter().any(|r: &PathBuf| repo.starts_with(r))
-        {
-            repos.push(repo.to_path_buf());
+    let mut repos: Vec<PathBuf> = Vec::new();
+    for r in found {
+        if !seen_dirs.contains(&r) && !repos.iter().any(|p| r.starts_with(p)) {
+            repos.push(r);
         }
     }
     repos
