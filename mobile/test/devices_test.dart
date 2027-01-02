@@ -149,6 +149,30 @@ void main() {
     d.dispose();
   });
 
+  testWidgets('a phone waiting for its approval looks again soon, and at the usual pace once approved', (tester) async {
+    var looks = 0;
+    var approvedNow = false;
+    final d = YourDevices(
+      look: () async {
+        looks++;
+        return seen(approved: approvedNow);
+      },
+    );
+    d.keepLooking();
+    await d.refresh();
+    expect(d.waitingCode, '123 456');
+    // A computer lets it in a few seconds after the sign-in (two-step passed, no card).
+    approvedNow = true;
+    await tester.pump(lookAgain);
+    await tester.pump();
+    expect(d.approved, isTrue);
+    expect(d.machines, hasLength(2));
+    final n = looks;
+    await tester.pump(lookAgain * 3);
+    expect(looks, n, reason: 'approved: no more quick looks');
+    d.dispose();
+  });
+
   test('your devices come first; one you also paired keeps its pairing; the rest are other people\'s', () async {
     final secrets = Secrets(MemoryBackend());
     final machines = Machines(secrets, read: readFake);

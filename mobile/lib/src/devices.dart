@@ -26,7 +26,8 @@ Future<core.AccountDevices> answerWithCore(String signKey, String sealKey, bool 
 /// How often the list is looked at again while the app is in front (the computers look every five minutes too).
 const lookEvery = Duration(minutes: 5);
 
-/// How soon a look that failed (poor internet) is made again while the app is in front.
+/// How soon a look that failed (poor internet) is made again while the app is in front; also how often a signed-in
+/// phone that waits for its approval looks (a two-step sign-in is let in by a computer within seconds, with no card).
 const lookAgain = Duration(seconds: 20);
 
 /// The computers of the last look, kept so the next start shows them before jagnar.com answers. Only what the list
@@ -140,6 +141,11 @@ class YourDevices extends ChangeNotifier {
     _looking = true;
     try {
       _set(await _look(), null);
+      // Signed in and not approved yet: looked at again soon, not in five minutes.
+      if (!approved && _seen != null) {
+        _again?.cancel();
+        if (_timer != null) _again = Timer(lookAgain, refresh);
+      }
     } catch (e) {
       final text = _text(e);
       // Signed out: nothing of the account is shown any more.
