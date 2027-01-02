@@ -872,11 +872,11 @@ mod tests {
         std::thread::spawn(move || {
             for inc in listener.incoming() {
                 let Ok(a) = inc else { return };
-                let Ok(b) = TcpStream::connect(("127.0.0.1", to)) else { return };
-                for (mut from, mut to) in [
-                    (a.try_clone().unwrap(), b.try_clone().unwrap()),
-                    (b, a),
-                ] {
+                let Ok(b) = TcpStream::connect(("127.0.0.1", to)) else {
+                    return;
+                };
+                for (mut from, mut to) in [(a.try_clone().unwrap(), b.try_clone().unwrap()), (b, a)]
+                {
                     let f = f.clone();
                     std::thread::spawn(move || {
                         let mut buf = [0u8; 65536];
@@ -916,9 +916,17 @@ mod tests {
         };
         let app_slot: Slot = Arc::default();
         let (ended_tx, ended) = channel();
-        connect(&offer, &key, "p1", 5, &app_slot, |_| {}, move || {
-            let _ = ended_tx.send(());
-        })
+        connect(
+            &offer,
+            &key,
+            "p1",
+            5,
+            &app_slot,
+            |_| {},
+            move || {
+                let _ = ended_tx.send(());
+            },
+        )
         .unwrap();
         std::thread::sleep(Duration::from_secs(5));
         // A check on a live link: the other side answers, and the link stays.
@@ -931,7 +939,11 @@ mod tests {
         let at = Instant::now();
         check(&app_slot);
         ended.recv_timeout(Duration::from_secs(8)).unwrap();
-        assert!(at.elapsed() < ANSWER_WINDOW + Duration::from_secs(3), "{:?}", at.elapsed());
+        assert!(
+            at.elapsed() < ANSWER_WINDOW + Duration::from_secs(3),
+            "{:?}",
+            at.elapsed()
+        );
         assert!(!is_up(&app_slot));
     }
 }

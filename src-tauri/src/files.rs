@@ -611,16 +611,104 @@ impl Searcher {
     }
 }
 
-/// A file's text, when it is a searchable text file.
-fn text_of(path: &Path) -> Option<String> {
-    if std::fs::metadata(path).map(|m| m.len()).unwrap_or(u64::MAX) > MAX_SEARCH_BYTES {
+/// Kinds of file that are never text (audio, video, pictures, archives, fonts, programs): search does not open them.
+/// A project with 56,000 MP3s took 7 minutes per search when each was read in full before its first bytes were
+/// looked at.
+const NEVER_TEXT: &[&str] = &[
+    "mp3",
+    "wav",
+    "ogg",
+    "oga",
+    "opus",
+    "flac",
+    "aac",
+    "m4a",
+    "wma",
+    "mid",
+    "mp4",
+    "m4v",
+    "mkv",
+    "mov",
+    "avi",
+    "webm",
+    "wmv",
+    "flv",
+    "png",
+    "jpg",
+    "jpeg",
+    "gif",
+    "webp",
+    "bmp",
+    "ico",
+    "tif",
+    "tiff",
+    "psd",
+    "heic",
+    "avif",
+    "zip",
+    "gz",
+    "tgz",
+    "bz2",
+    "xz",
+    "7z",
+    "rar",
+    "zst",
+    "tar",
+    "jar",
+    "woff",
+    "woff2",
+    "ttf",
+    "otf",
+    "eot",
+    "pdf",
+    "exe",
+    "dll",
+    "so",
+    "dylib",
+    "bin",
+    "o",
+    "a",
+    "lib",
+    "class",
+    "pyc",
+    "wasm",
+    "sqlite",
+    "db",
+    "onnx",
+    "pt",
+    "safetensors",
+    "gguf",
+    "npy",
+];
+
+/// The bytes of a file that may be text: leaves out the kinds in NEVER_TEXT, files over MAX_SEARCH_BYTES, and files
+/// whose first bytes show they are binary (only those are read before the choice).
+fn text_bytes(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| NEVER_TEXT.iter().any(|n| n.eq_ignore_ascii_case(e)))
+    {
         return None;
     }
-    let bytes = std::fs::read(path).ok()?;
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    if len > MAX_SEARCH_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(len as usize);
+    f.by_ref().take(8000).read_to_end(&mut bytes).ok()?;
     if looks_binary(&bytes) {
         return None;
     }
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    f.take(MAX_SEARCH_BYTES).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+/// A file's text, when it is a searchable text file.
+fn text_of(path: &Path) -> Option<String> {
+    text_bytes(path).map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
 /// One line's result: the text around the matches (at most 300 characters) and where each match is in it.
@@ -750,12 +838,9 @@ pub fn replace_with(
             continue;
         }
         // Only files that are valid UTF-8, so nothing else in them changes.
-        let Ok(bytes) = std::fs::read(entry.path()) else {
+        let Some(bytes) = text_bytes(entry.path()) else {
             continue;
         };
-        if bytes.len() as u64 > MAX_SEARCH_BYTES || looks_binary(&bytes) {
-            continue;
-        }
         let Ok(text) = String::from_utf8(bytes) else {
             continue;
         };
@@ -986,6 +1071,49 @@ mod tests {
                 .matches
                 .is_empty()
         );
+    }
+
+    /// A project full of audio, video, pictures and archives (56,000 MP3s on a live project) is searched without
+    /// reading them: they are never text, even when their first bytes hold no zero.
+    #[test]
+    fn search_and_replace_leave_media_files_unread() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("notes.txt"), "needle\n").unwrap();
+        for name in [
+            "song.mp3",
+            "clip.MP4",
+            "photo.jpg",
+            "backup.gz",
+            "font.woff2",
+        ] {
+            std::fs::write(dir.path().join(name), "ID3 needle\n").unwrap();
+        }
+        let found = search(dir.path(), "needle", false, false, 100).unwrap();
+        let paths: Vec<&str> = found.matches.iter().map(|m| m.path.as_str()).collect();
+        assert_eq!(paths, ["notes.txt"]);
+        assert_eq!(found.files_searched, 1);
+        let done =
+            replace_with(dir.path(), "needle", &SearchOptions::default(), "pin", None).unwrap();
+        assert_eq!(done.files, 1);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("song.mp3")).unwrap(),
+            "ID3 needle\n"
+        );
+    }
+
+    /// Whether a file is binary is told from its first bytes, the way it always was.
+    #[test]
+    fn binary_is_told_from_the_head_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut bin = vec![0u8; 10];
+        bin.extend(b"needle");
+        std::fs::write(dir.path().join("blob.dat"), &bin).unwrap();
+        let mut late = "needle\n".repeat(2000).into_bytes();
+        late.push(0);
+        std::fs::write(dir.path().join("late.txt"), &late).unwrap();
+        let found = search(dir.path(), "needle", false, false, 5).unwrap();
+        assert!(found.matches.iter().all(|m| m.path == "late.txt"));
+        assert_eq!(found.matches.len(), 5);
     }
 }
 
